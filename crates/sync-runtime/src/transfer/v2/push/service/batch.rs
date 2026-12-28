@@ -2,7 +2,24 @@ use super::{
     Action, Admission, Commit, Deferral, Driver, Outcome, Progress, Published, QueueIo, Submission,
     Upload, Work,
 };
+use crate::execution::effects;
 use std::cell::RefCell;
+use sync_trace::evidence::{
+    Detail, Subject,
+    legacy::{Legacy, Receipt},
+};
+
+pub(in crate::transfer::v2::push) fn record(
+    scope: &sync_trace::Scope,
+    publication: &impl Published,
+    event: Legacy,
+) {
+    let key = publication.key();
+    scope.note(
+        Subject::file(key.entry_id).with_submission(key.mutation_id),
+        || Detail::Legacy(event),
+    );
+}
 
 pub(super) async fn prepare<I: Upload>(
     io: &I,
@@ -104,6 +121,9 @@ pub(super) async fn commit<I: Commit>(
                 complete(file)?;
                 io.failed(file, message)?;
             } else {
+                if let Some(scope) = io.trace() {
+                    record(scope, publication, Legacy::Prepared);
+                }
                 ready.push(Submission { file, publication });
             }
         }
@@ -116,11 +136,18 @@ pub(super) async fn commit<I: Commit>(
             .iter()
             .map(|submission| submission.publication)
             .collect();
-        driver
-            .borrow_mut()
-            .match_results(&requests, replies)
-            .map(Some)
-            .map_err(|e| I::invalid(&e))
+        let matched = driver.borrow_mut().match_results(&requests, replies);
+        if let Some(scope) = io.trace() {
+            for (i, publication) in requests.iter().enumerate() {
+                let status = match &matched {
+                    Ok(effects) if effects.revisions[i].is_some() => Receipt::Accepted,
+                    Ok(_) => Receipt::Rejected,
+                    Err(_) => Receipt::Invalid,
+                };
+                record(scope, *publication, Legacy::Reply(status));
+            }
+        }
+        matched.map(Some).map_err(|e| I::invalid(&e))
     }
     .await;
     let effects = match send {
@@ -146,7 +173,17 @@ pub(super) async fn commit<I: Commit>(
         }
     }
     if !accepted.is_empty() {
-        if let Err(e) = io.persist(&accepted).await {
+        let result = io.persist(&accepted).await;
+        if let Some(scope) = io.trace() {
+            let persisted = Legacy::Persisted(effects::completion(&result));
+            for (file, _) in &accepted {
+                scope.note(
+                    Subject::default().with_submission(&io.mutation_id(file)),
+                    || Detail::Legacy(persisted),
+                );
+            }
+        }
+        if let Err(e) = result {
             for (file, _) in &accepted {
                 io.failed(file, "local_commit_failed")?;
             }

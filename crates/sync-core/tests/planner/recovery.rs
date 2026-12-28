@@ -6,11 +6,12 @@ use sync_core::{
         admission::{Pending, Record},
     },
     planner::recovery::{
-        Recover, Snapshot,
+        Recover, Recovery, Snapshot,
         dispatch::{Claim, Receipt, Resume},
         exchange::{Step, successor_source},
         install::{Install, Original, Predecessor, Probe, Source, Verified},
         merge::{Preserve, Resume as Merge, Saved},
+        pending_install,
     },
     publication::{BeforeRefresh, Work},
 };
@@ -68,14 +69,16 @@ fn every_rotation_prefix_and_interrupted_capture_reconstructs_the_same_destinati
 
 #[test]
 fn no_op_or_partial_recovery_cannot_loop_past_a_new_head() {
-    let mut recovery = Planner::recover(8);
+    let mut recovery = Recovery::default();
     let snapshot = |base, blocked| Snapshot {
-        base,
-        install: Some((6, &6)),
+        below_head: base < 8,
+        install: pending_install(base, 6, 8).then_some(&6),
         merge: Some(7),
         editable_delete: true,
         blocked,
     };
+    assert!(!pending_install(3, 8, 8));
+    assert!(!pending_install(3, 9, 8));
     assert_eq!(recovery.next(snapshot(3, true)), Recover::Defer);
     assert_eq!(recovery.next(snapshot(3, false)), Recover::Merge(7));
     assert_eq!(recovery.next(snapshot(3, false)), Recover::Install(&6));
@@ -182,7 +185,7 @@ fn receipt_expiry_cannot_reopen_an_ambiguous_commit_or_claim() {
     let lookup = Work::ReplayMetadata(id);
     assert_eq!(Planner::claim(lookup, || false), Claim::Defer);
     assert_eq!(Planner::claim(lookup, || true), Claim::Lookup);
-    assert_eq!(Planner::claim(Work::Seal, || panic!()), Claim::Reopen);
+    assert_eq!(Planner::claim(Work::<()>::Seal, || panic!()), Claim::Reopen);
     for (receipt, expected) in [
         (None, Resume::Defer),
         (Some(Receipt::Deferred), Resume::Defer),

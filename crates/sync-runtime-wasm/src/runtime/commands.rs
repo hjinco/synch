@@ -1,16 +1,29 @@
 use super::{StopScope, SyncRuntime};
 use crate::{connection::Socket, session::Run};
 use js_sys::{Function, Promise};
-use sync_runtime::runtime::{ApplicationHost, Event};
+use sync_runtime::runtime::ApplicationHost;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method,js_name=canSync)]
     fn can_sync(this: &crate::connection::Io) -> bool;
+    #[cfg(feature = "test-support")]
+    #[wasm_bindgen(method, getter, js_name=onSyncStarted)]
+    fn sync_started(this: &crate::app::App) -> Option<Function>;
 }
 
 impl ApplicationHost<Socket> for Run {
+    #[cfg(feature = "test-support")]
+    fn report(&self, event: sync_runtime::runtime::Event<'_>) -> Result<(), JsValue> {
+        if let sync_runtime::runtime::Event::SyncStarted { source } = event
+            && let Some(callback) = self.app.sync_started()
+        {
+            callback.call1(&self.app, &crate::local::encode(&source)?)?;
+        }
+        Ok(())
+    }
+
     fn register_events(&self) -> Result<(), JsValue> {
         self.register_vault_events()
     }
@@ -27,7 +40,7 @@ impl ApplicationHost<Socket> for Run {
             .map(drop)
     }
     async fn snapshot_failures(&self, files: &[(String, String)]) -> Result<(), JsValue> {
-        // One notice per batch. The local diagnostics include every failed check.
+        // One notice per batch.
         let mut message = String::from("Sync could not verify these files after four retries.");
         for (path, check) in files.iter().take(3) {
             let reason = match check.as_str() {
@@ -40,10 +53,7 @@ impl ApplicationHost<Socket> for Run {
             message.push_str(&format!("\n{path} ({reason})"));
         }
         if files.len() > 3 {
-            message.push_str(&format!(
-                "\nAnd {} more. See sync diagnostics.",
-                files.len() - 3
-            ));
+            message.push_str(&format!("\nAnd {} more.", files.len() - 3));
         }
         self.failure(js_sys::Error::new(&message).into(), "auto_sync")
             .await
@@ -59,9 +69,6 @@ impl ApplicationHost<Socket> for Run {
     }
     fn scan_io(&self) -> impl sync_runtime::session::ScanHost<Error = JsValue> + '_ {
         self.clone()
-    }
-    fn report(&self, event: Event<'_>) -> Result<(), JsValue> {
-        self.app.record(&event)
     }
 }
 

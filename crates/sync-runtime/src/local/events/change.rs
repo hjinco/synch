@@ -202,6 +202,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         _ => Source::Edit,
     };
     let plan = change.plan(path);
+    use sync_trace::evidence::{Local, Subject};
     enum Admission {
         Skip(Outcome),
         Ready(Plan, crate::execution::coordinator::Request),
@@ -249,6 +250,9 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                 loop {
                     check()?;
                     if !io.can_read(minimum) {
+                        state
+                            .trace()
+                            .local(Subject::path(&p.path), Local::DeferredRead);
                         return Ok(p.finish(Decision::Deferred));
                     }
                     let reservation = io.reserve(minimum).await?;
@@ -265,10 +269,16 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     )
                     .await?;
                     match read {
-                        FileRead::Deferred => return Ok(p.finish(Decision::Deferred)),
+                        FileRead::Deferred => {
+                            state
+                                .trace()
+                                .local(Subject::path(&p.path), Local::DeferredRead);
+                            return Ok(p.finish(Decision::Deferred));
+                        }
                         // Drop both guards before waiting for more memory. A pull
                         // may hold the bytes while waiting for these same paths.
                         FileRead::Grow { required } => {
+                            state.trace().local(Subject::path(&p.path), Local::Grow);
                             if remaining == 0 {
                                 return Err(store.stale());
                             }
@@ -276,6 +286,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                             minimum = required;
                         }
                         FileRead::Ready(Content { hash, stat }) => {
+                            state.trace().local(Subject::path(&p.path), Local::Read);
                             let event = Event::Write {
                                 hash,
                                 stat,

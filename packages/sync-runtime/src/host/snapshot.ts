@@ -1,13 +1,18 @@
 import { hashBytes, type HashedBytes } from "../content/content";
-import type { SnapshotChange, SnapshotTimestampChange, SyncDiagnostics } from "../diagnostics/types";
+import type { SnapshotChange, SnapshotEvent, SnapshotTimestampChange, TraceSink } from "./trace";
 import { LocalFilesChangedError } from "../errors";
 import type { FileSnapshot } from "./vault-ports";
 
-export type SnapshotLog = Pick<SyncDiagnostics, "record">;
+type SnapshotLog = Pick<TraceSink, "snapshot">;
+
+export function observeSnapshot(trace: SnapshotLog, event: SnapshotEvent) {
+  try { trace.snapshot(event); } catch { /* Verification is independent of the recorder. */ }
+}
+
 export type SnapshotRead = {
   path: string;
   stage: SnapshotChange["stage"];
-  diagnostics?: SnapshotLog;
+  trace?: SnapshotLog;
 };
 
 // Only this read failed. A stale listing, transaction or ownership check
@@ -30,8 +35,8 @@ export class DeferredSnapshotError extends Error {}
 export function mismatch(
   read: SnapshotRead, details: Omit<SnapshotChange, "type" | "path" | "stage">,
 ): SnapshotMismatch {
-  const { diagnostics, stage, path } = read;
-  diagnostics?.record({ type: "file_snapshot_changed", stage, path, ...details });
+  const { trace, stage, path } = read;
+  if (trace) observeSnapshot(trace, { type: "file_snapshot_changed", stage, path, ...details });
   return new SnapshotMismatch(path, details.check);
 }
 
@@ -125,7 +130,7 @@ export async function withSnapshot<T extends SnapshotBytes = HashedBytes>(
   const second = await hash(checkBytes(read, await readBytes(), before.size, maxBytes));
   checkStat(read, "after_read", before, await current(), recheck);
   if (expected !== second.hash) throw mismatch(read, { check: "content", ...changed });
-  read.diagnostics?.record({
+  if (read.trace) observeSnapshot(read.trace, {
     type: "file_snapshot_reverified", path: read.path, stage: read.stage,
     ...changed, hashMatched: true,
   });
@@ -141,10 +146,10 @@ export function overLimit(read: SnapshotRead, limitBytes: number, actual: { buff
 // Obsidian also verifies files outside the transfer queue during attachment recovery.
 export function verifyFileSnapshot(
   path: string, before: FileSnapshot, current: () => Promise<FileSnapshot | null>,
-  readBytes: () => Promise<Uint8Array>, mode: "hash" | "bytes", diagnostics?: SnapshotLog,
+  readBytes: () => Promise<Uint8Array>, mode: "hash" | "bytes", trace?: SnapshotLog,
 ): Promise<SnapshotBytes> {
   const hash: HashSnapshot = async bytes => ({ bytes, hash: await hashBytes(bytes) });
-  return withSnapshot({ path, stage: "attachment", diagnostics }, { ...before }, current, readBytes, {
+  return withSnapshot({ path, stage: "attachment", trace }, { ...before }, current, readBytes, {
     hash, consume: mode === "bytes" ? keepBytes : hash,
   });
 }

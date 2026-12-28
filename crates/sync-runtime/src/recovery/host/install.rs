@@ -1,4 +1,6 @@
 use super::*;
+use crate::execution::effects;
+use sync_trace::evidence::{Detail, Subject, legacy::Legacy, pull::Method};
 
 /// Verified remote content to use as the new revision or merge base.
 pub(crate) struct DownloadRevision {
@@ -18,6 +20,7 @@ pub(crate) struct Download<'a, B, T> {
 }
 
 pub(crate) struct InstallPlan<'a, B> {
+    pub trace: &'a sync_trace::Scope,
     pub expected: Option<&'a str>,
     pub pending: Option<&'a str>,
     /// Keep the current bytes for a conditional text replacement.
@@ -29,6 +32,8 @@ pub(crate) struct InstallPlan<'a, B> {
 }
 
 struct Target<'a, H: FileIo> {
+    trace: &'a sync_trace::Scope,
+    method: Method,
     files: Files<'a, H>,
     path: &'a str,
     entry_id: &'a str,
@@ -43,15 +48,31 @@ impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
             Err(error) => Err(error),
         }
     }
+    fn writing(&self) -> Option<effects::Write<'_>> {
+        self.trace.enabled().then(|| {
+            effects::Write::begin(
+                self.trace,
+                Subject::file(self.entry_id).at(self.path),
+                self.method,
+                None,
+            )
+        })
+    }
     fn check_publish(&self) -> Result<(), H::Error> {
         self.files.host.for_write().map(drop)
     }
     async fn cancel(&self) -> Result<(), H::Error> {
-        self.files
+        let result = self
+            .files
             .host
             .for_write()?
             .remove_journal(self.entry_id)
-            .await
+            .await;
+        self.trace
+            .note(Subject::file(self.entry_id).at(self.path), || {
+                Detail::Legacy(Legacy::Cancelled(effects::completion(&result)))
+            });
+        result
     }
 }
 
@@ -116,13 +137,29 @@ async fn journal<'a, H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo>(
         displaced: None,
         extra: Map::new(),
     };
-    host.for_write()?
+    let destination = host.for_write()?;
+    let scope = plan.trace;
+    let cause = scope.note(
+        Subject {
+            file: Some(&revision.entry_id),
+            edit: plan.pending,
+            ..Subject::path(path)
+        },
+        || Detail::Legacy(Legacy::Journal),
+    );
+    let result = destination
         .put_journal(&Stored {
             intent: Intent::Download(intent),
             source: source_ciphertext,
             target: ciphertext.cloned(),
         })
-        .await?;
+        .await;
+    if cause.is_some() {
+        scope.note(Subject::default().because(cause), || {
+            Detail::Legacy(Legacy::Journaled(effects::completion(&result)))
+        });
+    }
+    result?;
     Ok(Some(Journaled {
         operation: journal_id,
         captured: capture.map(|(_, hash)| hash),
@@ -158,6 +195,12 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         _ => None,
     };
     let target = Target {
+        trace: plan.trace,
+        method: if plan.expected.is_some() {
+            Method::Replace
+        } else {
+            Method::Create
+        },
         files,
         path,
         entry_id: &revision.entry_id,
@@ -167,21 +210,22 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
             // Recheck after persisting the intent. The host checks again
             // *after* moving the file to close the final check/write race.
             let installed = target.unchanged(Some(expected)).await?
-                && host
-                    .for_write()?
-                    .replace_attachment(
+                && target
+                    .publish(host.for_write()?.replace_attachment(
                         &saved.operation,
                         path,
                         expected,
                         &revision.blob.hash,
                         content,
                         reservation,
-                    )
+                    ))
                     .await?;
             return target.finish(installed).await;
         }
         if let Some(source) = compare {
-            let installed = replace(host, path, source, content.bytes()).await?;
+            let installed = target
+                .publish(replace(host, path, source, content.bytes()))
+                .await?;
             return target.finish(installed).await;
         }
         let precondition = match (plan.expected, host.creates_atomically()) {

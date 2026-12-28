@@ -15,6 +15,7 @@
 //! I/O. Import wire types from `sync_protocol`, encrypted content types from
 //! `sync_content` and resource budgets from `sync_resources`.
 
+pub mod analysis;
 pub mod command;
 pub mod conflict;
 pub mod driver;

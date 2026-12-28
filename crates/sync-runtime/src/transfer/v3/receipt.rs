@@ -2,14 +2,48 @@
 //! Push has verified the original base. Pull may need to prove acceptance
 //! behind a later head, even after the server has discarded its receipt.
 use super::*;
+use crate::execution::projection::Cast;
 use crate::execution::publication::CommitFailure;
 use crate::execution::selection::{Marker, PullStore};
 use futures_util::future::LocalBoxFuture;
 pub(super) use sync_core::planner::recovery::dispatch::Receipt;
+use sync_trace::evidence::push::{self as t, CheckAt, Push};
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Retry,
+    History,
+    Reopen,
+    Defer,
+}
+pub(super) fn policy(upload: bool, push: bool, retained: bool) -> Action {
+    if retained {
+        Action::Retry
+    } else if !upload {
+        Action::Defer
+    } else if push {
+        Action::Reopen
+    } else {
+        Action::History
+    }
+}
 
 enum Recovery<'a> {
     Push(Id),
     Pull(Option<&'a RemoteRow>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum History {
+    HeadMatch,
+    Exact,
+    Missing,
+    Different,
+}
+impl History {
+    pub(super) fn confirmed(self) -> bool {
+        matches!(self, Self::HeadMatch | Self::Exact)
+    }
 }
 
 enum Resolution {
@@ -33,6 +67,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         crate::execution::mutation::receipt_valid(created_at, self.host.now())
     }
 
+    pub(super) fn receipt_at(&self, p: &sync_vault_store::PendingRow, at: CheckAt) -> bool {
+        let retained = self.receipt_valid(p.created_at);
+        if self.coordinator.trace().enabled() {
+            self.push_note(
+                evidence::pending_subject(p),
+                Push::ReceiptWindow { at, retained },
+            );
+        }
+        retained
+    }
+
     pub(super) async fn reject_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {
         let path = journal
             .base
@@ -54,7 +99,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if journal
             .dirty
             .as_ref()
-            .is_some_and(|p| !p.queued_block() && self.receipt_valid(p.created_at))
+            .is_some_and(|p| !p.queued_block() && self.receipt_at(p, CheckAt::AfterReject))
         {
             self.reopen_dispatch(journal).await?;
         }
@@ -120,7 +165,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let invalid = || H::invalid("Invalid v3 receipt journal");
         let p = state.dirty.as_ref().ok_or_else(invalid)?;
         if self.coordinator.recovery_pending(&state.entry_id)
-            || !p.upload_commit() && !self.receipt_valid(p.created_at)
+            || !p.upload_commit() && !self.receipt_at(p, CheckAt::Start)
         {
             return Ok(Resolution::Deferred);
         }
@@ -164,21 +209,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(invalid());
         }
         let deleted = p.op == Operation::Delete;
-        let proof = crate::execution::observation::commit_proof(state, mutation, &sealed)
-            .map_err(H::invalid)?;
+        let proof = crate::execution::observation::commit_proof(state, mutation, &sealed);
+        self.observe_edit(state, || Push::RequestChecked {
+            same: proof.is_ok(),
+        });
+        let proof = proof.map_err(H::invalid)?;
         self.admit(path, direction).await?;
         let length = info.length.unwrap_or_default();
-        let Some(cost) = self.verification_cost(path, length) else {
-            return Ok(Resolution::Deferred);
-        };
-        let attempt = self
-            .reserved(
+        let Some((attempt, _)) = self
+            .reserve_edit(
+                state,
                 path,
-                cost.bytes,
-                upload_purpose(path),
+                self.verification_cost(path, length),
                 stages::OperationKind::Metadata(direction),
             )
-            .await?;
+            .await?
+        else {
+            return Ok(Resolution::Deferred);
+        };
         let names: Vec<_> = resources.paths.iter().map(String::as_str).collect();
         let verify = async || {
             let guard = self.coordinator.acquire(resources).await;
@@ -197,15 +245,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.coordinator.recovery_pending(&state.entry_id) {
             return Ok(Resolution::Deferred);
         }
-        let cursor = if attempt.receipt_valid(p.created_at) {
-            match attempt.send_commit(mutation, &sealed, proof).await? {
+        let retained = attempt.receipt_at(p, CheckAt::Retry);
+        let push = matches!(recovery, Recovery::Push(_));
+        let upload = p.upload_commit();
+        let action = policy(upload, push, retained);
+        self.observe_edit(state, || Push::Recover {
+            upload,
+            push,
+            retained,
+            result: action.cast(),
+        });
+        let cursor = match action {
+            Action::Retry => match attempt.send_commit(mutation, &sealed, proof).await? {
                 Ok(cursor) => Some(cursor),
                 Err(e) if e.code == "stale_revision" && matches!(recovery, Recovery::Push(_)) => {
                     attempt.reject_dispatch(state).await?;
                     return Err(self.host.rejected(e));
                 }
                 Err(e) if e.code == "stale_revision" => {
-                    return Ok(if attempt.receipt_valid(p.created_at) {
+                    return Ok(if attempt.receipt_at(p, CheckAt::AfterReject) {
                         Resolution::Reopen
                     } else {
                         Resolution::Deferred
@@ -217,27 +275,41 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 {
                     // Recheck the base on the next push if the receipt window
                     // elapsed in flight. Never replace an ambiguous dispatch.
-                    if attempt.receipt_valid(p.created_at) {
+                    if attempt.receipt_at(p, CheckAt::AfterReject) {
                         attempt.rebuild_upload(state, path, mutation, e).await?;
                     }
                     return Ok(Resolution::Deferred);
                 }
                 Err(e) => return Err(self.host.rejected(e)),
+            },
+            Action::History => {
+                let Recovery::Pull(head) = recovery else {
+                    return Err(invalid());
+                };
+                let history = attempt
+                    .confirmed_in_history(p, revision, head)
+                    .await
+                    .inspect_err(|_| {
+                        self.observe_edit(state, || Push::History {
+                            observed: None,
+                            confirmed: None,
+                        });
+                    })?;
+                let confirmed = history.confirmed();
+                self.observe_edit(state, || Push::History {
+                    observed: Some(history.cast()),
+                    confirmed: Some(confirmed),
+                });
+                // A missing version cannot prove publication. Preserve
+                // local bytes against the protected head.
+                if !confirmed {
+                    return Ok(Resolution::Reopen);
+                }
+                None
             }
-        } else if let Recovery::Pull(head) = recovery {
-            if !p.upload_commit() {
-                return Ok(Resolution::Deferred);
-            }
-            if !attempt.confirmed_in_history(p, revision, head).await? {
-                // No proof remains. Keep the local bytes as an edit against
-                // the protected head rather than acknowledging a deletion.
-                return Ok(Resolution::Reopen);
-            }
-            None
-        } else {
-            // Push already verified the original base with a targeted listing.
-            // The transfer has outlived the receipt window.
-            return Ok(Resolution::Reopen);
+            // The targeted push listing already verified the base.
+            Action::Reopen => return Ok(Resolution::Reopen),
+            Action::Defer => return Ok(Resolution::Deferred),
         };
         let (_guard, replaced) = verify().await?;
         if self.coordinator.recovery_pending(&state.entry_id) {
@@ -259,7 +331,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .is_some_and(|hash| attempt.coordinator.moved_from(&state.entry_id, path, hash));
         if replaced {
             let _rescan = attempt.rescan_after_dispatch();
-            attempt.persist(Some(state.clone()), installed(row)).await?;
+            attempt
+                .persist_ack(state.clone(), installed(row), t::Preserved::Rescan)
+                .await?;
         } else {
             let confirmation = match recovery {
                 Recovery::Push(_) => Confirmation::Push(None),
@@ -277,7 +351,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         pending: &sync_vault_store::PendingRow,
         revision: Revision,
         head: Option<&RemoteRow>,
-    ) -> Result<bool, H::Error> {
+    ) -> Result<History, H::Error> {
         // A rename can retain the identical encrypted root. For a deletion
         // or edit, verify the exact envelope at the submitted revision.
         if head.is_some_and(|row| {
@@ -286,7 +360,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 && row.hash == pending.hash
                 && !row.deleted
         }) {
-            return Ok(true);
+            return Ok(History::HeadMatch);
         }
         let entry = revision.entry_id;
         let version = self
@@ -296,9 +370,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 || self.check_generation(),
             )
             .await?;
-        Ok(version.is_some_and(|v| {
-            v.revision(entry) == revision && v.encrypted_metadata == pending.encrypted_metadata
-        }))
+        Ok(match version {
+            None => History::Missing,
+            Some(v)
+                if v.revision(entry) == revision
+                    && v.encrypted_metadata == pending.encrypted_metadata =>
+            {
+                History::Exact
+            }
+            Some(_) => History::Different,
+        })
     }
 
     pub(super) async fn reopen_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {
@@ -308,6 +389,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let dispatched = journal.dirty.as_ref().is_some_and(|p| !p.queued_block());
         let _rescan = dispatched.then(|| self.rescan_after_dispatch());
         let write = PushWrite::observed(Some(journal.clone()), journal.clone().into(), false);
-        self.write_block(write.queue_block()).await
+        self.write_block(write.queue_block()).await?;
+        if self.coordinator.trace().enabled() {
+            self.push_note(
+                sync_trace::evidence::Subject {
+                    edit: journal.dirty.as_ref().map(|p| p.mutation_id.as_str()),
+                    ..evidence::state_subject(journal)
+                },
+                Push::Reopened {
+                    submitted: dispatched,
+                },
+            );
+        }
+        #[cfg(feature = "test-support")]
+        if let Ok(id) = journal.entry_id.parse() {
+            self.host.planned_file(
+                crate::execution::observation::entry_id(id),
+                sync_trace::File::DispatchReopened {
+                    submitted: dispatched,
+                },
+            );
+        }
+        Ok(())
     }
 }

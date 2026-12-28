@@ -70,7 +70,7 @@ impl window::Job for Install {
     fn paths(&self) -> Vec<String> {
         vec![self.target.install_key()]
     }
-    fn input(&self) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
+    fn input(&self) -> Result<sync_core::planner::execution::Input, &'static str> {
         Ok(sync_core::planner::execution::Input::Listed)
     }
     fn entry_id(&self) -> &str {
@@ -244,10 +244,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         run: &mut Pull,
     ) -> Result<(), H::Error> {
         self.check()?;
-        let applied = match result {
-            Err(e) if self.blocks.host.defer_install_error(&e)? => false,
-            result => result?,
+        use sync_trace::evidence::pull::{Outcome, Pull as Observation};
+        let result = match result {
+            Err(e) => self
+                .blocks
+                .defer_install_error(Some(entry), &e)
+                .and_then(|deferred| if deferred { Ok(false) } else { Err(e) }),
+            result => result,
         };
+        self.blocks.pull_entry(
+            Some(entry),
+            Observation::Result(match &result {
+                Ok(true) => Outcome::Applied,
+                Ok(false) => Outcome::Deferred,
+                Err(_) => Outcome::Failed,
+            }),
+        );
+        let applied = result?;
         match run.stream.applied(entry, seq, applied, deferred) {
             Completion::Blocked => Ok(()),
             Completion::Report => {

@@ -7,6 +7,7 @@ use sync_core::planner::paths::Write;
 use sync_core::scheduler::push::{Claims, Drain, Promotion, Read, run::Run};
 use sync_resources::transfer::Direction;
 use sync_scheduler::push::{self, Admission, Kind};
+use sync_trace::evidence::push::Selection as Eligibility;
 
 struct Job {
     state: StateRow,
@@ -36,10 +37,10 @@ impl window::Job for Job {
     fn entry_id(&self) -> &str {
         &self.state.entry_id
     }
-    fn input(&self) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
+    fn input(&self) -> Result<sync_core::planner::execution::Input, &'static str> {
         let pending =
             crate::execution::observation::pending(&self.state)?.ok_or("Missing queued edit")?;
-        Ok(sync_core::planner::execution::Input::Pending(pending))
+        Ok(pending.into())
     }
     fn interactive(&self) -> bool {
         self.interactive
@@ -328,6 +329,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 && state.dirty.as_ref().is_some_and(upgrade::eligible)
             {
                 edits.push(state);
+            } else {
+                self.blocks.select(&state, Eligibility::Skipped);
             }
         }
         if edits.is_empty() {
@@ -349,18 +352,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .into_iter()
                     .flatten()
                     .any(|path| !rules::portable(path) || rules::normalize(path) != path);
-            if marked
+            let skip = if marked
                 || incompatible
                 || self.blocks.coordinator.recovery_pending(&state.entry_id)
-                || !state.keys_available(self.blocks.version)
-                || self
-                    .edit_excluded(local, state.base.path.as_deref())
-                    .await?
             {
+                Some(Eligibility::Held)
+            } else if !state.keys_available(self.blocks.version) {
+                Some(Eligibility::Blocked)
+            } else if self
+                .edit_excluded(local, state.base.path.as_deref())
+                .await?
+            {
+                Some(Eligibility::Excluded)
+            } else {
+                None
+            };
+            if let Some(reason) = skip {
+                self.blocks.select(&state, reason);
                 continue;
             }
             if pending.op == Operation::Upsert {
-                let Some(path) = local else { continue };
+                let Some(path) = local else {
+                    self.blocks.select(&state, Eligibility::Missing);
+                    continue;
+                };
                 // A protected v2 dispatch can describe a much older save.
                 // Price the live source, never the pre-upgrade snapshot.
                 let length = if let Some(info) = &pending.v3 {
@@ -373,7 +388,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         // The upgrade lookup can settle a deleted create without
                         // any file bytes. Recheck absence and ownership under lock.
                         None if pending.deleted_after_v2() => 0,
-                        None => continue,
+                        None => {
+                            self.blocks.select(&state, Eligibility::Missing);
+                            continue;
+                        }
                     }
                 };
                 // Only new names can collide with another deferred ID.
@@ -394,6 +412,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         .as_ref()
                         .is_some_and(|paths| paths.contains(path))
                     {
+                        self.blocks.select(&state, Eligibility::Occupied);
                         continue;
                     }
                 }
@@ -411,9 +430,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         .attempt_cost(path, length, upload::fresh_direct(&state, length))
                 };
                 if cost.is_none() {
+                    self.blocks.select(&state, Eligibility::NoCapacity);
                     continue;
                 }
             }
+            self.blocks.select(&state, Eligibility::Selected);
             ready.push(state);
         }
         Ok(Some(ready))

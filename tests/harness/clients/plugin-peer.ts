@@ -1,9 +1,9 @@
 // Install the IndexedDB host before importing any of the Dexie adapters.
 import { pluginVault } from "../../../apps/obsidian-plugin/src/test-support/plugin-vault";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { expect, onTestFinished, vi } from "bun:test";
 import { createDexieSyncStore } from "../../../apps/obsidian-plugin/src/adapters/dexie-store";
+import { ObsidianSyncDiagnostics } from "../../../apps/obsidian-plugin/src/adapters/sync-diagnostics";
 import { ObsidianSyncApplication } from "../../../apps/obsidian-plugin/src/app/sync-application";
 import { CONFIG_DIR } from "../device";
 import { DeviceNetwork } from "../network";
@@ -25,7 +25,6 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
     await close?.();
     const network = new DeviceNetwork();
     const errors: unknown[] = [];
-    const diagnostics = new InMemorySyncDiagnostics(name);
     const report = (error: unknown) => { errors.push(error); };
     const refreshUi = () => {};
     const offlineRequests: string[] = [];
@@ -34,6 +33,9 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
       offlineRequests.push(new URL(input.url).pathname);
       throw new Error("Offline");
     });
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    diagnostics.initialize();
+    diagnostics.engineReady(true);
     const app = new ObsidianSyncApplication({
       plugin,
       transport: network,
@@ -57,7 +59,7 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
       stopped = true;
       if (network.controls.waiting) network.close();
       try {
-        await app.stop();
+        await diagnostics.close(app.stop());
       } finally {
         vault.unload();
         network.close();
@@ -115,7 +117,7 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
       sync: () => app.syncNow(),
       state: () => app.sync.getSyncState(),
       inFlight: () => app.sync.hasInFlightSync(),
-      stop: close,
+      diagnostics, stop: close,
     };
   }
 

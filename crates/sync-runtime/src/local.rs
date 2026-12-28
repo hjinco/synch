@@ -1,5 +1,6 @@
 //! Observe filesystem events and reconcile snapshots with the local journal.
 pub mod events;
+pub(crate) mod evidence;
 pub mod read;
 pub mod reconcile;
 use crate::execution::mutation;

@@ -49,7 +49,7 @@ impl Deliveries {
     pub fn authorize(
         &mut self,
         entry: EntryId,
-        input: Input<'_>,
+        input: Input,
         paths: Vec<String>,
     ) -> Result<(Delivery, Command), Error> {
         let command = Planner::command(input)?;

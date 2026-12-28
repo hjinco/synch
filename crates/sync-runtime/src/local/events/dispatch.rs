@@ -1,13 +1,6 @@
 use super::Change;
 
-#[derive(Clone, Copy)]
-pub enum Kind {
-    Create,
-    Modify,
-    Delete,
-    Rename,
-    Watch,
-}
+pub use sync_trace::evidence::Change as Kind;
 
 pub struct Rename<F> {
     pub old_path: String,
@@ -41,6 +34,12 @@ pub trait Source {
     async fn inspect(&self) -> Result<Inspection<Self::File>, Self::Error>;
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Skipped {
+    Expired(Option<String>),
+    Ignored(Option<String>),
+}
+
 pub(crate) struct Observed<F> {
     pub path: String,
     pub change: Change,
@@ -52,9 +51,9 @@ pub(crate) async fn resolve<S: Source>(
     event: &S,
     kind: Kind,
     check: &dyn Fn() -> Result<(), S::Error>,
-) -> Result<Option<Observed<S::File>>, S::Error> {
+) -> Result<Result<Observed<S::File>, Skipped>, S::Error> {
     if !event.current()? {
-        return Ok(None);
+        return Ok(Err(Skipped::Expired(None)));
     }
     check()?;
     // Bind the path before an asynchronous inspection, but ignore malformed
@@ -81,20 +80,20 @@ pub(crate) async fn resolve<S: Source>(
         }
         Kind::Watch => {
             let change = match event.inspect().await? {
-                Inspection::Ignore => return Ok(None),
+                Inspection::Ignore => return Ok(Err(Skipped::Ignored(path.ok()))),
                 Inspection::Missing => (Change::Delete, None),
                 Inspection::File(file) => (Change::Modify, Some(file)),
             };
             check()?;
             if !event.current()? {
-                return Ok(None);
+                return Ok(Err(Skipped::Expired(path.ok())));
             }
             change
         }
     };
     let path = path?;
     check()?;
-    Ok(Some(Observed { path, change, file }))
+    Ok(Ok(Observed { path, change, file }))
 }
 
 #[cfg(test)]
@@ -107,6 +106,7 @@ mod tests {
         current: Cell<bool>,
         inspection: Inspection<u8>,
         expire: bool,
+        path: Option<&'static str>,
     }
     impl Source for Watch {
         type Error = &'static str;
@@ -118,7 +118,7 @@ mod tests {
             Ok(self.current.get())
         }
         fn path(&self) -> Result<String, Self::Error> {
-            Err("invalid path")
+            self.path.map(str::to_owned).ok_or("invalid path")
         }
         fn file(&self) -> u8 {
             panic!("watch must inspect the path")
@@ -133,6 +133,37 @@ mod tests {
     }
 
     #[test]
+    fn skipped_callbacks_keep_only_the_path_already_read() {
+        for (current, inspection, expire, expected) in [
+            (false, Inspection::File(1), false, Skipped::Expired(None)),
+            (
+                true,
+                Inspection::Ignore,
+                false,
+                Skipped::Ignored(Some("a".into())),
+            ),
+            (
+                true,
+                Inspection::Missing,
+                true,
+                Skipped::Expired(Some("a".into())),
+            ),
+        ] {
+            let event = Watch {
+                current: Cell::new(current),
+                inspection,
+                expire,
+                path: Some("a"),
+            };
+            let observed = resolve(&event, Kind::Watch, &|| Ok(()))
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            assert_eq!(observed.err(), Some(expected));
+        }
+    }
+
+    #[test]
     fn only_a_current_actionable_watch_requires_a_valid_path() {
         for (inspection, expire, ignored) in [
             (Inspection::Ignore, false, true),
@@ -143,12 +174,13 @@ mod tests {
                 current: Cell::new(true),
                 inspection,
                 expire,
+                path: None,
             };
             let result = resolve(&event, Kind::Watch, &|| Ok(()))
                 .now_or_never()
                 .unwrap();
             if ignored {
-                assert!(matches!(result, Ok(None)));
+                assert!(matches!(result, Ok(Err(_))));
             } else {
                 assert!(matches!(result, Err("invalid path")));
             }

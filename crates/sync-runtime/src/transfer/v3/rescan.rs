@@ -2,6 +2,7 @@
 //! base. Only a live, changed source from this attempt can reopen that base.
 //! A missing file could be a capture in progress, never infer a deletion.
 use super::*;
+use sync_trace::evidence::{Subject, push::Push};
 
 #[derive(Debug)]
 pub(super) enum Installation {
@@ -140,17 +141,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(size) = self.host.verification_size(path).await? else {
             return Ok(None);
         };
-        let Some(cost) = self.verification_cost(path, size) else {
-            return Ok(None);
-        };
-        let mut attempt = self
-            .reserved(
+        let Some((mut attempt, cost)) = self
+            .reserve_edit(
+                &restored,
                 path,
-                cost.bytes,
-                upload_purpose(path),
+                self.verification_cost(path, size),
                 stages::OperationKind::Metadata(Direction::Download),
             )
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         attempt.host.limit_verification(cost.verification_limit);
         let _guard = self.coordinator.acquire(&resources).await;
         attempt.admit(path, Direction::Download).await?;
@@ -179,9 +180,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         attempt.draft_edit(&mut next, entry, path, file).await?;
         attempt.admit(path, Direction::Download).await?;
-        attempt
+        let intent = self.observe_edit(&restored, || Push::Refresh);
+        self.next_edit(intent, next.dirty.as_ref());
+        let result = attempt
             .write_block(PushWrite::observed(Some(restored), next, false).queue_block())
-            .await?;
+            .await;
+        if intent.is_some() {
+            self.push_note(
+                Subject::default().because(intent),
+                if result.is_ok() {
+                    Push::Refreshed
+                } else {
+                    Push::RefreshUnknown
+                },
+            );
+        }
+        result?;
         Ok(Some(path.to_owned()))
     }
 }

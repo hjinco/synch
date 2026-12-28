@@ -201,7 +201,16 @@ impl<I: Planning> PullService<'_, I> {
                 ..
             } = claim;
             let path = &item.metadata.path;
-            let decision = action.destination(self.claims.borrow().contains(path));
+            let reserved = self.claims.borrow().contains(path);
+            let decision = action.destination(reserved);
+            super::evidence::placement(
+                self.coordinator.trace(),
+                item.id(),
+                path,
+                &action,
+                reserved,
+                decision,
+            );
             // Never let a hidden source participate in a move or removal.
             if !matches!(decision, Destination::Defer | Destination::Rollback)
                 && let Some(old) = existing.as_ref().and_then(|r| r.path.as_deref())

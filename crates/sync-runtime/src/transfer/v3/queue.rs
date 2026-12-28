@@ -268,7 +268,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     async fn checkpoint(&self, from: u64, to: u64) -> Result<(), H::Error> {
         self.check()?;
         if to > from {
-            self.store.checkpoint(to).await?;
+            crate::execution::effects::checkpoint(
+                self.blocks.coordinator.trace(),
+                true,
+                self.store.checkpoint(to),
+            )
+            .await?;
             self.check()?;
         }
         Ok(())

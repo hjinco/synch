@@ -30,7 +30,7 @@ export async function openRealtimeSession(
     onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged,
     setStorageStatus(value) { if (value) input.callbacks?.onStorageStatusUpdated?.(value); },
   });
-  app.diagnostics.record = event => { if (event.type === "connection_state_changed") states.push(event.state); };
+  app.onSchedulerNotice = event => { if (event.type === "connection_state_changed") states.push(event.state); };
   const client = new SyncRealtimeClient({
     create() {
       queueMicrotask(() => {

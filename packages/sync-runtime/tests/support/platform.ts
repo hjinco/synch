@@ -9,7 +9,6 @@ import type { SessionClient } from "../../src/host/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
 import type { SyncChangeSourceContext, SyncRuntimeDeps } from "@synch/sync-runtime";
@@ -66,7 +65,6 @@ export function testPlatform(
     getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
     shouldDeferSyncWork: () => false,
     hasActiveRemoteVaultSession: () => true,
-    diagnostics: new InMemorySyncDiagnostics("test"),
     onSyncError: () => {},
     notifySyncConflict: () => {},
     notifyRollbackDetected: () => {},
@@ -83,7 +81,7 @@ export function testRuntimeDeps(): SyncRuntimeDeps {
     readDeployment, confirmDeployment,
     vaultAdapter, vaultConfigSource, changeSource, getConfigDir,
     getRemoteVaultKey, hasActiveRemoteVaultSession,
-    getSyncFileRules, getVaultConfigSyncRules, diagnostics,
+    getSyncFileRules, getVaultConfigSyncRules,
     onSyncError, notifySyncConflict, notifyRollbackDetected, setSyncProgress, setSyncStatus, setStorageStatus,
   } = testPlatform();
   return {
@@ -92,7 +90,6 @@ export function testRuntimeDeps(): SyncRuntimeDeps {
     vault: { vaultAdapter, vaultConfigSource, changeSource, getConfigDir },
     session: { getRemoteVaultKey, hasActiveRemoteVaultSession, getSyncIntervalMs: () => 0, canSync: () => true },
     rules: { getSyncFileRules, getVaultConfigSyncRules },
-    diagnostics,
     events: { onSyncError, notifySyncConflict, notifyRollbackDetected, setSyncProgress, setSyncStatus, setStorageStatus },
   };
 }
@@ -113,6 +110,10 @@ export async function attachTestStore(runtime: Pick<SyncRuntime, "attachVault">,
 
 export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {
   blobs?: Partial<VaultPlatform["blobs"]>;
+  probeTransfer?(path: string, sizeBytes?: number): {
+    resized(bytes: number): void;
+    stage(name: string, status: "started" | "completed" | "failed"): void;
+  };
 };
 
 type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncEngineDeps, "contentRuntime"> & {
@@ -128,7 +129,7 @@ export function testSessionRuntime(
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
   const host = createRuntimeHost(app, content, client, async () => {});
   const blobs = vault?.blobs;
-  return new SyncRuntime({
+  const runtime = new SyncRuntime({
     ...host,
     // Tests opt into path lookup and watcher callbacks explicitly.
     resolvePath: undefined,
@@ -145,6 +146,7 @@ export function testSessionRuntime(
     registerVaultEvents() {},
     ...io,
   }, testBudget(content));
+  return runtime;
 }
 
 export function testEventRuntime(host: TestHost) {

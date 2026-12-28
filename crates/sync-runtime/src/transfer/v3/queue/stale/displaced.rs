@@ -169,7 +169,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             hash,
             length,
         };
-        let outcome = plan.apply(&attempt, recovery.is_some()).await?;
+        let outcome = plan.apply(&attempt, &journal, recovery.is_some()).await?;
         if !verified(&journal).await? {
             return Ok(false);
         }
@@ -261,6 +261,7 @@ impl Displacement<'_> {
     async fn apply<H: Host, T: Tables<Error: Into<H::Error>>>(
         &self,
         blocks: &Blocks<'_, H, T>,
+        journal: &StateRow,
         recovery: bool,
     ) -> Result<Outcome, H::Error> {
         let host = &blocks.host;
@@ -324,10 +325,16 @@ impl Displacement<'_> {
             content_ref: None,
         };
         if blocks
-            .stage(
-                ResourceStage::ReadAndHash,
-                host.move_checked(from, Some(to), self.hash, revision),
-            )
+            .stage(ResourceStage::ReadAndHash, async {
+                blocks
+                    .writing(
+                        journal,
+                        from,
+                        sync_trace::evidence::pull::Method::Move,
+                        Some(to),
+                    )
+                    .verified(host.move_checked(from, Some(to), self.hash, revision).await)
+            })
             .await?
         {
             Ok(Outcome::Published(FileDigest {

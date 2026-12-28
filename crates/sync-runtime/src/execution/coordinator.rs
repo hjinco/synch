@@ -101,7 +101,7 @@ impl<K: PartialEq> Coordinators<K> {
             .find(|(id, _)| *id == key)
             .and_then(|(_, state)| state.upgrade())
         {
-            return Coordinator(state);
+            return Coordinator(state, Default::default());
         }
         let coordinator = Coordinator::default();
         self.0.push((key, Rc::downgrade(&coordinator.0)));
@@ -110,7 +110,20 @@ impl<K: PartialEq> Coordinators<K> {
 }
 
 #[derive(Default, Clone)]
-pub struct Coordinator(Rc<State>);
+pub struct Coordinator(Rc<State>, sync_trace::Scope);
+
+impl Coordinator {
+    // The lock registry can be shared by multiple attachments. Bind the
+    // observer to this handle only, never to the shared lock state.
+    pub(crate) fn with_trace(mut self, scope: sync_trace::Scope) -> Self {
+        self.1 = scope;
+        self
+    }
+
+    pub fn trace(&self) -> &sync_trace::Scope {
+        &self.1
+    }
+}
 
 /// A pull can install a file that disappears again before the next poll.
 /// Remember whether a polled path was locked, without retaining the paths of

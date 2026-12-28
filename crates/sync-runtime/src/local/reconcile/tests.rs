@@ -301,7 +301,14 @@ fn a_new_file_and_an_unrelated_missing_owner_queue_separate_mutations() {
     let result = run(&v);
     assert_eq!(result.files_scanned, 1);
     assert_eq!(result.files_queued_for_upsert, 1);
-    assert_eq!(result.queued_deletes, ["deleted.md"]);
+    assert_eq!(result.queued_deletes, 1);
+    assert!(
+        v.log
+            .seals
+            .borrow()
+            .iter()
+            .any(|seal| seal[0] == "deleted.md" && seal[1].is_null())
+    );
     let updates = v.log.updates.borrow();
     assert_eq!(updates.len(), 2);
     let new = &updates[0]["dirty"];
@@ -336,7 +343,14 @@ fn exact_owners_win_and_equal_hash_renames_follow_listing_order() {
         e.local.as_mut().unwrap().hash = None;
     }
     let result = run(&v);
-    assert_eq!(result.queued_deletes, ["gone"]);
+    assert_eq!(result.queued_deletes, 1);
+    assert!(
+        v.log
+            .seals
+            .borrow()
+            .iter()
+            .any(|seal| seal[0] == "gone" && seal[1].is_null())
+    );
     assert_eq!(result.files_queued_for_upsert, 4);
     let u = v.log.updates.borrow();
     assert_eq!(u[0]["entryId"], "owned");
@@ -418,7 +432,7 @@ fn completed_hashes_wait_for_listing_order_before_any_write() {
     let result = work.now_or_never().unwrap().unwrap();
     assert_eq!(result.files_scanned, 3);
     assert_eq!(result.files_queued_for_upsert, 3);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     let updates = v.log.updates.borrow();
     let paths: Vec<_> = updates
         .iter()
@@ -433,7 +447,7 @@ fn binary_rename_keeps_the_remote_blob_and_authenticates_the_new_path() {
     let v = vault(&["new.png"], vec![entry("image", "old.png", 3)]);
     let summary = run(&v);
     assert_eq!(summary.files_queued_for_upsert, 1);
-    assert!(summary.queued_deletes.is_empty());
+    assert_eq!(summary.queued_deletes, 0);
     let updates = v.log.updates.borrow();
     assert_eq!(updates.len(), 1);
     let dirty = &updates[0]["dirty"];
@@ -460,7 +474,7 @@ fn matching_pending_edit_refreshes_stats_without_replacing_the_mutation() {
     let v = vault(&["note.md"], vec![e]);
     let summary = run(&v);
     assert_eq!(summary.files_queued_for_upsert, 0);
-    assert!(summary.queued_deletes.is_empty());
+    assert_eq!(summary.queued_deletes, 0);
     assert!(v.log.seals.borrow().is_empty());
     let updates = v.log.updates.borrow();
     assert_eq!(updates.len(), 1);
@@ -729,7 +743,7 @@ fn missing_or_renamed_v3_files_preserve_identity_and_allow_other_edits() {
         }
         let v = vault(&files, vec![installed]);
         let summary = run(&v);
-        assert_eq!(summary.queued_deletes.len(), usize::from(!renamed));
+        assert_eq!(summary.queued_deletes, usize::from(!renamed));
         assert_eq!(summary.files_queued_for_upsert, 1 + usize::from(renamed));
         let updates = v.log.updates.borrow();
         assert_eq!(updates.len(), 2);
@@ -760,7 +774,14 @@ fn an_unconfirmed_occupant_protects_every_move_source_from_deletion() {
         .now_or_never()
         .unwrap()
         .unwrap();
-    assert_eq!(summary.queued_deletes, ["unrelated.md"]);
+    assert_eq!(summary.queued_deletes, 1);
+    assert!(
+        v.log
+            .seals
+            .borrow()
+            .iter()
+            .any(|seal| seal[0] == "unrelated.md" && seal[1].is_null())
+    );
     assert_eq!(v.log.updates.borrow().len(), 1);
 }
 
@@ -777,7 +798,7 @@ fn unsupported_installed_key_preserves_edits_and_missing_files_during_scan() {
         }
         let v = vault(&files, vec![installed]);
         let summary = run(&v);
-        assert!(summary.queued_deletes.is_empty());
+        assert_eq!(summary.queued_deletes, 0);
         assert_eq!(summary.files_queued_for_upsert, 1);
         assert_eq!(*v.reads.borrow(), [0]);
         assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "new.md");
@@ -796,7 +817,7 @@ fn installed_and_interrupted_v3_rows_do_not_block_unrelated_scan_work() {
     );
     let summary = run(&v);
     assert_eq!(summary.files_queued_for_upsert, 1);
-    assert!(summary.queued_deletes.is_empty());
+    assert_eq!(summary.queued_deletes, 0);
     assert_eq!(*v.reads.borrow(), [2]);
     assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "new.md");
 }
@@ -819,7 +840,7 @@ fn over_budget_files_remain_present_and_do_not_block_other_changes() {
     let result = run(&v);
     assert_eq!(result.files_scanned, 3);
     assert_eq!(result.files_queued_for_upsert, 1);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     assert_eq!(*v.reads.borrow(), [2]);
     assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "note.md");
 }

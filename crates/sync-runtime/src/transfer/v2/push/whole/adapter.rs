@@ -1,4 +1,5 @@
 //! Adapt native and Wasm whole-file hosts to the shared push queue.
+use crate::transfer::events::FileStatus::*;
 use crate::{SessionStore, execution::mutation::Writer};
 use crate::{
     execution::admission::Admission,
@@ -25,7 +26,6 @@ use std::{
     rc::Rc,
 };
 use sync_content::{Context, Operation, blob::LogicalBytes, ports::Stages as _, upload::Host as _};
-use sync_diagnostics::files::FileStatus::*;
 use sync_protocol::realtime::{Request as SocketRequest, V2Request};
 use sync_vault_store::{self as store, Stat};
 
@@ -356,7 +356,12 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> QueueIo
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), H::Error> {
         self.policy.check_push()?;
-        self.session.store.checkpoint(cursor).await
+        crate::execution::effects::checkpoint(
+            self.session.state.trace(),
+            true,
+            self.session.store.checkpoint(cursor),
+        )
+        .await
     }
     fn stalled(&self) -> H::Error {
         self.host.stalled()
@@ -367,6 +372,10 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
     for Drain<'_, H, R, T>
 {
     type Verification = Dispatch;
+    fn trace(&self) -> Option<&sync_trace::Scope> {
+        let scope = self.session.state.trace();
+        scope.enabled().then_some(scope)
+    }
     async fn verify(
         &self,
         files: &[Submission<'_, Self>],
@@ -423,9 +432,19 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
         self.policy.check_push()?;
         let replies = dispatch
             .send(self.workspace().owners, async || {
+                use sync_trace::evidence::legacy::{Legacy, Receipt};
+                let note = |event| {
+                    if let Some(scope) = self.trace() {
+                        for submission in files {
+                            record(scope, submission.publication, event);
+                        }
+                    }
+                };
+                note(Legacy::Dispatched);
                 self.host
                     .send(SocketRequest::V2(V2Request::CommitMany), payload)
                     .await
+                    .inspect_err(|_| note(Legacy::Reply(Receipt::Unknown)))
             })
             .await?;
         // A rule change cannot undo a server commit. Record accepted revisions

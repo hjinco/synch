@@ -6,6 +6,7 @@ use reuse::LocalBlocks;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use sync_content::v3::PAGE_SIZE;
+use sync_trace::evidence::pull::{Method, PathCheck, Pull, SourceCheck};
 
 mod reuse;
 
@@ -77,8 +78,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     && intent.base.path == row.path
                     && intent.base.hash == local.hash
             }) {
+                self.pull_row(&row, || Pull::Source(SourceCheck::Changed));
                 return Ok(Installation::changed(old));
             }
+            self.pull_row(&row, || Pull::Source(SourceCheck::MatchesPrior));
             (Some(hash), base)
         } else {
             if local.is_some() {
@@ -108,6 +111,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Manifest(M),
             Whole(W),
         }
+        self.pull_row(&row, || Pull::Fetching);
         let stage = match target.payload {
             Payload::Direct(block) => {
                 // Attachments and large originals use the same conditional
@@ -152,9 +156,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 Ready::Whole(stage)
             }
         };
+        self.pull_row(&row, || Pull::Fetched { verified: true });
         let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Download).await?;
         if self.snapshot(entry, path).await? != observed {
+            self.pull_row(&row, || Pull::Owner(PathCheck::Changed));
             return Err(H::invalid("Changed manifest destination"));
         }
         if !self.can_install(&row, prior_length) {
@@ -190,18 +196,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     self.check(path, Direction::Download)?;
                     Ok(self.can_install(&row, prior_length))
                 };
-                let applied = match stage {
+                let write = self.writing(
+                    &intent,
+                    path,
+                    if expected.is_some() {
+                        Method::Replace
+                    } else {
+                        Method::Create
+                    },
+                    None,
+                );
+                let applied = write.conditional(match stage {
                     Ready::Manifest(stage) => {
                         stage
                             .publish(&self.host, path, expected.as_deref(), operation, journal)
-                            .await?
+                            .await
                     }
                     Ready::Whole(stage) => {
                         stage
                             .publish(&self.host, path, expected.as_deref(), operation, journal)
-                            .await?
+                            .await
                     }
-                };
+                })?;
                 if !applied {
                     return Ok(false);
                 }

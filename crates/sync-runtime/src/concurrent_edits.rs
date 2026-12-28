@@ -37,6 +37,8 @@ fn check_merge(run: impl AsyncFnOnce(&Device)) {
         assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
         a.pull(Scheduled).await.unwrap();
         assert_eq!(a.disk().text(NOTE).as_deref(), Some(MERGED));
+        assert_eq!(a.entry_id(NOTE).await, id);
+        assert_eq!(b.entry_id(NOTE).await, id);
     })
 }
 

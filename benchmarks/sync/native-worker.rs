@@ -19,8 +19,12 @@ use sync_native::{
     store::Store,
 };
 // Comparisons use this same worker on revisions predating the store crate.
+#[cfg(synch_legacy_file_status)]
+use sync_diagnostics::files::FileStatus;
 #[cfg(synch_legacy_store)]
 use sync_runtime::store as sync_vault_store;
+#[cfg(not(any(synch_legacy_runtime, synch_legacy_file_status)))]
+use sync_runtime::transfer::events::FileStatus;
 #[cfg(synch_legacy_runtime)]
 use sync_runtime::{
     FileStatus, memory::AdmissionMetrics, operations::queue_scan, realtime::Policy,
@@ -30,9 +34,8 @@ use sync_vault_store::{self as store, Op, Tables};
 use zeroize::Zeroizing;
 #[cfg(not(synch_legacy_runtime))]
 use {
-    sync_diagnostics::files::FileStatus, sync_protocol::realtime::Policy,
-    sync_resources::memory::AdmissionMetrics, sync_rules::FileRules,
-    sync_runtime::session::queue_scan,
+    sync_protocol::realtime::Policy, sync_resources::memory::AdmissionMetrics,
+    sync_rules::FileRules, sync_runtime::session::queue_scan,
 };
 
 #[derive(Serialize)]

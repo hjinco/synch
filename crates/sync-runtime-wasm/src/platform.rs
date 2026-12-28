@@ -1,5 +1,5 @@
 //! Shared JavaScript file, byte reservation and transfer primitives.
-pub(crate) use crate::diagnostics::files::Transfer;
+pub(crate) use crate::transfer::callbacks::Transfer;
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
 use sync_content::ports;

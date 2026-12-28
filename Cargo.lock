@@ -282,6 +282,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -442,6 +451,18 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "errno"
@@ -1320,6 +1341,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1962,16 +1995,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sync-diagnostics"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sync-protocol",
- "sync-resources",
-]
-
-[[package]]
 name = "sync-merge"
 version = "0.1.0"
 dependencies = [
@@ -1998,12 +2021,12 @@ dependencies = [
  "serde_json",
  "sha2",
  "sync-content",
- "sync-diagnostics",
  "sync-platform",
  "sync-protocol",
  "sync-resources",
  "sync-rules",
  "sync-runtime",
+ "sync-trace",
  "sync-vault-io",
  "sync-vault-store",
  "tempfile",
@@ -2086,7 +2109,6 @@ dependencies = [
  "syn 3.0.10",
  "sync-content",
  "sync-core",
- "sync-diagnostics",
  "sync-merge",
  "sync-native",
  "sync-platform",
@@ -2094,6 +2116,7 @@ dependencies = [
  "sync-resources",
  "sync-rules",
  "sync-scheduler",
+ "sync-trace",
  "sync-vault-io",
  "sync-vault-store",
  "zeroize",
@@ -2108,12 +2131,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sync-content",
- "sync-diagnostics",
  "sync-platform",
  "sync-protocol",
  "sync-resources",
  "sync-rules",
  "sync-runtime",
+ "sync-trace",
  "sync-vault-io",
  "sync-vault-store",
  "wasm-bindgen",
@@ -2146,6 +2169,7 @@ dependencies = [
  "serde_json",
  "sync-simulation-harness",
  "sync-simulation-host",
+ "sync-trace",
 ]
 
 [[package]]
@@ -2189,6 +2213,7 @@ dependencies = [
 name = "sync-trace"
 version = "0.1.0"
 dependencies = [
+ "postcard",
  "serde",
  "serde_json",
 ]
@@ -2235,9 +2260,13 @@ dependencies = [
  "clap",
  "reqwest",
  "rpassword",
+ "same-file",
  "serde",
  "serde_json",
  "sync-native",
+ "sync-runtime",
+ "sync-trace",
+ "tempfile",
  "tokio",
  "vault-crypto",
  "zeroize",

@@ -29,6 +29,9 @@ pub struct Alarm {
 }
 
 impl Alarm {
+    pub fn registration(self) -> u64 {
+        self.id
+    }
     pub fn repeats(self) -> bool {
         self.timer == Timer::Poll
     }
@@ -51,6 +54,10 @@ impl<H> Default for Timers<H> {
 }
 
 impl<H> Timers<H> {
+    pub fn alarms(&self) -> impl Iterator<Item = Alarm> + '_ {
+        self.armed.values().map(|(alarm, _)| *alarm)
+    }
+
     pub fn get(&self, timer: Timer) -> Option<Alarm> {
         self.armed.get(&timer).map(|(alarm, _)| *alarm)
     }
@@ -161,7 +168,7 @@ pub struct Retry {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Backoff(u32);
+pub(super) struct Backoff(pub(super) u32);
 
 impl Backoff {
     pub(super) fn next(&mut self, delays: Delays, default_ms: f64) -> Retry {

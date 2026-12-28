@@ -5,7 +5,7 @@ use crate::recovery::JsRecovery;
 use crate::store::Store;
 use js_sys::{Error, Reflect};
 
-use sync_diagnostics::files::FileStatus;
+use sync_runtime::transfer::events::FileStatus;
 use sync_runtime::{
     execution::coordinator::Check,
     transfer::v2::pull::{
@@ -87,7 +87,12 @@ impl Apply for Io {
         sync_vault_io::writable(&Primitives::writer(self.host.as_ref()), path)
     }
     fn event(&self, file: &FileEvent, status: FileStatus<'_>) -> Result<(), JsValue> {
-        Primitives::download_log(self.host.as_ref()).event(file.operation, &file.path, status)
+        self.policy.host.files.event(
+            sync_resources::transfer::Direction::Download,
+            file.operation,
+            &file.path,
+            status,
+        )
     }
     fn conflict(&self, event: &Conflict) -> Result<(), JsValue> {
         self.host.conflict(encode(event)?)

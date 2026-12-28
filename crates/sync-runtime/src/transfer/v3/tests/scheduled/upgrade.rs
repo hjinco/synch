@@ -319,7 +319,8 @@ fn push_first_recognizes_a_lost_v2_create_reply_without_republishing() {
     let a = Client::new(&Rc::default());
     a.edit(b"created");
     let head = echo(&a, 7);
-    let a = restart(&a);
+    let mut a = restart(&a);
+    let trace = a.start_trace();
     page(&a, &head);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(result.mutations_pushed, 0);
@@ -328,6 +329,19 @@ fn push_first_recognizes_a_lost_v2_create_reply_without_republishing() {
     assert!(a.state().dirty.is_none());
     assert!(a.0.server.commits.borrow().is_empty());
     assert_eq!(a.0.server.puts.get(), 0);
+    use sync_trace::evidence::{
+        Detail,
+        legacy::{Legacy, Upgrade},
+    };
+    assert!(
+        crate::analysis::evidence(&trace.finish()).any(|(_, e)| matches!(
+            e.detail,
+            Detail::Legacy(Legacy::Upgrade {
+                queued: false,
+                result: Upgrade::Accepted
+            })
+        ))
+    );
 }
 
 #[test]

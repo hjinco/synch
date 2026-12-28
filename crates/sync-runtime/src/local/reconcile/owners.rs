@@ -34,11 +34,16 @@ impl Files {
             if i % BATCH == 0 {
                 io.yield_if_needed().await?;
             }
-            if let Some(file) = slot
-                && exclusions.excluded(rules, &file.path).await?
-            {
-                self.indices.remove(&file.path);
-                *slot = None;
+            if let Some(file) = slot {
+                let included = !exclusions.excluded(rules, &file.path).await?;
+                exclusions.trace.local(
+                    sync_trace::evidence::Subject::path(&file.path),
+                    sync_trace::evidence::Local::Rule { included },
+                );
+                if !included {
+                    self.indices.remove(&file.path);
+                    *slot = None;
+                }
             }
         }
         Ok(())

@@ -1,3 +1,4 @@
+import { replayTrace } from "./bindings.js";
 import { createSyncEngine, createTestSyncStore, WasmRuntime } from "../support";
 import { SyncRealtimeClient, createRealtimeSession } from "../support/integration";
 import { afterEach, describe, expect, it, vi } from "bun:test";
@@ -55,6 +56,35 @@ describe("SyncRuntime", () => {
       expect(open).toHaveBeenCalledOnce();
     },
   );
+
+  it.each(["subscribe", "attach", "release"] as const)("preserves sync and disposal if trace %s fails", async failure => {
+    const deps = testRuntimeDeps();
+    const attachTrace = vi.fn(() => {
+      if (failure === "attach") throw new Error("trace startup failed");
+      return () => { throw new Error("trace close failed"); };
+    });
+    const runtime = createRuntime({
+      ...deps,
+      trace: {
+        recording: true,
+        attachTrace,
+        capture: () => undefined,
+        onRecordingChange() {
+          if (failure === "subscribe") throw new Error("unavailable");
+          return () => { throw new Error("unsubscribe failed"); };
+        },
+      },
+    });
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
+      createRealtimeSession({ pages: [{ cursor: 0, commits: [], hasMore: false }] }),
+    );
+    await runtime.attachVault(createTestSyncStore(), "vault-1");
+    await runtime.start();
+    await runtime.syncNow();
+    expect(open).toHaveBeenCalledOnce();
+    expect(attachTrace).toHaveBeenCalledTimes(failure === "subscribe" ? 0 : 1);
+    await runtime.dispose();
+  });
 
   it("passes the correct page cursor even when history operations are detached", async () => {
     const runtime = createRuntime();
@@ -138,6 +168,8 @@ describe("SyncRuntime", () => {
 
   it("reports the scan before opening a one-shot connection", async () => {
     const runtime = createSyncEngine(testPlatform());
+    expect(runtime.recordedSession()).toBeUndefined();
+    runtime.setRecording(true);
     runtimes.push(runtime);
     await runtime.attachVault(createTestSyncStore(), "vault-1");
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
@@ -148,6 +180,12 @@ describe("SyncRuntime", () => {
     expect(result.complete).toBe(true);
     expect(report).toHaveBeenCalledWith(result.scan);
     expect(report).toHaveBeenCalledBefore(open);
+    const bytes = runtime.recordedSession();
+    if (!bytes) throw new Error("missing recorded session");
+    expect(replayTrace(bytes)).toBeGreaterThan(5);
+    expect(new TextDecoder().decode(bytes)).not.toContain("vault-1");
+    runtime.setRecording(false);
+    expect(runtime.recordedSession()).toBeUndefined();
   });
 
   it("keeps the rule change callback alive across an asynchronous JS save", async () => {

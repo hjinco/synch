@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 mod account;
+mod trace;
 
 use account::Api;
 use anyhow::Result;
@@ -26,6 +27,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect or replay an exported sync trace offline
+    Trace {
+        #[command(subcommand)]
+        command: trace::Command,
+    },
     /// Sign in with a device code
     Login,
     /// Sign out and clear saved vault keys
@@ -47,12 +53,26 @@ enum Command {
 #[derive(Subcommand)]
 enum SyncCommand {
     /// Download remote changes into a replica
-    Pull,
+    Pull(SyncOptions),
     /// Synchronize once and exit
-    Sync,
+    Sync(SyncOptions),
     /// Synchronize until interrupted
-    Watch,
+    Watch(SyncOptions),
 }
+#[derive(clap::Args)]
+struct SyncOptions {
+    /// Record a local sync trace for this invocation only
+    #[arg(long)]
+    record_sync: bool,
+}
+
+impl SyncCommand {
+    fn record_sync(&self) -> bool {
+        let (Self::Pull(options) | Self::Sync(options) | Self::Watch(options)) = self;
+        options.record_sync
+    }
+}
+
 #[derive(Subcommand)]
 enum VaultCommand {
     /// List remote vaults available to this account
@@ -92,6 +112,9 @@ fn run(cli: Cli) -> Result<()> {
         Cli::command().print_help()?;
         return Ok(());
     };
+    if let Command::Trace { command } = command {
+        return trace::run(command, &cli.vault);
+    }
     let data = AppData::locate()?;
     #[cfg(synch_adaptive_e2e)]
     if let Command::Status {
@@ -117,6 +140,7 @@ fn run(cli: Cli) -> Result<()> {
             .unwrap_or(default_api_base_url()),
     )?;
     match command {
+        Command::Trace { .. } => unreachable!("offline commands return before app data"),
         Command::Login => api.login(&data, &state),
         Command::Logout => api.logout(&data, &state),
         Command::Vault {
@@ -210,7 +234,35 @@ fn synchronize(
             "Connect this directory with synch vault connect first",
         ))?;
     let bytes = Zeroizing::new(STANDARD.decode(key.key.as_bytes())?);
-    let store = replica.open(&api.base, &key.remote_vault_id)?;
+    let mut recording = if command.record_sync() {
+        let version = [
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ]
+        .map(|v| v.parse().unwrap_or_default());
+        match sync_native::trace::Recording::open(&replica, version) {
+            Ok(trace) => Some(trace),
+            Err(_) => {
+                eprintln!("Sync logging unavailable. Continuing sync.");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let store = match replica.open(&api.base, &key.remote_vault_id) {
+        Ok(store) => store,
+        Err(error) => {
+            if let Some(trace) = recording {
+                trace.startup(sync_trace::Startup::StoreFailed);
+                if !trace.finish() {
+                    eprintln!("Some sync logs could not be saved.");
+                }
+            }
+            return Err(error.into());
+        }
+    };
     let reactor = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -224,14 +276,26 @@ fn synchronize(
     .with_cli_version(env!("CARGO_PKG_VERSION"));
     let mut executor = Executor::default();
     let tasks = executor.tasks(Error::closed, Error::congested);
-    executor.run(async {
-        let run = Run::open(store, access, bytes, tasks).await?;
-        match command {
-            SyncCommand::Pull => run.pull().await,
-            SyncCommand::Sync => run.synchronize().await,
-            SyncCommand::Watch => run.watch(shutdown_signal()).await,
+    let result = executor.run(async {
+        let run = Run::open_recording(store, access, bytes, tasks, recording.as_mut()).await;
+        if let Some(trace) = &recording {
+            trace.startup(if run.is_ok() {
+                sync_trace::Startup::Ready
+            } else {
+                sync_trace::Startup::EngineFailed
+            });
         }
-    })?;
+        let run = run?;
+        match command {
+            SyncCommand::Pull(_) => run.pull().await,
+            SyncCommand::Sync(_) => run.synchronize().await,
+            SyncCommand::Watch(_) => run.watch(shutdown_signal()).await,
+        }
+    });
+    if recording.is_some_and(|trace| !trace.finish()) {
+        eprintln!("Some sync logs could not be saved.");
+    }
+    result?;
     Ok(())
 }
 fn main() -> std::process::ExitCode {
@@ -258,5 +322,28 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_requires_explicit_opt_in_on_each_sync_invocation() {
+        for action in ["pull", "sync", "watch"] {
+            for record in [false, true, false] {
+                let args = ["synch", action]
+                    .into_iter()
+                    .chain(record.then_some("--record-sync"));
+                let Some(Command::Synchronize(command)) =
+                    Cli::try_parse_from(args).unwrap().command
+                else {
+                    panic!("expected a sync command");
+                };
+                assert_eq!(command.record_sync(), record);
+            }
+        }
+        assert!(Cli::try_parse_from(["synch", "status", "--record-sync"]).is_err());
     }
 }

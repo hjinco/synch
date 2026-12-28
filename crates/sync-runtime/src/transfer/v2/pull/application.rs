@@ -141,6 +141,7 @@ pub(crate) enum Observation {
 #[derive(Default, Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub struct Application {
+    pub(super) trace: sync_trace::Scope,
     pub(crate) locks: Locks,
     pub(crate) disk: BTreeMap<String, Observation>,
     pub(crate) files: Vec<FileEvent>,

@@ -125,7 +125,7 @@ describe("Reconcile queueing", () => {
     const other = localFile("other.md", encodeUtf8("safe"));
     const record = vi.fn();
     const scan = createScan(store, {
-      diagnostics: { record },
+      trace: { recording: true, capture: () => ({ snapshot: record }) },
       scanner: {
         listFiles: async () => [file, other],
         lookupFile: async () => null,
@@ -164,40 +164,34 @@ describe("Reconcile queueing", () => {
     });
   });
 
-  it("reports mixed scan counts and the deleted path to host diagnostics", async ({ store }) => {
+  it("reports mixed scan counts and queues the confirmed deletion without recording", async ({ store }) => {
     await store.upsertEntry(
       syncedEntry({ ...testFile("deleted"), revision: 2, blobId: "blob-old", hash: "old-hash" }),
     );
 
-    const record = vi.fn();
     const service = createScan(store, {
-      diagnostics: { record },
       scanner: { listFiles: async () => [localFile("Folder/new.md", encodeUtf8("new body"))], lookupFile: async () => null },
     });
 
     const result = await service.reconcileOnce();
 
     expect(result).toEqual({ filesScanned: 1, filesQueuedForUpsert: 1, filesQueuedForDelete: 1 });
-    expect(record).toHaveBeenCalledWith({
-      type: "local_file_queued", operation: "delete", path: "Folder/deleted.md", source: "scan",
-    });
+    const deletion = (await store.listDirtyEntries()).find(row => row.op === "delete");
+    expect(await decryptPendingMetadata(deletion)).toMatchObject({ path: "Folder/deleted.md" });
   });
 
-  it("delivers each formatted scan deletion once in snapshot order", async ({ store }) => {
+  it("queues every missing file exactly once", async ({ store }) => {
     for (const name of ["b", "a"]) {
       await store.upsertEntry(syncedEntry({ ...testFile(name), hash: "old-hash" }));
     }
-    const record = vi.fn();
-    const recordFormatted = vi.fn();
     const service = createScan(store, {
-      diagnostics: { record, recordFormatted },
       scanner: { listFiles: async () => [], lookupFile: async () => null },
     });
     expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(2);
-    expect(record).not.toHaveBeenCalled();
-    expect(recordFormatted.mock.calls).toEqual(["Folder/a.md", "Folder/b.md"].map(path => [{
-      event: "local_file_queued", level: "info", details: { operation: "delete", path, source: "scan" },
-    }]));
+    const pending = await store.listDirtyEntries();
+    expect(pending.map(row => row.op)).toEqual(["delete", "delete"]);
+    const metadata = await Promise.all(pending.map(decryptPendingMetadata));
+    expect(metadata.map(row => row.path).sort()).toEqual(["Folder/a.md", "Folder/b.md"]);
   });
 
   it.for(["same", "distinct"])("shares scan invalidation by store object identity (%s)", async (kind, { store, onTestFinished }) => {

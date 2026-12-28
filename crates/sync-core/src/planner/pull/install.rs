@@ -1,6 +1,24 @@
 //! The target is authenticated, but an earlier publication or a new save
 //! can already occupy the destination. Check disk before requesting bytes.
-use crate::incoming::Plan;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Live {
+    Unverified,
+    Target,
+    Prior,
+    Different,
+}
+
+impl Live {
+    /// An absent hash never proves equality. Prefer the target if both match.
+    pub fn compare(hash: Option<&str>, target: Option<&str>, prior: Option<&str>) -> Self {
+        match hash {
+            None => Self::Unverified,
+            _ if hash == target => Self::Target,
+            _ if hash == prior => Self::Prior,
+            _ => Self::Different,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Download {
@@ -45,13 +63,13 @@ impl Download {
 
     /// Missing hashes are never equality. A replacement interrupted after
     /// the copy must be verified before retiring the journal.
-    pub fn observed(self, live: Option<&str>, target: Option<&str>, prior: Option<&str>) -> Next {
+    pub fn observed(self, live: Live) -> Next {
         if !self.replay {
             return Next::Defer;
         }
-        if live.is_some() && live == target {
+        if live == Live::Target {
             Next::AlreadyInstalled
-        } else if self.installed_source && live.is_some() && live == prior {
+        } else if self.installed_source && live == Live::Prior {
             Next::CheckSource
         } else if self.read_only {
             Next::Defer
@@ -78,6 +96,7 @@ pub enum Occupied {
 
 /// A different published entry has already taken the old local path.
 /// Never consume that file as the source of this operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Displaced {
     pub versioned: bool,
     pub authorized: bool,
@@ -88,8 +107,8 @@ pub struct Displaced {
 }
 
 impl Displaced {
-    pub fn resolve<M>(self, plan: &Plan<M>) -> Occupied {
-        if !self.versioned || !self.authorized || !matches!(plan, Plan::Acknowledge { .. }) {
+    pub fn resolve(self, acknowledged: bool) -> Occupied {
+        if !self.versioned || !self.authorized || !acknowledged {
             Occupied::Defer
         } else if self.deleted {
             Occupied::Retire
@@ -126,12 +145,12 @@ impl Replacement {
         self.replay && self.replacing && !self.recorded
     }
 
-    pub fn apply<M>(self, plan: &Plan<M>, published: bool) -> Apply {
+    pub fn apply(self, ack: Option<bool>, published: bool) -> Apply {
         if self.check_publication() && published {
             Apply::FinishPublished
         } else if self.recorded && self.source_exists {
             Apply::Defer
-        } else if let Plan::Acknowledge { same } = *plan {
+        } else if let Some(same) = ack {
             Apply::Accept { same }
         } else {
             Apply::Move

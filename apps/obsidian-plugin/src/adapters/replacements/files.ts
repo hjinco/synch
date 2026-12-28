@@ -1,5 +1,5 @@
 import type { DataAdapter, Stat } from "obsidian";
-import type { SyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import { captureTrace, type SnapshotObserver } from "@synch/sync-runtime/trace";
 import { SnapshotMismatch, verifyFileSnapshot } from "@synch/sync-runtime/vault";
 import { hashBytes } from "@synch/sync-runtime/content";
 import { toArrayBuffer } from "@synch/vault-crypto";
@@ -7,9 +7,9 @@ import { toArrayBuffer } from "@synch/vault-crypto";
 export const PROBES = ".synch/replacements-v1/probes";
 
 // Attachment recovery can run outside a sync session. Keep its log local to this vault.
-const logs = new WeakMap<DataAdapter, Pick<SyncDiagnostics, "record">>();
+const logs = new WeakMap<DataAdapter, SnapshotObserver>();
 
-export function logAttachmentReads(adapter: DataAdapter, diagnostics: Pick<SyncDiagnostics, "record">) {
+export function logAttachmentReads(adapter: DataAdapter, diagnostics: SnapshotObserver) {
   logs.set(adapter, diagnostics);
   return () => {
     if (logs.get(adapter) === diagnostics) logs.delete(adapter);
@@ -61,7 +61,7 @@ export async function digest(adapter: DataAdapter, path: string, limit = Infinit
 }
 
 export async function readCheckedFile(adapter: DataAdapter, path: string, before: Stat, mode: "hash" | "bytes") {
-  const diagnostics = path.startsWith(PROBES + "/") ? undefined : logs.get(adapter);
+  const diagnostics = path.startsWith(PROBES + "/") ? undefined : captureTrace(logs.get(adapter));
   try {
     return await verifyFileSnapshot(path, before, async () => {
       const stat = await adapter.stat(path);

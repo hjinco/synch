@@ -57,6 +57,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(attempt)
     }
 
+    /// New uploads and receipt verification share the same reservation
+    /// outcomes. The caller still rechecks its preconditions after admission.
+    pub(super) async fn reserve_edit(
+        &self,
+        state: &StateRow,
+        path: &str,
+        cost: Option<pricing::UploadCost>,
+        kind: OperationKind,
+    ) -> Result<Option<(Blocks<'_, H, T>, pricing::UploadCost)>, H::Error> {
+        use sync_trace::evidence::push::{Push, Resource};
+        let Some(cost) = cost else {
+            self.observe_edit(state, || Push::Resource(Resource::Unavailable));
+            return Ok(None);
+        };
+        let result = self
+            .reserved(path, cost.bytes, upload_purpose(path), kind)
+            .await;
+        self.observe_edit(state, || {
+            Push::Resource(if result.is_ok() {
+                Resource::Reserved
+            } else {
+                Resource::Failed
+            })
+        });
+        Ok(Some((result?, cost)))
+    }
+
     pub(super) async fn reserved(
         &self,
         path: &str,

@@ -414,11 +414,49 @@ fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
 
 #[test]
 fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
+    use sync_trace::evidence::{
+        Detail,
+        pull::{Action, Effect, Version},
+    };
     let d = encrypted("notes/a.md", |_, _| {});
+    d.engine.set_recording(true);
     d.vault.gates.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
     drop(work);
+    let capture = d.engine.snapshot_trace().unwrap();
+    let effects: Vec<_> = crate::analysis::evidence(&capture)
+        .filter_map(|(seq, e)| {
+            if let Detail::Effect(effect) = e.detail {
+                Some((seq, e.cause, effect))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let begin = effects
+        .iter()
+        .find(|(_, _, event)| {
+            matches!(
+                event,
+                Effect::Begin {
+                    version: Version::Whole,
+                    action: Action::Replica
+                }
+            )
+        })
+        .unwrap()
+        .0;
+    assert!(
+        effects
+            .iter()
+            .any(|(_, cause, event)| *cause == Some(begin) && *event == Effect::Cancelled)
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|(_, _, event)| matches!(event, Effect::End { .. }))
+    );
     assert_eq!(d.server.closed.get(), 1);
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.writer.files.borrow().is_empty());

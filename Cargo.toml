@@ -17,7 +17,6 @@ members = [
     "crates/sync-vault-io",
     "crates/sync-vault-store",
     "crates/sync-protocol",
-    "crates/sync-diagnostics",
     "crates/sync-trace",
     "crates/sync-runtime",
     "crates/sync-runtime-wasm",

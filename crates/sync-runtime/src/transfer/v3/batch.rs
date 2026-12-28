@@ -160,10 +160,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
-    pub(super) fn observe_upload_error(&self, error: &H::Error) {
-        if H::server_code(error).as_deref() == Some("quota_exceeded") {
+    pub(super) fn observe_upload_error(&self, error: &H::Error) -> Option<String> {
+        let code = H::server_code(error);
+        if code.as_deref() == Some("quota_exceeded") {
             self.stop_for_quota();
         }
+        code
     }
 
     pub(super) fn observe_commit(&self, decision: &Result<u64, ServerRejection>) {

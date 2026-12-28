@@ -160,9 +160,6 @@ impl crate::session::events::EventHost for &Device {
     ) -> Result<events::Outcome> {
         self.observe_checked(attachment, &path, change, check).await
     }
-    fn record(&self, _: &crate::session::events::QueuedEvent<'_>) -> Result<()> {
-        Ok(())
-    }
     fn notify(&self) -> Result<()> {
         self.engine.session.scheduler.notify_local(*self)
     }
@@ -236,6 +233,7 @@ fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
     for reattach in [false, true] {
         async {
             let (a, b) = pair();
+            a.engine.set_recording(true);
             a.disk().put("note.md", "old");
             a.disk().gates.scan_read.close();
             let mut scan = Box::pin(queue_scan(&a).unwrap());
@@ -259,6 +257,24 @@ fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
                 scan.await.unwrap();
                 assert_eq!(edit.await.unwrap(), "queued");
             }
+            let trace = a.engine.snapshot_trace().unwrap();
+            let events = crate::analysis::evidence(&trace)
+                .map(|(_, e)| e.detail)
+                .collect::<Vec<_>>();
+            use sync_trace::evidence::{Detail::Local as L, Local::*};
+            assert!(events.iter().any(|e| matches!(e, L(Received(_)))));
+            assert!(events.iter().any(|e| matches!(e, L(Hash { .. }))));
+            assert!(events.iter().any(|e| matches!(e, L(Scanned { .. }))));
+            assert_eq!(
+                events.iter().any(|e| matches!(e, L(Resolved(_)))),
+                !reattach
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, L(Write { scan: true, .. })))
+            );
+            check_local_trace(trace);
             let id = a.entry_id("note.md").await;
             assert_eq!(a.disk().state(&id)["dirty"]["hash"], disk::hash(b"new"));
             assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
@@ -420,4 +436,114 @@ fn stale_watcher_writes_leave_the_previous_base_for_the_next_scan() {
             });
         }
     }
+}
+
+fn check_local_trace(trace: sync_trace::Trace) {
+    use sync_trace::archive::Segment;
+    let mut segment = crate::test_support::trace_segment(trace, 1);
+    segment.manifest.client = [0; 3];
+    let segment = Segment::decode(&segment.encode().unwrap()).unwrap();
+    let coverage = crate::analysis::analyze(&segment, 0, true);
+    assert_eq!(coverage.local.status, "matched", "{coverage:?}");
+    assert_eq!(coverage.watcher, "observed");
+    assert!(coverage.local.decisions >= 2);
+    crate::driver::replay(&segment.trace).unwrap();
+}
+
+#[test]
+fn trace_follows_a_same_stat_save_and_distinguishes_a_reused_name() {
+    use sync_trace::evidence::{Comparison, Decision, Detail, Local, Write};
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        let original = "secret-name.md";
+        let renamed = "secret-next.md";
+        a.engine.set_recording(true);
+        a.disk().put(original, "old");
+        a.notify(original, Change::Create).await;
+        a.notify(original, Change::Modify).await;
+        let before = a.disk().stat_for(original).unwrap();
+        a.disk().put(original, "new");
+        assert_eq!(a.disk().stat_for(original).unwrap().mtime, before.mtime);
+        a.notify(original, Change::Modify).await;
+        a.disk().writer.files.borrow_mut().remove(original);
+        a.disk().put(renamed, "new");
+        a.notify(
+            renamed,
+            Change::Rename {
+                old_path: original.into(),
+                from_included: true,
+                has_file: true,
+            },
+        )
+        .await;
+        a.disk().put(original, "replacement");
+        a.notify(original, Change::Create).await;
+        a.scan().await.unwrap();
+        let trace = a.engine.snapshot_trace().unwrap();
+        let events = crate::analysis::evidence(&trace)
+            .map(|(_, e)| e)
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|e| matches!(
+            e.detail,
+            Detail::Local(Local::Compare {
+                same_content: false,
+                same_stat: Some(true),
+                result: Comparison::Edit,
+                ..
+            })
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e.detail,
+            Detail::Local(Local::Result {
+                decision: Decision::AlreadyRecorded,
+                schedules: false
+            })
+        )));
+        let writes: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.detail,
+                    Detail::Local(Local::Write {
+                        change: Write::QueueUpsert,
+                        ..
+                    })
+                )
+            })
+            .collect();
+        assert!(writes.len() >= 4, "{events:?}");
+        let first = writes[0];
+        assert!(first.file.is_some() && first.path.is_some() && first.edit.is_some());
+        assert_eq!(first.file, writes[1].file);
+        assert_ne!(first.edit, writes[1].edit);
+        assert_eq!(first.file, writes[2].file);
+        assert_ne!(first.path, writes[2].path);
+        let rename = events
+            .iter()
+            .find(|e| matches!(e.detail, Detail::Local(Local::RenameFrom { .. })))
+            .unwrap();
+        let before = events
+            .iter()
+            .filter(|e| {
+                e.cause == rename.cause
+                    && e.file == first.file
+                    && matches!(e.detail, Detail::Local(Local::Baseline { .. }))
+            })
+            .collect::<Vec<_>>();
+        assert!(!before.is_empty());
+        assert!(before.iter().all(|e| e.path == first.path));
+        assert_eq!(rename.path, first.path);
+        assert_eq!(first.path, writes[3].path);
+        assert_ne!(first.file, writes[3].file);
+        let json = serde_json::to_string(&trace).unwrap();
+        for private in [
+            original,
+            renamed,
+            &a.entry_id(original).await,
+            &disk::hash(b"new"),
+        ] {
+            assert!(!json.contains(private));
+        }
+        check_local_trace(trace);
+    });
 }

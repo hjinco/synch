@@ -10,7 +10,6 @@ mod connection;
 mod coordinator;
 mod crypto;
 mod crypto_host;
-mod diagnostics;
 mod driver;
 #[cfg(feature = "test-support")]
 mod fixtures;
@@ -27,6 +26,7 @@ mod rules;
 mod runtime;
 mod session;
 mod store;
+mod trace;
 mod transfer;
 mod transport;
 mod vault;

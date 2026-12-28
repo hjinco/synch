@@ -1,4 +1,5 @@
 //! Browser clock, task scheduling and JavaScript exception identity.
+pub(crate) mod callbacks;
 mod session;
 
 use crate::{

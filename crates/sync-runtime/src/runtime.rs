@@ -47,6 +47,25 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
     }
 }
 
+impl<S: Socket, T> SyncRuntime<S, T> {
+    /// Recording is local to this runtime. It must never affect scheduling or recovery.
+    pub fn set_recording(&self, enabled: bool) {
+        self.session.scheduler.set_recording(enabled);
+    }
+
+    pub fn snapshot_trace(&self) -> Option<sync_trace::Trace> {
+        self.session.scheduler.snapshot_trace()
+    }
+
+    pub fn trace_observer(&self) -> sync_trace::Observer {
+        self.session.scheduler.observer()
+    }
+
+    pub fn recording(&self) -> bool {
+        self.trace_observer().is_enabled()
+    }
+}
+
 struct SyncCycles<E> {
     snapshots: RefCell<SnapshotRetries>,
     periodic: Slot<E>,
@@ -135,7 +154,9 @@ pub trait ApplicationHost<S: Socket>: SessionHost<S> {
     }
     fn can_sync(&self) -> bool;
     fn scan_io(&self) -> impl ScanHost<Error = S::Error> + '_;
-    fn report(&self, event: Event<'_>) -> Result<(), S::Error>;
+    fn report(&self, _event: Event<'_>) -> Result<(), S::Error> {
+        Ok(())
+    }
 }
 
 #[derive(serde::Serialize)]

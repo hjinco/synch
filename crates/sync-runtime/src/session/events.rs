@@ -1,17 +1,13 @@
 use super::{Attachment, LocalHost};
 use crate::local::events::{
     self, Change, Outcome,
-    dispatch::{Kind, Observed, Source, resolve},
+    dispatch::{Kind, Observed, Skipped, Source, resolve},
 };
-use crate::{SessionStore, execution::coordinator};
-#[derive(serde::Serialize)]
-pub struct QueuedEvent<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    source: &'static str,
-    #[serde(flatten)]
-    change: &'a Outcome,
-}
+use crate::{
+    SessionStore,
+    execution::{coordinator, projection::Cast},
+};
+use sync_trace::evidence::{Local, Subject};
 
 #[allow(async_fn_in_trait)]
 pub trait EventHost: LocalHost {
@@ -24,7 +20,6 @@ pub trait EventHost: LocalHost {
         file: Option<Self::File>,
         check: &dyn Fn() -> Result<(), Self::Error>,
     ) -> Result<Outcome, Self::Error>;
-    fn record(&self, event: &QueuedEvent<'_>) -> Result<(), Self::Error>;
     fn notify(&self) -> Result<(), Self::Error>;
     /// Count time spent recording a note toward the existing debounce.
     fn notify_note_edit(&self, _elapsed_ms: f64) -> Result<(), Self::Error> {
@@ -85,26 +80,89 @@ pub fn submit_detailed<H: EventHost>(
     host.session_state().check_open().map_err(H::invalid)?;
     let version = host.session_state().file_version();
     let kind = event.kind()?;
+    let trace = host.session_state().scheduler.observer().scope();
+    let cause = trace
+        .enabled()
+        .then(|| trace.local(Subject::default(), Local::Received(kind)))
+        .flatten();
+    let trace = trace.because(cause);
     version.check_host(&host, "local work")?;
     Ok(host.local_attached(
         matches!(kind, Kind::Rename),
         async move |host, attachment| {
             let check = || version.check_host(host, "local work");
-            let Some(Observed { path, change, file }) = resolve(&event, kind, &check).await? else {
-                return Ok(None);
+            let Observed { path, change, file } = match resolve(&event, kind, &check).await {
+                Ok(Ok(event)) => event,
+                Ok(Err(skipped)) => {
+                    let (path, event) = match skipped {
+                        Skipped::Expired(path) => (path, Local::Expired),
+                        Skipped::Ignored(path) => (path, Local::InspectionIgnored),
+                    };
+                    trace.local(
+                        Subject {
+                            path: path.as_deref(),
+                            ..Default::default()
+                        },
+                        event,
+                    );
+                    return Ok(None);
+                }
+                Err(e) => {
+                    trace.local(Subject::default(), Local::Failed);
+                    return Err(e);
+                }
             };
             let attachment =
                 attachment.ok_or_else(|| H::invalid("Sync store is not initialized."))?;
-            let outcome = host.observe(attachment, path, change, file, &check).await?;
-            check()?;
-            if outcome.decision.schedules_work() {
-                host.record(&QueuedEvent {
-                    kind: "local_file_queued",
-                    source: "event",
-                    change: &outcome,
+            let bound;
+            let attachment = if trace.enabled() {
+                if let Change::Rename {
+                    old_path,
+                    from_included,
+                    ..
+                } = &change
+                {
+                    trace.local(
+                        Subject::path(old_path),
+                        Local::RenameFrom {
+                            included: *from_included,
+                        },
+                    );
+                }
+                trace.local(
+                    Subject::path(&path),
+                    Local::Resolved(match change {
+                        Change::Create => Kind::Create,
+                        Change::Modify => Kind::Modify,
+                        Change::Delete => Kind::Delete,
+                        Change::Rename { .. } => Kind::Rename,
+                    }),
+                );
+                bound = attachment.with_trace(trace.clone());
+                &bound
+            } else {
+                attachment
+            };
+            let outcome = host
+                .observe(attachment, path, change, file, &check)
+                .await
+                .inspect_err(|_| {
+                    trace.local(Subject::default(), Local::Failed);
                 })?;
-                check()?;
+            check()?;
+            let schedules = outcome.decision.schedules_work();
+            if trace.enabled() {
+                trace.local(
+                    Subject::path(&outcome.path),
+                    Local::Result {
+                        decision: outcome.decision.cast(),
+                        schedules,
+                    },
+                );
+            }
+            if schedules {
                 notify(host, &outcome, &event)?;
+                trace.local(Subject::path(&outcome.path), Local::Wake);
             }
             Ok(Some(outcome))
         },

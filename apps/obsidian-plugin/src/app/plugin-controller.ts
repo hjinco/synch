@@ -63,13 +63,12 @@ import type {
   SynchStorageDisplayState,
   SynchStorageStatus,
   SynchSubscriptionStatus,
-  SynchSyncLogs,
   SynchSyncState,
   SynchVersionPreview,
 } from "../ui/contracts";
 
 import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
-import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
+import type { SyncFailurePhase } from "@synch/sync-runtime";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../adapters/storage-warning";
 
@@ -78,13 +77,14 @@ const STORAGE_RECHECK_DELAY_MS = 35_000;
 
 export interface SynchPluginControllerDeps {
   plugin: Plugin;
+  diagnostics?: ObsidianSyncDiagnostics;
   refreshUi: () => void;
   emitUiEvent?: (event: SynchUiEvent) => void;
 }
 
 export class SynchPluginController implements SynchSettingsController {
   private readonly plugin = this.deps.plugin;
-  private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
+  private readonly diagnostics = this.deps.diagnostics ?? new ObsidianSyncDiagnostics(this.plugin);
   private storageIssue: { status: SynchStorageStatus | null } | null = null;
   private storageRecheck?: number;
   private changingApiServer = false;
@@ -108,6 +108,7 @@ export class SynchPluginController implements SynchSettingsController {
   });
   private readonly application: ObsidianSyncApplication = new ObsidianSyncApplication({
     plugin: this.plugin,
+    captureRecoveryFailure: () => this.diagnostics.captureRecoveryFailure(),
     notify: (message, timeout) => new Notice(message, timeout),
     pauseRequested: () => this.pauseRequested,
     auth: {
@@ -230,8 +231,16 @@ export class SynchPluginController implements SynchSettingsController {
   constructor(private readonly deps: SynchPluginControllerDeps) {}
 
   async initialize(layoutReady: Promise<void>): Promise<void> {
-    void this.diagnostics.initialize();
-    await this.application.initialize(layoutReady);
+    this.diagnostics.initialize();
+    try {
+      await this.application.initialize(layoutReady);
+    } catch (error) {
+      if (!this.application.signal.aborted) {
+        // Keep the opt-in switch and the diagnostic-only command alive.
+        await this.application.stop().catch(() => {});
+      }
+      throw error;
+    }
   }
 
   /** Vault operations need the loaded file index and initial authentication. */
@@ -414,24 +423,19 @@ export class SynchPluginController implements SynchSettingsController {
     return this.syncController.getSyncProgress();
   }
 
-  getSyncLogs(): SynchSyncLogs {
-    return this.diagnostics.getSnapshot();
+  isRecordingSyncLogs(): boolean {
+    return this.diagnostics.recording;
   }
 
-  clearSyncLogs(): Promise<void> {
-    return this.diagnostics.clear();
-  }
-
-  subscribeSyncLogs(listener: () => void): () => void {
-    return this.diagnostics.subscribe(listener);
+  setRecordingSyncLogs(enabled: boolean): void {
+    if (!this.diagnostics.setRecording(enabled)) {
+      new Notice(enabled ? t("diagnostics.enableFailed") : t("diagnostics.disableFailed"));
+    }
+    this.refreshUi();
   }
 
   openSyncLogs(): void {
-    new SyncLogsModal(this.plugin.app, {
-      getSyncLogs: () => this.getSyncLogs(),
-      clearSyncLogs: () => this.clearSyncLogs(),
-      subscribeSyncLogs: (listener) => this.subscribeSyncLogs(listener),
-    }).open();
+    new SyncLogsModal(this.plugin.app, this.diagnostics, enabled => this.setRecordingSyncLogs(enabled)).open();
   }
 
   openDeletedFiles(): void {

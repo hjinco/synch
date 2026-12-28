@@ -61,6 +61,8 @@ export function createState(
     hasConnectedRemoteVault: () => syncState !== "not_ready",
     setSyncEnabled: vi.fn(async () => {}),
     syncNow: vi.fn(async () => {}),
+    isRecordingSyncLogs: () => false,
+    setRecordingSyncLogs: vi.fn(),
     openSyncLogs: vi.fn(),
     openDeletedFiles: vi.fn(),
     openConflictPane: vi.fn(async () => {}),

@@ -135,6 +135,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         state: &StateRow,
         head: Option<(&RemoteRow, &str)>,
     ) -> Result<Outcome, H::Error> {
+        let result = self.resolve_legacy(state, head).await;
+        let trace = self.blocks.coordinator.trace();
+        if trace.enabled() {
+            use sync_trace::evidence::{
+                Detail,
+                legacy::{Legacy, Upgrade},
+            };
+            trace.note(evidence::state_subject(state), || {
+                Detail::Legacy(Legacy::Upgrade {
+                    queued: state.dirty.as_ref().is_some_and(|p| p.queued_v2()),
+                    result: match result {
+                        Ok(Outcome::Accepted) => Upgrade::Accepted,
+                        Ok(Outcome::Converted(_)) => Upgrade::Converted,
+                        Ok(Outcome::Stale) => Upgrade::Stale,
+                        Ok(Outcome::Deferred) => Upgrade::Deferred,
+                        Err(_) => Upgrade::Failed,
+                    },
+                })
+            });
+        }
+        result
+    }
+
+    async fn resolve_legacy(
+        &self,
+        state: &StateRow,
+        head: Option<(&RemoteRow, &str)>,
+    ) -> Result<Outcome, H::Error> {
         let Some(p) = state.dirty.as_ref().filter(|p| consistent(state, p)) else {
             return Ok(Outcome::Deferred);
         };

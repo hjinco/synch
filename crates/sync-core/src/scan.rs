@@ -24,25 +24,26 @@ impl Source {
 }
 
 #[derive(PartialEq, Eq, Debug)]
-pub enum Change {
+pub enum Change<I = usize> {
     Ignore,
     Refresh,
-    Upsert(Option<usize>),
+    Upsert(Option<I>),
     /// Check explicit watcher evidence before consuming a hash match.
     CheckDispatch {
         missing: bool,
     },
 }
 
-pub struct Observed {
+#[derive(Clone, Copy)]
+pub struct Observed<I = usize> {
     pub deferred: bool,
     pub unchanged: bool,
     pub different_spelling: bool,
-    pub reserved: Option<usize>,
+    pub reserved: Option<I>,
     pub owned: bool,
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Absence {
     Keep,
     Delete,
@@ -78,20 +79,19 @@ impl<'a> Matches<'a> {
         }
     }
 
+    pub fn has_candidate(&self, hash: &str) -> bool {
+        self.candidates.get(hash).is_some_and(|ids| !ids.is_empty())
+    }
+
+    pub fn reused(&self, index: usize) -> bool {
+        self.reused.contains(&index)
+    }
+    pub fn possible_rename(&self) -> bool {
+        self.possible_rename
+    }
+
     pub fn observe(&self, hash: &str, file: Observed) -> Change {
-        if file.deferred {
-            Change::Ignore
-        } else if file.unchanged {
-            Change::Refresh
-        } else if file.different_spelling {
-            Change::Ignore
-        } else if file.reserved.is_some() || file.owned {
-            Change::Upsert(file.reserved)
-        } else {
-            Change::CheckDispatch {
-                missing: self.candidates.get(hash).is_some_and(|ids| !ids.is_empty()),
-            }
-        }
+        file.decide(|| self.has_candidate(hash))
     }
 
     pub fn claim(&mut self, hash: &str) -> Option<usize> {
@@ -107,7 +107,43 @@ impl<'a> Matches<'a> {
         published: bool,
         draft: bool,
     ) -> Absence {
-        if self.reused.contains(&index) || (self.possible_rename && !deleted_move) {
+        Absence::decide(
+            self.reused(index),
+            self.possible_rename,
+            deleted_move,
+            published,
+            draft,
+        )
+    }
+}
+
+impl<I> Observed<I> {
+    pub fn decide(self, has_candidate: impl FnOnce() -> bool) -> Change<I> {
+        if self.deferred {
+            Change::Ignore
+        } else if self.unchanged {
+            Change::Refresh
+        } else if self.different_spelling {
+            Change::Ignore
+        } else if self.reserved.is_some() || self.owned {
+            Change::Upsert(self.reserved)
+        } else {
+            Change::CheckDispatch {
+                missing: has_candidate(),
+            }
+        }
+    }
+}
+
+impl Absence {
+    pub fn decide(
+        reused: bool,
+        possible_rename: bool,
+        deleted_move: bool,
+        published: bool,
+        draft: bool,
+    ) -> Self {
+        if reused || (possible_rename && !deleted_move) {
             Absence::Keep
         } else if published {
             Absence::Delete

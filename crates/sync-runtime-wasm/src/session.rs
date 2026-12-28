@@ -1,7 +1,6 @@
 //! A live Wasm session. Callbacks upgrade a weak reference before submitting new work.
 use crate::{
     connection::{Io, Socket, start},
-    local::scan::Scan,
     runtime::Engine,
     store::Store,
 };
@@ -39,6 +38,7 @@ pub(crate) struct Run {
     pub(crate) scans: Rc<crate::store::ScanCache>,
     pub(crate) app: crate::app::App,
     pub(crate) vault: crate::platform::Vault,
+    pub(crate) files: crate::transfer::callbacks::FileCallbacks,
     pub(crate) io: Io,
 }
 
@@ -120,10 +120,6 @@ impl LocalHost for Run {
     }
     fn scanning(&self, active: bool) -> Result<(), JsValue> {
         self.io.scanning(active)
-    }
-
-    fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
-        Scan::from(self.vault.clone()).deleted(paths)
     }
 }
 

@@ -38,7 +38,7 @@ fn layer(module: &str) -> Layer {
         "history" => Layer::History,
         "runtime" => Layer::Runtime,
         "ports" => Layer::Ports,
-        "transfer" | "command" => Layer::Adapter,
+        "transfer" | "command" | "analysis" => Layer::Adapter,
         _ => panic!("assign production module `{module}` to a layer in tests/architecture.rs"),
     }
 }

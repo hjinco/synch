@@ -12,6 +12,7 @@ pub(super) async fn open(
     mut access: Access,
     key: Zeroizing<Vec<u8>>,
     tasks: LocalTasks<Error>,
+    engine: Rc<SyncRuntime<Socket, Store>>,
 ) -> Result<Run> {
     sync_protocol::realtime::test_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
     let caps = ResourceLimits {
@@ -36,7 +37,16 @@ pub(super) async fn open(
         put_batches: Cell::default(),
         get_batches: Cell::default(),
     });
-    Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
+    Run::start_engine(
+        store,
+        access,
+        key,
+        tasks,
+        (Default::default(), None),
+        budget,
+        engine,
+    )
+    .await
 }
 
 // Drop the accepted reply before the runtime can apply it or retry. The

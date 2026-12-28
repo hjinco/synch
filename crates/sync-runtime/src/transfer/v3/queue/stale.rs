@@ -2,6 +2,7 @@ mod append;
 mod displaced;
 use super::dispatch::{BeforeRefresh, Decision};
 use super::*;
+use crate::execution::projection::Cast;
 use crate::execution::selection::{Marker, PullStore};
 use sync_core::planner::recovery::dispatch::Resume;
 
@@ -127,6 +128,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(false);
         }
         let resume = before.resume(receipt);
+        self.blocks
+            .observe_edit(&state, || sync_trace::evidence::push::Push::Resume {
+                before: before.cast(),
+                receipt: receipt.cast(),
+                result: resume.cast(),
+            });
         #[cfg(feature = "test-support")]
         self.blocks.planned_row(&row.entry_id, resume);
         match resume {

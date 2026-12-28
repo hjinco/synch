@@ -56,7 +56,7 @@ it.each([1, 2])("bounds recovery when the server cancels an upload %i time(s)", 
   const { baseUrl, remote } = await setup();
   const { device, vault, store } = await wasm(baseUrl, remote);
   vault.seedText("retry.md", "keep");
-  const events = vi.spyOn(device.diagnostics, "record");
+  const events = device.notices;
   const transfers = new Set<string>();
   device.network.controls.afterResponse(async (input, reply) => {
     if (input.method !== "PUT" || reply.status >= 300 || transfers.size >= losses) return;
@@ -75,7 +75,7 @@ it.each([1, 2])("bounds recovery when the server cancels an upload %i time(s)", 
   expect(await store.getCursor()).toBe(losses === 1 ? 1 : 0);
   expect(await store.listDirtyEntries()).toHaveLength(losses === 1 ? 0 : 1);
   expect(await vault.readText("retry.md")).toBe("keep");
-  expect(events.mock.calls.some(([event]) => event.type === "retry_scheduled")).toBe(false);
+  expect(events.some(event => event.type === "retry_scheduled")).toBe(false);
   if (losses === 2) {
     expect(device.errors).toContainEqual(expect.objectContaining({ code: "upload_expired" }));
   } else {
@@ -88,13 +88,13 @@ it.each(["quota", "temporary"])("reports a %s rejection without losing the stage
   const peer = await wasm(baseUrl, remote);
   const { device, vault, store } = peer;
   vault.seedText("retry.md", "keep");
-  const events = vi.spyOn(device.diagnostics, "record");
+  const events = device.notices;
   const result = await device.network.controls.failUpload(
     fault === "quota" ? "quota_exceeded" : "unavailable",
     () => device.runtime.syncOnce(undefined),
   );
   expect(result.complete).toBe(false);
-  const signals = events.mock.calls.map(([event]) => event)
+  const signals = events
     .filter(e => e.type === "retry_scheduled" || e.type === "storage_quota_exceeded");
   expect(signals).toEqual(fault === "quota" ? [{ type: "storage_quota_exceeded" }] :
     [{ type: "retry_scheduled", attempt: 1, delayMs: 1000 }]);
@@ -117,7 +117,7 @@ it("leaves an unsupported create unrequested until the snapshot host supports it
   sender.vault.seedText("retry.md", "unchanged");
   expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
   const { device, store, vault } = await wasm(baseUrl, remote);
-  const events = vi.spyOn(device.diagnostics, "record");
+  const events = device.notices;
   const http = vi.fn();
   device.network.controls.beforeRequest(input => { http(input); });
   vault.blockWrites.create = false;
@@ -126,8 +126,8 @@ it("leaves an unsupported create unrequested until the snapshot host supports it
   expect(await store.readEntries(["all"])).toEqual([[]]);
   expect(await vault.exists("retry.md")).toBe(false);
   expect(http).not.toHaveBeenCalled();
-  expect(events).toHaveBeenCalledWith({ type: "installation_deferred", reason: "unsupported_write" });
-  expect(events.mock.calls.some(([e]) => e.type === "storage_quota_exceeded" || e.type === "retry_scheduled")).toBe(false);
+  expect(events).toContainEqual({ type: "installation_deferred", reason: "unsupported_write" });
+  expect(events.some(e => e.type === "storage_quota_exceeded" || e.type === "retry_scheduled")).toBe(false);
   vault.blockWrites.create = true;
   await device.runtime.pullOnlyOnce();
   expect(http).toHaveBeenCalled();

@@ -24,7 +24,10 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     }
 
     pub(crate) fn coordinator(&self) -> Option<Coordinator> {
-        self.store.borrow().as_ref().map(|(_, state)| state.clone())
+        self.store
+            .borrow()
+            .as_ref()
+            .map(|(_, state)| state.clone().with_trace(self.trace_observer().scope()))
     }
 
     pub(crate) fn detach_store(&self) -> Option<T> {
@@ -51,7 +54,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             .clone()
             .map(|(store, state)| Attachment {
                 store,
-                state,
+                state: state.with_trace(self.trace_observer().scope()),
                 watch: self.session.scheduler.watch_store(),
             })
     }

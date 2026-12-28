@@ -11,6 +11,7 @@ use sync_core::planner::{
     push::{self as plan, Seal},
 };
 use sync_protocol::realtime::V3Proof;
+use sync_trace::evidence::push::{Journal, Push, Reply as CommitReply, Resource, SourceCheck};
 
 impl File {
     fn upload(
@@ -174,22 +175,23 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             return Err(H::invalid("Invalid upload edit"));
         }
         let direct = fresh_direct(queued, expected.length);
-        let Some(cost) = self.attempt_cost(path, expected.length, direct) else {
-            return Ok(None);
-        };
-        let attempt = self
-            .reserved(
+        let Some((attempt, cost)) = self
+            .reserve_edit(
+                queued,
                 path,
-                cost.bytes,
-                upload_purpose(path),
+                self.attempt_cost(path, expected.length, direct),
                 stages::OperationKind::Upload {
                     length: expected.length,
                     interactive,
                 },
             )
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         attempt.admit(path, Direction::Upload).await?;
         if attempt.attempt_cost(path, expected.length, direct) != Some(cost) {
+            self.observe_edit(queued, || Push::Resource(Resource::Changed));
             return Ok(None);
         }
         let draft = Draft {
@@ -365,12 +367,31 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             self.stage(ResourceStage::ReadAndHash, source.check_current())
                 .await
         };
+        self.observe_edit(queued, || {
+            Push::Source(match current {
+                Ok(true) => SourceCheck::Current,
+                Ok(false) => SourceCheck::Changed,
+                Err(_) => SourceCheck::Error,
+            })
+        });
         if !matches!(current, Ok(true)) {
             drop(guard);
             self.coordinator.request_rescan();
             self.abandon(path, transfer.transfer).await?;
             return current.map(|_| None);
         }
+        let record = |cause, event| {
+            if !self.coordinator.trace().enabled() {
+                return None;
+            }
+            self.push_note(
+                evidence::state_subject(queued)
+                    .with_submission(&transfer.transfer.to_string())
+                    .because(cause),
+                event,
+            )
+        };
+        let prepared = record(None, Push::Prepared);
         let journal = if let Some(watch) = watch {
             let write = PushWrite::prepare_upload_commit(
                 queued,
@@ -381,8 +402,16 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 watch.mtime(path).or_else(|| draft.mtime()),
             )
             .ok_or_else(|| H::invalid("Missing upload draft"))?;
-            self.advance(write).await?
+            let result = self.advance(write).await;
+            record(prepared, evidence::journal(result.is_ok()));
+            result?
         } else {
+            self.submission(
+                entry,
+                transfer.transfer,
+                prepared,
+                Push::Journal(Journal::Unprotected),
+            );
             queued.clone()
         };
         let pending = PendingAck {
@@ -467,7 +496,9 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         if journal.dirty.as_ref().is_some_and(|p| p.upload_commit()) {
             self.reopen_dispatch(journal).await?;
         }
-        if !self.coordinator.first_rebuild(entry, journal.base.revision) {
+        let first = self.coordinator.first_rebuild(entry, journal.base.revision);
+        self.observe_edit(journal, || Push::Rebuild { first });
+        if !first {
             return Err(self.host.rejected(rejection));
         }
         Ok(())
@@ -542,8 +573,11 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         sealed: &SealedRevision,
         journal: &StateRow,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
-        let proof = crate::execution::observation::commit_proof(journal, mutation, sealed)
-            .map_err(H::invalid)?;
+        let proof = crate::execution::observation::commit_proof(journal, mutation, sealed);
+        self.observe_edit(journal, || Push::RequestChecked {
+            same: proof.is_ok(),
+        });
+        let proof = proof.map_err(H::invalid)?;
         let result = self.send_commit(mutation, sealed, proof).await?;
         self.record_rejection(journal, &result).await?;
         Ok(result)
@@ -568,6 +602,24 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         Ok(())
     }
 
+    // Apply the same generation fence to single and batched uploads.
+    // Only the caller can match replies to individual journal entries.
+    pub(super) async fn submit_upload(
+        &self,
+        request: Submission<'_, '_>,
+        cause: Option<u64>,
+        record: impl Fn(CommitReply),
+    ) -> Result<BatchReply, H::Error> {
+        let response = self
+            .host
+            .submit(request)
+            .await
+            .map_err(|error| self.submit_error(error, cause, &record))?;
+        self.check_generation()
+            .inspect_err(|_| record(CommitReply::Ignored))?;
+        Ok(response)
+    }
+
     pub(super) async fn send_commit(
         &self,
         mutation: Id,
@@ -576,25 +628,32 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         let item = V3Mutation::new(mutation, sealed, proof).map_err(H::invalid)?;
         self.check_generation()?;
-        let batch = self
-            .host
-            .commit(item)
-            .await
-            .inspect_err(|error| self.observe_upload_error(error))?;
-        self.check_generation()?;
-        let [reply] = batch
-            .results
-            .try_into()
-            .map_err(|_| H::invalid("Invalid transfer commit batch"))?;
         let revision = sealed.revision();
-        reply
-            .single(
-                &revision.entry_id.to_string(),
-                &mutation.to_string(),
-                revision.revision - 1,
-            )
-            .inspect(|decision| self.observe_commit(decision))
-            .map_err(H::invalid)
+        let record = |cause, event| self.submission(revision.entry_id, mutation, cause, event);
+        let dispatch = record(None, Push::Dispatch { batch: false });
+        let batch = self
+            .submit_upload(Submission::Single(item), dispatch, |status| {
+                record(dispatch, Push::Response(status));
+            })
+            .await?;
+        let matched = (|| {
+            let [reply] = batch
+                .results
+                .try_into()
+                .map_err(|_| H::invalid("Invalid transfer commit batch"))?;
+            reply
+                .single(
+                    &revision.entry_id.to_string(),
+                    &mutation.to_string(),
+                    revision.revision - 1,
+                )
+                .inspect(|decision| self.observe_commit(decision))
+                .map_err(H::invalid)
+        })();
+        if dispatch.is_some() {
+            record(dispatch, evidence::response(&matched));
+        }
+        matched
     }
 
     async fn prepare(

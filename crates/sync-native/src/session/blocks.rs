@@ -72,7 +72,7 @@ impl blocks::Platform for Direct {
         if let Some(observer) = &self.policy.host.observer {
             observer.file(
                 path,
-                sync_diagnostics::files::FileStatus::FileSyncCompleted { revision },
+                sync_runtime::transfer::events::FileStatus::FileSyncCompleted { revision },
             );
         }
     }
@@ -161,7 +161,22 @@ impl blocks::Network for Direct {
         &self.policy.host.access
     }
     async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        let batch: BatchReply = serde_json::from_value(self.socket.commit_v3(mutations).await?)?;
+        self.submit(blocks::Submission::Batch(mutations))
+            .await
+            .map_err(blocks::SubmitError::into_inner)
+    }
+
+    async fn submit(
+        &self,
+        request: blocks::Submission<'_, '_>,
+    ) -> std::result::Result<BatchReply, blocks::SubmitError<Error>> {
+        let response = self
+            .socket
+            .commit_v3(request.items())
+            .await
+            .map_err(blocks::SubmitError::Host)?;
+        let batch: BatchReply = serde_json::from_value(response)
+            .map_err(|e| blocks::SubmitError::InvalidReply(e.into()))?;
         self.policy.host.observe_commits(&batch.results);
         Ok(batch)
     }

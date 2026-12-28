@@ -1,6 +1,7 @@
 //! Commit an authenticated rename or deletion without starting a transfer.
 use super::*;
 use sync_core::planner::push::{AfterMetadata, Metadata};
+use sync_trace::evidence::push::{CheckAt, Push};
 use sync_vault_store::PendingRow;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
@@ -147,14 +148,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         // Never let an offline edit supersede a request that might have reached
         // the server. A retry reuses the dispatched ID and the exact envelope.
-        let mutation = match command.verified(|| blocks.receipt_valid(pending.created_at)) {
+        let mut retained = None;
+        let after =
+            command.verified(|| *retained.insert(blocks.receipt_at(pending, CheckAt::Metadata)));
+        blocks.observe_edit(state, || Push::Metadata {
+            replay: matches!(command, Metadata::Replay(_)),
+            retained,
+            result: evidence::metadata(after),
+        });
+        let mutation = match after {
             AfterMetadata::Dispatch => {
                 let mutation = blocks.host.uuid()?;
                 let p = journal.dirty.as_mut().ok_or_else(invalid)?;
                 p.dispatch(mutation, blocks.host.now());
-                blocks
+                let saved = blocks
                     .persist(Some(state.clone()), journal.clone().into())
-                    .await?;
+                    .await;
+                blocks.journal_result(state, &journal, saved.is_ok());
+                saved?;
                 let verified = verify(&journal).await;
                 if !matches!(verified, Ok(true)) {
                     // Nothing has been sent yet. Restore editability if the file
@@ -167,6 +178,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                                 .queue_block(),
                         )
                         .await?;
+                    blocks.observe_edit(state, || Push::RestoredBeforeDispatch);
                     return match verified {
                         Ok(_) if blocks.coordinator.recovery_pending(&state.entry_id) => Ok(None),
                         Ok(_) => Err(H::invalid("Metadata journal changed")),
@@ -221,7 +233,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             // The live file already has its own entry. Persist only the
             // tombstone and wake any move deferred earlier in this turn.
             let _rescan = blocks.rescan_after_dispatch();
-            blocks.persist(Some(journal), installed(row)).await?;
+            blocks
+                .persist_ack(
+                    journal,
+                    installed(row),
+                    sync_trace::evidence::push::Preserved::Rescan,
+                )
+                .await?;
         } else {
             if !owner.permits(&[path]) {
                 return Err(H::invalidated(TransferChange::PathOwner));

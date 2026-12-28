@@ -361,6 +361,8 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
 fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
     async {
         let (a, b) = pair();
+        a.engine.set_recording(true);
+        b.engine.set_recording(true);
         a.sync().await.unwrap();
         a.edit(PATH, "retry me").await;
         let id = a
@@ -404,6 +406,46 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         assert!(!a.engine.has_pending_mutations().await.unwrap());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("retry me"));
+        use sync_trace::evidence::{
+            Detail,
+            legacy::{Legacy, Receipt},
+            pull::{Effect, ResultKind},
+        };
+        let capture = a.engine.snapshot_trace().unwrap();
+        let events: Vec<_> = crate::analysis::evidence(&capture)
+            .filter_map(|(_, e)| match e.detail {
+                Detail::Legacy(step) => Some((e.submission, step)),
+                _ => None,
+            })
+            .collect();
+        let first = events
+            .iter()
+            .find(|(_, step)| *step == Legacy::Dispatched)
+            .unwrap()
+            .0
+            .unwrap();
+        for step in [
+            Legacy::Reply(Receipt::Unknown),
+            Legacy::Reply(Receipt::Accepted),
+            Legacy::Persisted(ResultKind::Applied),
+        ] {
+            assert!(events.contains(&(Some(first), step)), "{events:?}");
+        }
+        let received = b.engine.snapshot_trace().unwrap();
+        assert!(crate::analysis::evidence(&received).any(|(_, e)| matches!(
+            e.detail,
+            Detail::Effect(Effect::Written(ResultKind::Applied))
+        )));
+        let mut decisions = 0;
+        for (_, e) in crate::analysis::evidence(&received) {
+            if let Detail::Legacy(event) = e.detail
+                && let Some(actual) = crate::transfer::v2::pull::replay(event)
+            {
+                decisions += 1;
+                assert_eq!(event, actual);
+            }
+        }
+        assert!(decisions >= 2);
     }
     .now_or_never()
     .unwrap()

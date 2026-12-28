@@ -1,6 +1,7 @@
 //! Route one admitted batch through the writer negotiated for its socket.
 mod dispatch;
 mod driver;
+pub mod events;
 mod isolated;
 mod replica;
 mod selection;

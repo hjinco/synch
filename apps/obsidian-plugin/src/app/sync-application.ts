@@ -10,6 +10,7 @@ import {
 } from "@synch/sync-client/remote";
 import { normalizeSyncFileRules, type SyncFileRules } from "@synch/sync-runtime/rules";
 import type { Plugin } from "obsidian";
+import { captureTrace } from "@synch/sync-runtime/trace";
 
 import { ObsidianAuthSessionTokenStore } from "../adapters/auth-session-storage";
 import { SynchPluginDataStore } from "../adapters/plugin-data";
@@ -27,6 +28,7 @@ export interface SyncApplicationDeps extends Pick<SynchReadinessCoordinatorDeps,
 > {
   plugin: Plugin;
   transport?: ObsidianSyncTransport;
+  captureRecoveryFailure?: () => (() => void) | undefined;
   auth: Pick<AuthManagerDeps, "getLocale" | "deviceLoginReturnUri" | "openExternalUrl" | "notify">;
   vault: Pick<RemoteVaultManagerDeps, "getCachedVaultName" | "notify">;
   sync: Omit<SyncControllerDeps,
@@ -175,11 +177,24 @@ export class ObsidianSyncApplication {
 
   async initialize(layoutReady: Promise<void>): Promise<void> {
     // Captured files must be available even on an offline or signed-out launch.
+    const failed = this.deps.captureRecoveryFailure?.();
     try {
       await recoverReplacements(this.deps.plugin.app);
     } catch (error) {
+      failed?.();
       this.deps.notifyError(error, "error.vaultRestore");
     }
+    const sink = captureTrace(this.deps.sync.diagnostics);
+    try {
+      await this.openLocalState(layoutReady);
+    } catch (error) {
+      try { sink?.issue("store_initialization", "unexpected"); }
+      catch { /* Report the original startup failure. */ }
+      throw error;
+    }
+  }
+
+  private async openLocalState(layoutReady: Promise<void>) {
     await this.pluginData.initialize();
     await this.sessionStore.migrateLegacySecrets();
     await this.sessionStore.loadStoredRemoteVaultKeySecret();

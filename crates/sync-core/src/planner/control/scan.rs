@@ -132,7 +132,7 @@ impl Scan {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recheck {
     Skip,
     Rearm,

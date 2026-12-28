@@ -194,7 +194,7 @@ fn a_case_insensitive_lookup_can_confirm_an_undone_rename() {
     ))
     .unwrap();
     assert_eq!(report.files_queued_for_upsert, 1);
-    assert!(report.queued_deletes.is_empty());
+    assert_eq!(report.queued_deletes, 0);
     assert_eq!(client.state().local.unwrap().path.as_deref(), Some(PATH));
     assert_eq!(
         block_on(client.queue().push(vec![], || false))

@@ -92,7 +92,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let revision = target.revision;
         let path = target.path.clone();
         let result = match self.install_setting(remote, target, mode).await {
-            Err(error) if mode == Mode::Pull && self.blocks.host.defer_install_error(&error)? => {
+            Err(error)
+                if mode == Mode::Pull
+                    && self
+                        .blocks
+                        .defer_install_error(Some(revision.entry_id), &error)? =>
+            {
                 Installation::Deferred
             }
             result => result?,
@@ -243,7 +248,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         )
                     };
                     let host = &blocks.host;
-                    match stage {
+                    use sync_trace::evidence::{Subject, pull::Method};
+                    let write = crate::execution::effects::Write::begin(
+                        blocks.coordinator.trace(),
+                        Subject::file(&target.row.entry_id).at(path),
+                        if expected.is_some() {
+                            Method::Replace
+                        } else {
+                            Method::Create
+                        },
+                        None,
+                    );
+                    write.conditional(match stage {
                         Replacement::Direct(s) => {
                             s.publish(host, path, expected.as_deref(), op, ready).await
                         }
@@ -253,7 +269,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         Replacement::Whole(s) => {
                             s.publish(host, path, expected.as_deref(), op, ready).await
                         }
-                    }
+                    })
                 })
                 .await?;
             if !applied {

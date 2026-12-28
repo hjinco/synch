@@ -11,6 +11,15 @@ use std::{
     task::{Poll, Waker},
 };
 
+pub(crate) fn trace_segment(trace: sync_trace::Trace, session: u8) -> sync_trace::archive::Segment {
+    sync_trace::fixture::segment(
+        trace,
+        session,
+        crate::driver::ENGINE_ID,
+        crate::driver::FEATURES,
+    )
+}
+
 /// Suspend a host operation until the test explicitly lets its waiters proceed.
 #[derive(Default)]
 pub(crate) struct Gate(RefCell<Option<Vec<Waker>>>);

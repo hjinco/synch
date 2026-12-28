@@ -70,6 +70,33 @@ impl Expected {
 }
 
 impl PushWrite {
+    /// The exact typed CAS preimage is available only for Rust plans.
+    pub fn preimage(&self) -> Option<&StateRow> {
+        match &self.expected {
+            Expected::Observed(state) => state.as_deref(),
+            Expected::Host(_) => None,
+        }
+    }
+
+    pub fn retires_draft(&self) -> bool {
+        self.retire
+    }
+
+    /// No phase override keeps the existing marker only for an unchanged ID.
+    pub fn queues_draft(&self) -> bool {
+        let Some(next) = self.next.dirty.as_ref() else {
+            return false;
+        };
+        self.phase.map_or_else(
+            || {
+                self.preimage()
+                    .and_then(|s| s.dirty.as_ref())
+                    .is_some_and(|old| old.mutation_id == next.mutation_id && old.queued())
+            },
+            UploadPhase::queued,
+        )
+    }
+
     pub fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
             phase: None,

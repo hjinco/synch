@@ -12,6 +12,7 @@ use sync_core::{
         recovery::exchange::{self, Finish, Step},
     },
 };
+use sync_trace::evidence::pull::{Method, Pull as Observation};
 
 pub(super) type Moves = BTreeMap<String, (u64, RemoteRow)>;
 
@@ -50,7 +51,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     pub(super) async fn resume_cycles(&self, moves: &Moves) -> Result<(), H::Error> {
         for paths in rotations(moves) {
             if let Err(error) = self.rotate(moves, &paths, true).await
-                && !self.blocks.host.defer_install_error(&error)?
+                && !self.blocks.defer_install_error(None, &error)?
             {
                 return Err(error);
             }
@@ -70,7 +71,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut completed = HashSet::new();
         for paths in rotations(&moves) {
             match self.rotate(&moves, &paths, false).await {
-                Err(e) if self.blocks.host.defer_install_error(&e)? => continue,
+                Err(e) if self.blocks.defer_install_error(None, &e)? => continue,
                 Ok(false) => continue,
                 Err(e) => return Err(e),
                 Ok(true) => {}
@@ -404,6 +405,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 continue;
             }
             if !self.host.fits_verification(side.source).await? {
+                self.pull_state(&side.state, || Observation::ExchangeUnavailable);
                 return Ok(None);
             }
             let hash = self
@@ -415,7 +417,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             observed.push(Some(hash));
         }
         let hashes: Vec<_> = sides.iter().map(|side| side.hash.as_str()).collect();
-        Ok(Planner::exchange(&hashes, &observed, sides[0].journaled()))
+        let journaled = sides[0].journaled();
+        let steps = Planner::exchange(&hashes, &observed, journaled);
+        if self.coordinator.trace().enabled() {
+            crate::transfer::v3::evidence::pull::exchange::record(
+                &hashes,
+                &observed,
+                journaled,
+                steps.as_deref(),
+                |i, e| {
+                    self.pull_state(&sides[i].state, || e);
+                },
+            );
+        }
+        Ok(steps)
     }
 
     async fn exchange(
@@ -499,8 +514,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             };
             let file = &sides[from];
             #[cfg(feature = "test-support")]
-            self.host
-                .planned_file(observation::entry_id(file.revision.entry_id), step.into());
+            self.host.planned_file(
+                observation::entry_id(file.revision.entry_id),
+                crate::driver::trace::Project::project(step),
+            );
+            self.pull_state(&file.state, || {
+                Observation::Plan(crate::driver::trace::Project::project(step))
+            });
             let target = &sides[to];
             self.admit(target.source, Direction::Download).await?;
             if from != to {
@@ -513,7 +533,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     {
                         return Ok(false);
                     }
-                    match step {
+                    let method = match step {
+                        Step::Capture => Method::Capture,
+                        Step::Restore { .. } => Method::Restore,
+                        Step::Move { .. } => Method::Move,
+                    };
+                    let write = self.writing(
+                        &file.state,
+                        file.source,
+                        method,
+                        (step != Step::Capture).then_some(target.source),
+                    );
+                    write.verified(match step {
                         Step::Restore { .. } => {
                             self.host
                                 .restore_capture(target.source, &file.hash, file.revision)
@@ -525,7 +556,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                                 .move_checked(file.source, destination, &file.hash, file.revision)
                                 .await
                         }
-                    }
+                    })
                 })
                 .await?;
             if !moved {

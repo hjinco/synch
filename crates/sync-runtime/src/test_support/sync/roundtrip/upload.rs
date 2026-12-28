@@ -212,11 +212,11 @@ impl<'a> push::Host for Session<'a> {
         &self,
         _: sync_content::Operation,
         path: &str,
-        status: sync_diagnostics::files::FileStatus<'_>,
+        status: crate::transfer::events::FileStatus<'_>,
     ) -> Result<()> {
         if matches!(
             status,
-            sync_diagnostics::files::FileStatus::FileSyncCompleted { .. }
+            crate::transfer::events::FileStatus::FileSyncCompleted { .. }
         ) {
             self.device.completed_uploads.borrow_mut().push(path.into());
         }

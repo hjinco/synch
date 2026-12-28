@@ -205,6 +205,9 @@ export function nativeBuildArgs(checkout: string) {
   const cfg: string[] = [];
   if (existsSync(join(checkout, "crates/sync-runtime/src/operations.rs"))) {
     cfg.push("--check-cfg=cfg(synch_legacy_runtime)", "--cfg=synch_legacy_runtime");
+  } else if (existsSync(join(checkout, "crates/sync-diagnostics/Cargo.toml"))
+    && !existsSync(join(checkout, "crates/sync-runtime/src/transfer/events.rs"))) {
+    cfg.push("--check-cfg=cfg(synch_legacy_file_status)", "--cfg=synch_legacy_file_status");
   }
   const memory = join(checkout, "crates/sync-resources/src/memory");
   if (existsSync(join(memory, "tuning.rs"))) {

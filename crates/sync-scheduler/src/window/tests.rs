@@ -151,7 +151,7 @@ mod deliveries {
     #[test]
     fn the_durable_fence_selects_the_command_before_any_worker_starts() {
         assert_eq!(
-            Planner::command(Input::Pending(JOURNAL)),
+            Planner::command(Input::from(JOURNAL)),
             Ok(Command::Publish(Request::Seal))
         );
         let legacy = Journal {
@@ -162,18 +162,18 @@ mod deliveries {
             },
             ..JOURNAL
         };
+        assert_eq!(Planner::command(Input::from(legacy)), Ok(Command::Upgrade));
         assert_eq!(
-            Planner::command(Input::Pending(legacy)),
-            Ok(Command::Upgrade)
-        );
-        assert_eq!(
-            Planner::command(Input::Pending(Journal {
+            Planner::command(Input::from(Journal {
                 displaced: true,
                 ..JOURNAL
             })),
             Ok(Command::Defer)
         );
-        assert_eq!(Planner::command(Input::RecoveryPending), Ok(Command::Defer));
+        assert_eq!(
+            Planner::command(Input::<Mutation>::RecoveryPending),
+            Ok(Command::Defer)
+        );
         let mut s = Window::new(1, false);
         assert_eq!(s.next(ONE, true), Next::Offer(Slot::Regular));
         for invalid in [
@@ -187,7 +187,7 @@ mod deliveries {
             },
         ] {
             assert_eq!(
-                s.dispatch(EntryId(1), false, Input::Pending(invalid), vec!["x".into()]),
+                s.dispatch(EntryId(1), false, Input::from(invalid), vec!["x".into()]),
                 Err(Error::Claim(ClaimError::InvalidJournal))
             );
         }
@@ -261,12 +261,7 @@ mod deliveries {
             ..ONE
         };
         let mut start = Window::new(4, false);
-        let jobs = [
-            LISTED,
-            Input::Pending(JOURNAL),
-            Input::RecoveryPending,
-            LISTED,
-        ];
+        let jobs = [LISTED, Input::from(JOURNAL), Input::RecoveryPending, LISTED];
         let mut deliveries = vec![];
         for (i, input) in jobs.into_iter().enumerate() {
             assert_eq!(start.next(capacity, true), Next::Offer(Slot::Regular));

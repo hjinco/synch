@@ -110,7 +110,7 @@ impl Window {
         &mut self,
         entry: EntryId,
         save: bool,
-        input: Input<'_>,
+        input: Input,
         paths: Vec<String>,
     ) -> Result<(Delivery, Command), Error> {
         let slot = self.offer.ok_or(Error::NoOffer)?;
@@ -241,7 +241,7 @@ impl Window {
         &mut self,
         entry: EntryId,
         save: bool,
-        input: Input<'_>,
+        input: Input,
         paths: Vec<String>,
     ) -> Result<Option<(Delivery, Command)>, Error> {
         match self.reserve(entry, save, input, paths) {

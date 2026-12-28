@@ -3,22 +3,31 @@ use crate::{execution::mutation::Writer, local::Paths};
 use sync_content::Operation;
 
 /// Reuse storage lookups only within this scan attempt. Device rules are live.
-#[derive(Default)]
-pub(super) struct Exclusions(HashMap<String, bool>);
+pub(super) struct Exclusions {
+    cache: HashMap<String, bool>,
+    pub trace: sync_trace::Scope,
+}
 
 impl Exclusions {
+    pub fn new(trace: &sync_trace::Scope) -> Self {
+        Self {
+            cache: HashMap::new(),
+            trace: trace.clone(),
+        }
+    }
+
     pub async fn excluded<E>(&mut self, rules: &impl ScanRules<E>, path: &str) -> Result<bool, E> {
         if rules.device(path)? {
             return Ok(true);
         }
-        if let Some(&known) = self.0.get(path) {
+        if let Some(&known) = self.cache.get(path) {
             return Ok(known);
         }
         let excluded = match rules.excluded_alias(path).await? {
             Exclusion::Rule(value) => return Ok(value),
             Exclusion::Storage(value) => value,
         };
-        self.0.insert(path.into(), excluded);
+        self.cache.insert(path.into(), excluded);
         Ok(excluded)
     }
 }
@@ -41,6 +50,11 @@ pub(super) async fn select<S: Scan>(
             io.yield_if_needed().await?;
         }
         let e = &entries[i];
+        // Emit the scan view at the same yielding boundary as selection.
+        // Transfer protection can hide a journal or an entire entry first.
+        if exclusions.trace.enabled() {
+            e.baseline(&exclusions.trace, false);
+        }
         let local = e.local.as_ref().and_then(|r| r.path.as_deref());
         if e.local.as_ref().is_some_and(|r| r.deleted) && e.dirty.is_none() {
             changes.cancel_delete(e)

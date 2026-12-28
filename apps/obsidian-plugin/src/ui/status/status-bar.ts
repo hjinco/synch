@@ -15,6 +15,7 @@ import { openSynchStatusMenu } from "./status-menu";
 interface SynchStatusBarState {
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;
+  isRecordingSyncLogs(): boolean;
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
   getConflictCount(): number;
@@ -26,6 +27,7 @@ export interface SynchStatusBarController extends SynchStatusBarState {
   setSyncEnabled(enabled: boolean): Promise<void>;
   syncNow(): Promise<void>;
   openSyncLogs(): void;
+  setRecordingSyncLogs(enabled: boolean): void;
   openDeletedFiles(): void;
   openConflictPane(): Promise<void>;
 }
@@ -63,7 +65,8 @@ export function getStatusSummary(source: SynchStatusBarState) {
   const storage = source.getStorageDisplayState();
   const conflictCount = source.getConflictCount();
   const hasStorageWarning = storage !== "normal";
-  const label = storage === "needs_more_storage"
+  const recording = source.isRecordingSyncLogs();
+  const status = storage === "needs_more_storage"
     ? t("storage.needsMore")
     : storage === "near_limit"
       ? t("status.storageAlmostFull")
@@ -71,7 +74,8 @@ export function getStatusSummary(source: SynchStatusBarState) {
         ? t("status.storageApproachingLimit")
         : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
   const icon = hasStorageWarning ? "triangle-alert" : STATUS_STYLES[state].icon;
-  return { state, percent, storage, hasStorageWarning, conflictCount, label, icon };
+  const label = recording ? `${status} · ${t("diagnostics.recording")}` : status;
+  return { state, percent, storage, hasStorageWarning, conflictCount, label, icon, recording };
 }
 
 export function updateStatusAttributes(
@@ -85,6 +89,7 @@ export function updateStatusAttributes(
   element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
   element.toggleClass("synch-status-has-conflicts", summary.conflictCount > 0);
+  labelTarget.toggleClass("synch-recording", summary.recording);
   labelTarget.setAttribute("aria-label", summary.label);
   element.setAttribute("data-synch-sync-state", summary.state);
   element.setAttribute("data-synch-sync-percent", String(summary.percent));

@@ -12,7 +12,6 @@ import type {
   SynchServerCompatibilityStatus,
   SynchStorageStatus,
   SynchStorageDisplayState,
-  SynchSyncLogs,
   SynchSubscriptionStatus,
   SynchSyncState,
   SynchVersionPreview,
@@ -37,9 +36,9 @@ export interface SynchSettingsController {
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;
   getSyncProgress(): UserVisibleSyncProgress;
-  getSyncLogs(): SynchSyncLogs;
-  clearSyncLogs(): void | Promise<void>;
-  subscribeSyncLogs(listener: () => void): () => void;
+  isRecordingSyncLogs(): boolean;
+  setRecordingSyncLogs(enabled: boolean): void;
+  openSyncLogs(): void;
   listBlockedSyncFiles(): Promise<SynchBlockedSyncFile[]>;
   isSyncEnabled(): boolean;
   hasUnsavedPause(): boolean;

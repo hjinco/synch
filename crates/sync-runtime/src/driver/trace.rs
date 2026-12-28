@@ -1,7 +1,6 @@
 //! Redacted projections at the point the runtime accepts a planner command.
 //! The simulator correlates files separately. Never serialize an envelope,
 //! path, content hash, operation ID or encryption input here.
-use serde::{Deserialize, Serialize};
 pub use sync_core::EntryId;
 use sync_core::{
     incoming::{Finish, Plan},
@@ -18,6 +17,31 @@ use sync_core::{
     },
     publication::{BeforeRefresh, Work},
 };
+use sync_protocol::realtime::SyncProtocol;
+use sync_trace::archive::{Manifest, Platform, Protocol};
+pub use sync_trace::{File, Worker};
+
+/// Both clients label the recording with the compiled engine and
+/// the protocol negotiated at the time the recording opened.
+pub fn manifest(
+    session: [u8; 16],
+    client: [u32; 3],
+    platform: Platform,
+    negotiated: Option<SyncProtocol>,
+) -> Manifest {
+    Manifest {
+        session,
+        client,
+        platform,
+        engine: super::ENGINE_ID,
+        features: super::FEATURES,
+        protocol: match negotiated {
+            Some(SyncProtocol::V2) => Protocol::V2,
+            Some(SyncProtocol::V3) => Protocol::V3,
+            None => Protocol::Unknown,
+        },
+    }
+}
 
 /// The observer receives the ordered selection. Only the simulator's
 /// anonymized projection of these identities may enter a recording.
@@ -38,224 +62,142 @@ impl<'a> From<&'a super::Action> for Turn<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Worker {
-    Upgrade,
-    Apply,
-    Defer,
-    Seal,
-    VerifyMetadata,
-    ResolveMetadata,
-    ResolveUpload,
-}
-
-impl From<execution::Command> for Worker {
-    fn from(command: execution::Command) -> Self {
-        use execution::Command::*;
-        match command {
-            Upgrade => Self::Upgrade,
-            Apply => Self::Apply,
-            Defer => Self::Defer,
-            Publish(Work::ReplayUpload(_)) => Self::ResolveUpload,
-            Publish(Work::Seal) => Self::Seal,
-            Publish(Work::VerifyMetadata) => Self::VerifyMetadata,
-            Publish(Work::ReplayMetadata(_)) => Self::ResolveMetadata,
-        }
+pub(crate) fn worker<M>(command: execution::Command<M>) -> Worker {
+    use execution::Command::*;
+    match command {
+        Upgrade => Worker::Upgrade,
+        Apply => Worker::Apply,
+        Defer => Worker::Defer,
+        Publish(Work::ReplayUpload(_)) => Worker::ResolveUpload,
+        Publish(Work::Seal) => Worker::Seal,
+        Publish(Work::VerifyMetadata) => Worker::VerifyMetadata,
+        Publish(Work::ReplayMetadata(_)) => Worker::ResolveMetadata,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum File {
-    Admit {
-        delivery: u64,
-        worker: Worker,
-        interactive: bool,
-    },
-    Complete {
-        delivery: u64,
-    },
-    AwaitHash,
-    VerifyMetadata,
-    ReplayMetadata,
-    ReplayUpload,
-    Seal,
-    ContinueHead,
-    DeferHead,
-    UpgradeHead,
-    RefreshQueued,
-    RefreshReopen,
-    RecoverReceipt,
-    ResumeRefresh,
-    ResumeReopen,
-    ResumeAccepted,
-    ResumeRescan,
-    ResumeDefer,
-    ReopenClaim,
-    LookupClaim,
-    DeferClaim,
-    Download,
-    RecoverDownload,
-    AcknowledgeDownload,
-    Installed,
-    VerifyJournal,
-    CheckSource,
-    RecoverAppend,
-    AlreadyInstalled,
-    Recheck,
-    DeferDownload,
-    Unsupported,
-    Fetch,
-    RecoverMerge,
-    RecoverInstall,
-    CheckReplacement,
-    Defer,
-    Done,
-    Install,
-    AdvanceDeletion,
-    Acknowledge {
-        same: bool,
-    },
-    Move,
-    CarryEdit,
-    KeepName,
-    ReplaceMoved,
-    Conflict {
-        merge: bool,
-    },
-    Capture,
-    Exchange {
-        from: usize,
-        to: usize,
-    },
-    Restore {
-        captured: usize,
-        to: usize,
-    },
+pub trait Project {
+    fn project(self) -> File;
 }
 
-impl From<push::Command> for File {
-    fn from(command: push::Command) -> Self {
+impl Project for push::Command {
+    fn project(self) -> File {
         use push::{Command, Metadata};
-        match command {
-            Command::AwaitHash => Self::AwaitHash,
-            Command::Metadata(Metadata::Verify) => Self::VerifyMetadata,
-            Command::Metadata(Metadata::Replay(_)) => Self::ReplayMetadata,
-            Command::ReplayUpload(_) => Self::ReplayUpload,
-            Command::Body => Self::Seal,
+        match self {
+            Command::AwaitHash => File::AwaitHash,
+            Command::Metadata(Metadata::Verify) => File::VerifyMetadata,
+            Command::Metadata(Metadata::Replay(_)) => File::ReplayMetadata,
+            Command::ReplayUpload(_) => File::ReplayUpload,
+            Command::Body => File::Seal,
         }
     }
 }
 
-impl<M> From<&Plan<M>> for File {
-    fn from(command: &Plan<M>) -> Self {
-        match command {
-            Plan::Finish(finish) => (*finish).into(),
-            Plan::AdvanceDeletion => Self::AdvanceDeletion,
-            Plan::Acknowledge { same } => Self::Acknowledge { same: *same },
-            Plan::Move => Self::Move,
-            Plan::CarryEdit => Self::CarryEdit,
-            Plan::KeepName => Self::KeepName,
-            Plan::ReplaceMoved => Self::ReplaceMoved,
-            Plan::Conflict { merge } => Self::Conflict {
+impl<M> Project for &Plan<M> {
+    fn project(self) -> File {
+        match self {
+            Plan::Finish(finish) => (*finish).project(),
+            Plan::AdvanceDeletion => File::AdvanceDeletion,
+            Plan::Acknowledge { same } => File::Acknowledge { same: *same },
+            Plan::Move => File::Move,
+            Plan::CarryEdit => File::CarryEdit,
+            Plan::KeepName => File::KeepName,
+            Plan::ReplaceMoved => File::ReplaceMoved,
+            Plan::Conflict { merge } => File::Conflict {
                 merge: merge.is_some(),
             },
         }
     }
 }
 
-impl From<Finish> for File {
-    fn from(finish: Finish) -> Self {
-        match finish {
-            Finish::Done => Self::Done,
-            Finish::Install => Self::Install,
-            Finish::Defer => Self::Defer,
+impl Project for Finish {
+    fn project(self) -> File {
+        match self {
+            Finish::Done => File::Done,
+            Finish::Install => File::Install,
+            Finish::Defer => File::Defer,
         }
     }
 }
 
-impl File {
-    pub(crate) fn recovery<R, M>(command: &Recover<'_, R, M>) -> Option<Self> {
-        Some(match command {
-            Recover::Defer => Self::Defer,
-            Recover::Merge(_) => Self::RecoverMerge,
-            Recover::Install(_) => Self::RecoverInstall,
-            Recover::CheckReplacement => Self::CheckReplacement,
-            Recover::Apply => return None, // The incoming plan follows.
-        })
-    }
+pub fn recovery<R, M>(command: &Recover<R, M>) -> Option<File> {
+    Some(match command {
+        Recover::Defer => File::Defer,
+        Recover::Merge(_) => File::RecoverMerge,
+        Recover::Install(_) => File::RecoverInstall,
+        Recover::CheckReplacement => File::CheckReplacement,
+        Recover::Apply => return None, // The incoming plan follows.
+    })
 }
 
-impl From<Step> for File {
-    fn from(step: Step) -> Self {
-        match step {
-            Step::Capture => Self::Capture,
-            Step::Move { from, to } => Self::Exchange { from, to },
-            Step::Restore { captured, to } => Self::Restore { captured, to },
+impl Project for Step {
+    fn project(self) -> File {
+        match self {
+            Step::Capture => File::Capture,
+            Step::Move { from, to } => File::Exchange { from, to },
+            Step::Restore { captured, to } => File::Restore { captured, to },
         }
     }
 }
 
-impl<I> From<&Decision<I>> for File {
-    fn from(command: &Decision<I>) -> Self {
-        match command {
-            Decision::Continue => Self::ContinueHead,
-            Decision::Defer => Self::DeferHead,
-            Decision::Upgrade { .. } => Self::UpgradeHead,
+impl<I> Project for &Decision<I> {
+    fn project(self) -> File {
+        match self {
+            Decision::Continue => File::ContinueHead,
+            Decision::Defer => File::DeferHead,
+            Decision::Upgrade { .. } => File::UpgradeHead,
             Decision::Refresh { before, .. } => match before {
-                BeforeRefresh::Queued => Self::RefreshQueued,
-                BeforeRefresh::Reopen => Self::RefreshReopen,
-                BeforeRefresh::RecoverReceipt => Self::RecoverReceipt,
+                BeforeRefresh::Queued => File::RefreshQueued,
+                BeforeRefresh::Reopen => File::RefreshReopen,
+                BeforeRefresh::RecoverReceipt => File::RecoverReceipt,
             },
         }
     }
 }
 
-impl From<Resume> for File {
-    fn from(command: Resume) -> Self {
-        match command {
-            Resume::Refresh => Self::ResumeRefresh,
-            Resume::Reopen => Self::ResumeReopen,
-            Resume::Accepted => Self::ResumeAccepted,
-            Resume::Rescan => Self::ResumeRescan,
-            Resume::Defer => Self::ResumeDefer,
+impl Project for Resume {
+    fn project(self) -> File {
+        match self {
+            Resume::Refresh => File::ResumeRefresh,
+            Resume::Reopen => File::ResumeReopen,
+            Resume::Accepted => File::ResumeAccepted,
+            Resume::Rescan => File::ResumeRescan,
+            Resume::Defer => File::ResumeDefer,
         }
     }
 }
 
-impl From<Claim> for File {
-    fn from(command: Claim) -> Self {
-        match command {
-            Claim::Reopen => Self::ReopenClaim,
-            Claim::Lookup => Self::LookupClaim,
-            Claim::Defer => Self::DeferClaim,
+impl Project for Claim {
+    fn project(self) -> File {
+        match self {
+            Claim::Reopen => File::ReopenClaim,
+            Claim::Lookup => File::LookupClaim,
+            Claim::Defer => File::DeferClaim,
         }
     }
 }
 
-impl From<Install> for File {
-    fn from(command: Install) -> Self {
-        match command {
-            Install::Download => Self::Download,
-            Install::Recover => Self::RecoverDownload,
-            Install::Acknowledge => Self::AcknowledgeDownload,
-            Install::Installed => Self::Installed,
+impl Project for Install {
+    fn project(self) -> File {
+        match self {
+            Install::Download => File::Download,
+            Install::Recover => File::RecoverDownload,
+            Install::Acknowledge => File::AcknowledgeDownload,
+            Install::Installed => File::Installed,
         }
     }
 }
 
-impl From<Next> for File {
-    fn from(command: Next) -> Self {
-        match command {
-            Next::VerifyJournal => Self::VerifyJournal,
-            Next::CheckSource => Self::CheckSource,
-            Next::RecoverAppend => Self::RecoverAppend,
-            Next::AlreadyInstalled => Self::AlreadyInstalled,
-            Next::Recheck => Self::Recheck,
-            Next::Defer => Self::DeferDownload,
-            Next::Unsupported => Self::Unsupported,
-            Next::Fetch => Self::Fetch,
+impl Project for Next {
+    fn project(self) -> File {
+        match self {
+            Next::VerifyJournal => File::VerifyJournal,
+            Next::CheckSource => File::CheckSource,
+            Next::RecoverAppend => File::RecoverAppend,
+            Next::AlreadyInstalled => File::AlreadyInstalled,
+            Next::Recheck => File::Recheck,
+            Next::Defer => File::DeferDownload,
+            Next::Unsupported => File::Unsupported,
+            Next::Fetch => File::Fetch,
         }
     }
 }

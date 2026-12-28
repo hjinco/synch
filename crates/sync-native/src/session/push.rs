@@ -2,8 +2,8 @@ use super::*;
 use content::Io;
 use serde_json::Value;
 use sync_content::Operation;
-use sync_diagnostics::files::FileStatus;
 use sync_protocol::realtime::Request;
+use sync_runtime::transfer::events::FileStatus;
 use sync_runtime::{
     execution::publication,
     ports::TransferHost,

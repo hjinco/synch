@@ -178,7 +178,12 @@ impl<I: Workspace> PullService<'_, I> {
             .map(|e| e.id().into())
             .collect();
         let application = match self.prepare(slot, batch).await {
-            Ok(Some(application)) => Prepared::Apply(Box::new(application)),
+            Ok(Some(mut application)) => {
+                if self.coordinator.trace().enabled() {
+                    application.trace = self.coordinator.trace().clone();
+                }
+                Prepared::Apply(Box::new(application))
+            }
             Ok(None) => Prepared::Replan,
             Err(e) if self.defer_snapshot(&e) => Prepared::Defer,
             Err(e) => {
@@ -213,7 +218,24 @@ impl<I: Workspace> PullService<'_, I> {
             .await
             .map_err(ApplyFailure::BeforeWrite)?;
         self.check_pull().map_err(ApplyFailure::BeforeWrite)?;
+        use sync_trace::evidence::{
+            Detail, Subject,
+            legacy::{Applied, Legacy},
+        };
+        let cause = application
+            .trace
+            .note(Subject::default(), || Detail::Legacy(Legacy::Apply));
         let result = self.io.apply(slot, application, self.check).await;
+        application
+            .trace
+            .note(Subject::default().because(cause), || {
+                Detail::Legacy(Legacy::Applied(match &result {
+                    Ok(_) => Applied::Complete,
+                    Err(ApplyFailure::BeforeWrite(_)) => Applied::BeforeWrite,
+                    Err(ApplyFailure::Interrupted(_)) => Applied::Interrupted,
+                    Err(ApplyFailure::AfterCommit(_)) => Applied::AfterCommit,
+                }))
+            });
         drop(guard);
         if let Err(ApplyFailure::BeforeWrite(error)) = &result
             && self.io.local_failure(error) == LocalFailure::FilesChanged

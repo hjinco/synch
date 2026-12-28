@@ -3,7 +3,11 @@ use crate::session::scan::{history_mutation_with, queue_scan_with};
 use std::pin::pin;
 
 fn start_scan(host: Rc<Host>) -> Result<impl Future<Output = Result<ScanResult>>> {
-    queue_scan_with(host, async |host, _| host.scan_files().await)
+    queue_scan_with(
+        host,
+        sync_trace::evidence::Trigger::Prerequisite,
+        async |host, _| host.scan_files().await,
+    )
 }
 
 impl Host {
@@ -15,7 +19,7 @@ impl Host {
         Ok(reconcile::Summary {
             files_scanned: 4,
             files_queued_for_upsert: 2,
-            queued_deletes: vec!["old.md".into()],
+            queued_deletes: 1,
             ..Default::default()
         })
     }
@@ -56,12 +60,6 @@ impl LocalHost for Rc<Host> {
         }
         Ok(())
     }
-
-    fn deleted(&self, paths: Vec<String>) -> Result<()> {
-        assert_eq!(paths, ["old.md"]);
-        self.events.borrow_mut().push("deleted");
-        Ok(())
-    }
 }
 
 #[test]
@@ -88,8 +86,7 @@ fn barrier_waits_only_for_earlier_work_and_rename_claims_before_recovery() {
     assert_eq!(
         host.events.take(),
         [
-            "start", "recover", "activity", "scan", "deleted", "finish", "activity", "rename",
-            "recover"
+            "start", "recover", "activity", "scan", "finish", "activity", "rename", "recover"
         ]
     );
 }

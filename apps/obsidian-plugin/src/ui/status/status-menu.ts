@@ -23,7 +23,7 @@ export function openSynchStatusMenu(
   controller: SynchStatusBarController,
   anchorEl: HTMLElement,
 ): Menu {
-  const { label, icon } = getStatusSummary(controller);
+  const { label, icon, recording } = getStatusSummary(controller);
   const enabled = controller.isSyncEnabled();
   const canSyncNow = enabled && controller.hasConnectedRemoteVault();
   const menu = new Menu();
@@ -66,6 +66,13 @@ export function openSynchStatusMenu(
         controller.openSyncLogs();
       });
   });
+
+  if (recording) {
+    menu.addItem(item => item
+      .setTitle(t("diagnostics.stopRecording"))
+      .setIcon("square")
+      .onClick(() => controller.setRecordingSyncLogs(false)));
+  }
 
   menu.addItem((item) => {
     item

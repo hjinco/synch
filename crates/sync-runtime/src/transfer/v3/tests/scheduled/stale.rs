@@ -1,4 +1,17 @@
 use super::{changes::pair, *};
+use sync_trace::evidence::{
+    Detail,
+    push::{self as log, Push as Step},
+};
+
+fn upload_steps(recorder: &sync_trace::Recorder) -> Vec<Step> {
+    crate::analysis::evidence(&recorder.snapshot())
+        .filter_map(|(_, e)| match e.detail {
+            Detail::Push(event) => Some(event),
+            _ => None,
+        })
+        .collect()
+}
 
 fn push(client: &Client) -> Result<crate::driver::PushResult, String> {
     block_on(client.queue().push(vec![], || false))
@@ -56,7 +69,16 @@ fn interrupted_commit() -> Client {
 
 #[test]
 fn upload_replay_keeps_the_exact_request_and_rebases_a_later_save() {
-    let client = interrupted_commit();
+    let first = Rc::default();
+    let mut before = Client::new(&first);
+    let original_trace = before.start_trace();
+    before.edit(b"submitted");
+    first.page(0, false);
+    first.lose_ack.set(true);
+    assert!(push(&before).is_err());
+    assert_eq!(first.puts.get(), 1);
+    let mut client = restart(&before);
+    let recovered_trace = client.start_trace();
     let server = &client.0.server;
     let original = server.commit.borrow().clone();
     let journal = client.state();
@@ -82,13 +104,113 @@ fn upload_replay_keeps_the_exact_request_and_rebases_a_later_save() {
     let next = server.commit.borrow();
     assert_eq!(next["baseRevision"], 1);
     assert_ne!(next["mutationId"], original["mutationId"]);
+    assert_eq!(next["entryId"], original["entryId"]);
+    assert_eq!(client.received(), b"later save");
     assert!(client.state().dirty.is_none());
+    assert_eq!(server.puts.get(), 2);
+    drop(next);
+    check_export(original_trace, recovered_trace);
+}
+
+fn check_export(original: sync_trace::Recorder, recovered: sync_trace::Recorder) {
+    use sync_trace::archive::{self, Archive};
+    let mut archive = Archive::default();
+    for (session, recorder) in [(1, original), (2, recovered)] {
+        let mut segment = crate::test_support::trace_segment(recorder.finish(), session);
+        segment.closed = session == 2;
+        archive.append(&segment.encode().unwrap(), true).unwrap();
+    }
+    let bytes = archive.finish().unwrap();
+    for forbidden in [PATH, "later save", &id(2).to_string()] {
+        assert!(
+            !bytes
+                .windows(forbidden.len())
+                .any(|w| w == forbidden.as_bytes())
+        );
+    }
+    let mut count = 0;
+    archive::visit(&bytes, |s, _| {
+        count += 1;
+        let safety = sync_trace::fixture::audit([&s]);
+        assert!(!safety.violated(), "{safety:?}");
+        if s.closed {
+            assert_eq!(
+                safety.0[&sync_trace::safety::Check::StaleResult].checked,
+                1,
+                "{safety:?}"
+            );
+        }
+        let report = crate::analysis::analyze(&s, 0, true);
+        assert_eq!(report.cross_session_identity, "unproven");
+        assert_eq!(report.upload_events.no_reply, 1);
+        assert_eq!(
+            report.upload_events.later_edit_queued,
+            usize::from(s.closed)
+        );
+        assert_eq!(report.upload_events.accepted, if s.closed { 2 } else { 0 });
+        assert_eq!(report.workers.status, "matched", "{report:?}");
+        assert_eq!(report.upload.status, "matched", "{report:?}");
+        let events = crate::analysis::evidence(&s.trace)
+            .filter_map(|(_, e)| match e.detail {
+                Detail::Push(event) => Some((event, e)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let submissions: Vec<_> = events
+            .iter()
+            .filter_map(|(event, e)| matches!(event, Step::Dispatch { .. }).then_some(e.submission))
+            .collect();
+        assert!(submissions.iter().all(Option::is_some));
+        let seen = |step| events.iter().any(|(event, _)| *event == step);
+        assert!(seen(Step::Response(log::Reply::Unobserved)));
+        if !s.closed {
+            assert_eq!(submissions.len(), 1);
+            assert!(seen(Step::Journal(log::Journal::Committed)));
+            assert!(!seen(Step::Response(log::Reply::Accepted)));
+            assert!(
+                !events
+                    .iter()
+                    .any(|(event, _)| matches!(event, Step::Acknowledged(_)))
+            );
+        } else {
+            assert_eq!(submissions.len(), 3);
+            assert_eq!(submissions[0], submissions[1]);
+            assert_ne!(submissions[1], submissions[2]);
+            assert!(seen(Step::Plan {
+                worker: sync_trace::Worker::ResolveUpload,
+                image: log::Image::Verified,
+                result: log::Plan::ReplayUpload
+            }));
+            assert!(seen(Step::RequestChecked { same: true }));
+            assert!(seen(Step::Response(log::Reply::Accepted)));
+            assert!(seen(Step::FollowUp {
+                deleted: false,
+                same_content: false,
+                result: log::FollowUp::Edit
+            }));
+            assert!(seen(Step::Acknowledged(log::Preserved::Edited)));
+            let edit = events
+                .iter()
+                .find(|(event, _)| matches!(event, Step::NextEdit))
+                .unwrap()
+                .1;
+            assert!(edit.edit.is_some());
+            assert!(events.iter().any(|(event, e)| matches!(
+                event,
+                Step::Journal(log::Journal::Committed)
+            ) && e.edit == edit.edit
+                && e.submission == submissions[2]));
+        }
+    })
+    .unwrap();
+    assert_eq!(count, 2);
 }
 
 #[test]
 fn unusable_upload_proof_requeues_the_edit_without_accepting_it() {
     for code in ["upload_expired", "invalid_upload"] {
-        let client = interrupted_commit();
+        let mut client = interrupted_commit();
+        let trace = client.start_trace();
         let server = &client.0.server;
         let original = server.commit.borrow().clone();
         server.page(0, false);
@@ -101,6 +223,20 @@ fn unusable_upload_proof_requeues_the_edit_without_accepting_it() {
         assert_eq!(push(&client).unwrap().mutations_pushed, 1);
         assert_eq!(server.puts.get(), 2);
         assert_ne!(server.commit.borrow()["mutationId"], original["mutationId"]);
+        let snapshot = trace.snapshot();
+        let (seq, reopened) = crate::analysis::evidence(&snapshot)
+            .find(|(_, e)| matches!(e.detail, Detail::Push(Step::Reopened { submitted: true })))
+            .unwrap();
+        assert!(reopened.edit.is_some() && reopened.submission.is_some());
+        assert!(crate::analysis::evidence(&snapshot).any(|(i, e)| i > seq
+            && e.edit == reopened.edit
+            && matches!(
+                e.detail,
+                Detail::Push(Step::Selection {
+                    result: log::Selection::Selected,
+                    ..
+                })
+            )));
     }
 }
 
@@ -132,7 +268,8 @@ fn unsealed_commit_releases_the_reservation_before_one_fresh_upload() {
 #[test]
 fn a_repeated_invalid_transfer_stops_instead_of_rebuilding_forever() {
     let server = Rc::default();
-    let client = Client::new(&server);
+    let mut client = Client::new(&server);
+    let trace = client.start_trace();
     client.edit(b"local");
     server.page(0, false);
     server.reject_once.set(Some("upload_not_sealed"));
@@ -144,6 +281,11 @@ fn a_repeated_invalid_transfer_stops_instead_of_rebuilding_forever() {
     assert_eq!(client.0.cursor.get(), 0);
     assert!(client.state().dirty.unwrap().queued_block());
     assert_eq!(client.received(), b"local");
+    let steps = upload_steps(&trace);
+    assert!(steps.contains(&Step::Rebuild { first: true }));
+    assert!(steps.contains(&Step::Rebuild { first: false }));
+    assert!(steps.contains(&Step::Rejected(log::Rejection::CancelAndRebuild)));
+    assert!(steps.contains(&Step::Rejected(log::Rejection::Rebuild)));
 }
 
 #[test]
@@ -164,7 +306,8 @@ fn a_transient_commit_rejection_preserves_the_submitted_identity() {
 
 #[test]
 fn upload_expiry_in_flight_requires_a_fresh_base_check() {
-    let client = interrupted_commit();
+    let mut client = interrupted_commit();
+    let trace = client.start_trace();
     let server = &client.0.server;
     let journal = client.state();
     client.0.now.update(|n| n + 86_400_000 - 1);
@@ -182,6 +325,17 @@ fn upload_expiry_in_flight_requires_a_fresh_base_check() {
     assert!(result.should_pull_after_push);
     assert_eq!(client.state(), journal);
     assert_eq!(server.puts.get(), 1);
+    let steps = upload_steps(&trace);
+    assert!(steps.contains(&Step::ReceiptWindow {
+        at: log::CheckAt::Retry,
+        retained: true
+    }));
+    assert!(steps.contains(&Step::ReceiptWindow {
+        at: log::CheckAt::AfterReject,
+        retained: false
+    }));
+    assert!(steps.contains(&Step::Base { same: false }));
+    assert!(!steps.iter().any(|s| matches!(s, Step::Reopened { .. })));
 }
 
 #[test]
@@ -209,13 +363,21 @@ fn repeated_targeted_echoes_advance_the_accepted_base_only_once() {
         assert!(push(&b).is_err());
         assert!(!server.lose_ack.get());
         let committed = server.commits.borrow().len();
-        let next = restart(&b);
+        let mut next = restart(&b);
+        let trace = next.start_trace();
         server.edit_on_commit.set(false);
         for _ in 0..2 {
             server.page(34, true);
             block_on(next.queue().pull(Some(vec![id(2).to_string()]))).unwrap();
         }
         assert_eq!(next.state().base.revision, 2);
+        assert_eq!(
+            upload_steps(&trace)
+                .iter()
+                .filter(|e| matches!(e, Step::ExactEcho))
+                .count(),
+            1
+        );
         assert_eq!(push(&next).unwrap().mutations_pushed, usize::from(late));
         assert_eq!(push(&next).unwrap().mutations_pushed, 0);
         assert_eq!(server.commits.borrow().len(), committed + usize::from(late));
@@ -656,4 +818,49 @@ fn receipt_expiry_during_replay_keeps_the_original_rename_ambiguous() {
         assert_eq!(server.commits.borrow().len(), 3 + usize::from(during));
         assert_eq!(b.writer().files.borrow()[to], b"initial");
     }
+}
+
+#[test]
+fn an_expired_receipt_without_a_retained_version_cannot_confirm_publication() {
+    let mut client = interrupted_commit();
+    let trace = client.start_trace();
+    client.0.now.update(|ms| ms + 86_400_001);
+    let state = client.state();
+    let resources = Resources {
+        entries: vec![state.entry_id.clone()],
+        paths: vec![PATH.into()],
+    };
+    let result = block_on(
+        client
+            .blocks()
+            .recover_receipt(&state, PATH, &resources, None),
+    )
+    .unwrap();
+    assert_eq!(result, receipt::Receipt::Reopen);
+    assert_eq!(client.state(), state);
+    let steps = upload_steps(&trace);
+    assert!(steps.contains(&Step::Recover {
+        upload: true,
+        push: false,
+        retained: false,
+        result: log::Recovery::History
+    }));
+    let missing = Step::History {
+        observed: Some(log::History::Missing),
+        confirmed: Some(false),
+    };
+    assert!(steps.contains(&missing));
+    let tampered = Step::History {
+        observed: Some(log::History::Missing),
+        confirmed: Some(true),
+    };
+    assert_eq!(
+        crate::transfer::v3::evidence::replay(tampered),
+        Some(Ok(missing))
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|e| matches!(e, Step::Dispatch { .. } | Step::Acknowledged(_)))
+    );
 }

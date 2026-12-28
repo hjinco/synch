@@ -11,7 +11,7 @@ const PATH: &str = ".obsidian/app.json";
 struct Host {
     ops: SessionState,
     events: RefCell<Vec<&'static str>>,
-    detach_on_record: Cell<bool>,
+    detach_on_observe: Cell<bool>,
     detach_during_scan: Cell<bool>,
     fail_scan: Cell<bool>,
     fail_status: Cell<bool>,

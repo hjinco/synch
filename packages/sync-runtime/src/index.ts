@@ -14,7 +14,7 @@ export type {
   SyncTerminalStopReason,
   SyncVaultConfigSource,
 } from "./host/platform";
-export type { ConflictNotice, PullRollbackEvent } from "./host/events";
+export type { ConflictNotice, FileSyncEvent, PullRollbackEvent, SyncFailurePhase } from "./host/events";
 export {
   SyncRuntime,
   type RuleUpdateResult,
@@ -23,7 +23,7 @@ export {
   type SyncRuleUpdates,
 } from "./runtime";
 export type { SyncBlockedSyncFile } from "./store/records";
-export * from "./diagnostics/user-visible-status";
+export * from "./host/status";
 export type {
   DeletedEntryRef,
   DeletedEntryFailure,

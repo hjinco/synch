@@ -56,12 +56,12 @@ export class SynchMobileStatusIndicator {
       return;
     }
 
-    const { state, hasStorageWarning, icon, conflictCount } = updateStatusAttributes(
+    const { state, hasStorageWarning, icon, conflictCount, recording } = updateStatusAttributes(
       this.indicator,
       this.state,
     );
     const hasConflicts = conflictCount > 0;
-    const isIdleState = state === "up_to_date" || state === "not_ready";
+    const isIdleState = !recording && (state === "up_to_date" || state === "not_ready");
     const shouldHide = !hasStorageWarning && !hasConflicts && isIdleState;
     this.indicator.toggleClass("synch-mobile-status-indicator-hidden", shouldHide);
     setSyncStateClass(this.indicator, hasStorageWarning ? null : state);

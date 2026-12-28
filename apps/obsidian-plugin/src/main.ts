@@ -17,6 +17,8 @@ import {
 } from "obsidian";
 
 import { t } from "./i18n";
+import { ObsidianSyncDiagnostics } from "./adapters/sync-diagnostics";
+import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
 import { SynchBlockedFileDecorator } from "./ui/blocked-files/blocked-file-decorator";
 import { SynchOpenFilePresence } from "./ui/presence/open-file-presence";
@@ -41,11 +43,19 @@ function hasHiddenPathSegment(path: string): boolean {
   return path.split("/").some((segment) => segment.startsWith("."));
 }
 
-// The normal settings and diagnostic formatters both depend on WebAssembly.
+// Keep access to the recording switch even if WebAssembly cannot start.
 class StartupFailureTab extends PluginSettingTab {
+  constructor(plugin: Plugin, private readonly openLogs: () => void) {
+    super(plugin.app, plugin);
+  }
+
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       { name: t("sync.label"), desc: t("sync.runtimeUnavailable") },
+      {
+        name: t("diagnostics.header"),
+        render: setting => { setting.addButton(button => button.setButtonText(t("diagnostics.open")).onClick(this.openLogs)); },
+      },
     ];
   }
 }
@@ -60,16 +70,32 @@ export default class SynchPlugin extends Plugin {
   private statusBar: SynchStatusBar | null = null;
   private settingsTab: SynchSettingTab | null = null;
 
+  private showStartupFailure(diagnostics: ObsidianSyncDiagnostics) {
+    this.register(() => { void diagnostics.close(); });
+    const open = () => new SyncLogsModal(this.app, diagnostics, enabled => {
+      if (!diagnostics.setRecording(enabled)) {
+        new Notice(enabled ? t("diagnostics.enableFailed") : t("diagnostics.disableFailed"));
+      }
+    }).open();
+    this.addCommand({ id: "open-sync-logs", name: t("diagnostics.openCommand"), callback: open });
+    this.addSettingTab(new StartupFailureTab(this, open));
+    new Notice(t("sync.runtimeUnavailable"), 10_000);
+  }
+
   async onload(): Promise<void> {
+    const diagnostics = new ObsidianSyncDiagnostics(this);
+    diagnostics.initialize();
     try {
       initializeSyncRuntime();
     } catch {
-      this.addSettingTab(new StartupFailureTab(this.app, this));
-      new Notice(t("sync.runtimeUnavailable"), 10_000);
+      diagnostics.engineReady(false);
+      this.showStartupFailure(diagnostics);
       return;
     }
 
+    diagnostics.engineReady(true);
     const controller = new SynchPluginController({
+      diagnostics,
       plugin: this,
       refreshUi: () => {
         this.refreshUi();
@@ -96,7 +122,14 @@ export default class SynchPlugin extends Plugin {
       if (this.controller === controller) controller.registerVaultEvents();
       resolve();
     }));
-    await controller.initialize(layoutReady);
+    try {
+      await controller.initialize(layoutReady);
+    } catch {
+      if (this.controller !== controller) return;
+      this.controller = null;
+      this.showStartupFailure(diagnostics);
+      return;
+    }
     if (this.controller !== controller) return;
 
     // Record connectivity changes even while the layout and authentication are pending.

@@ -9,6 +9,7 @@ mod pipeline;
 mod restore;
 mod selection;
 mod stale;
+mod trace;
 mod upgrade;
 use crate::{
     driver::StopReason,

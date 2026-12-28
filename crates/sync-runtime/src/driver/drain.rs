@@ -45,6 +45,7 @@ async fn unresolved<D: Driver>(
 
 async fn recover<D: Driver>(
     io: &D,
+    scheduler: &Scheduler,
     session: &D::Session,
     current: impl Fn() -> bool,
     stale: &[Stale],
@@ -55,6 +56,9 @@ async fn recover<D: Driver>(
     }
     #[cfg(feature = "test-support")]
     io.planned_turn(trace::Turn::Recover(&ids));
+    scheduler
+        .observer()
+        .note(|| sync_trace::HostEvent::Recover { count: ids.len() });
     io.recover(session, ids).await?;
     if !current() {
         return Ok(());
@@ -69,7 +73,7 @@ async fn recover<D: Driver>(
 // Never borrow the schedule across a host call. A notification can enqueue
 // more work or stop and restart the runtime while this generation is waiting.
 async fn batches<D: Driver>(
-    claim: &Claim<'_>,
+    claim: &mut Claim<'_>,
     io: &D,
     current: impl Fn() -> bool,
     mut action: Option<Issued>,
@@ -83,7 +87,10 @@ async fn batches<D: Driver>(
             return Ok(true);
         }
         let Some(session) = connected else {
-            schedule.borrow_mut().engine.requeue(None);
+            schedule
+                .borrow_mut()
+                .engine
+                .requeue(sync_trace::Requeue::Disconnected, None);
             return Ok(false);
         };
         let mut stale = vec![];
@@ -94,6 +101,9 @@ async fn batches<D: Driver>(
         {
             #[cfg(feature = "test-support")]
             io.planned_turn((&next).into());
+            claim.observer.note(|| sync_trace::HostEvent::Dispatch {
+                delivery: delivery.sequence(),
+            });
             let completed = match next {
                 Action::Pull => {
                     io.pull(&session).await?;
@@ -122,6 +132,7 @@ async fn batches<D: Driver>(
                 }
             };
             if !current() {
+                claim.discarded();
                 return Ok(true);
             }
             action = match schedule.borrow_mut().engine.completed(delivery, completed) {
@@ -129,15 +140,13 @@ async fn batches<D: Driver>(
                 Report::Next(next) => Some(next),
                 Report::Complete => None,
             };
-            claim
-                .delivery
-                .set(action.as_ref().map(|issued| issued.delivery));
+            claim.advance(action.as_ref());
         }
         if !current() {
             return Ok(true);
         }
         if !stale.is_empty() {
-            recover(io, &session, &current, &stale).await?;
+            recover(io, scheduler, &session, &current, &stale).await?;
         }
         if !current() {
             return Ok(true);
@@ -148,31 +157,47 @@ async fn batches<D: Driver>(
             return Ok(true);
         }
         action = schedule.borrow_mut().engine.begin(run);
-        claim
-            .delivery
-            .set(action.as_ref().map(|issued| issued.delivery));
+        claim.advance(action.as_ref());
     }
     Ok(true)
 }
 
-// A reserved turn can be dropped before its first poll or during host I/O.
-// Return only unfinished work. A new store or run owns its own requests.
+impl Claim<'_> {
+    // A new recording may start while the previous delivery is in flight.
+    fn advance(&mut self, next: Option<&Issued>) {
+        self.delivery = next.map(|issued| issued.delivery);
+        self.observer = self.scheduler.observer();
+    }
+    fn discarded(&self) {
+        if let Some(delivery) = self.delivery {
+            self.observer.note(|| sync_trace::HostEvent::Discarded {
+                delivery: delivery.sequence(),
+            });
+        }
+    }
+}
+
 struct Claim<'a> {
+    observer: sync_trace::Observer,
     scheduler: &'a Scheduler,
     store: StoreWatch,
     run: u64,
-    delivery: Cell<Option<Delivery>>,
+    delivery: Option<Delivery>,
 }
 
+// A reserved turn can be dropped before its first poll or during host I/O.
+// Return only unfinished work. A new store or run owns its own requests.
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         if self.store.current() {
             let mut schedule = self.scheduler.schedule.borrow_mut();
             if schedule.is_current(self.run)
-                && self.delivery.get().is_some()
-                && schedule.engine.issued() == self.delivery.get()
+                && self.delivery.is_some()
+                && schedule.engine.issued() == self.delivery
             {
-                schedule.engine.requeue(None);
+                schedule
+                    .engine
+                    .requeue(sync_trace::Requeue::Cancelled, None);
             }
         }
     }
@@ -189,31 +214,35 @@ pub fn drain<D: Driver>(
     let current = scheduler.transfer_current(run);
     let first = schedule.borrow_mut().engine.begin(run);
     let claim = first.as_ref().map(|issued| Claim {
-        delivery: Cell::new(Some(issued.delivery)),
+        observer: scheduler.observer(),
+        delivery: Some(issued.delivery),
         scheduler,
         store: scheduler.watch_store(),
         run,
     });
     async move {
-        let Some(claim) = claim else {
+        let Some(mut claim) = claim else {
             return Ok(());
         };
         let already_surfaced = io.observe_realtime_errors();
         // A whole drain owns one transfer future. Keep the nested scan,
         // timer and reconnect callbacks independent of its stack size.
-        let work = Box::pin(batches(&claim, io, &current, first));
+        let work = Box::pin(batches(&mut claim, io, &current, first));
         let disconnected = match work.await {
             Ok(true) => return Ok(()),
             Ok(false) => true,
             Err(error) => {
                 if !schedule.borrow().is_current(run) {
+                    claim.discarded();
                     return Ok(());
                 }
                 let kind = io.classify(&error)?;
                 if !schedule.borrow().is_current(run) {
+                    claim.discarded();
                     return Ok(());
                 }
                 if !current() {
+                    claim.discarded();
                     // Preserve ordinary host errors (including attachment-change
                     // diagnostics) without acting on the previous vault's policy.
                     if kind.is_none() && !already_surfaced(&error) {
@@ -221,10 +250,7 @@ pub fn drain<D: Driver>(
                     }
                     return Ok(());
                 }
-                let Some(failure) = schedule
-                    .borrow_mut()
-                    .engine
-                    .failed(claim.delivery.get(), kind)
+                let Some(failure) = schedule.borrow_mut().engine.failed(claim.delivery, kind)
                 else {
                     return Ok(());
                 };

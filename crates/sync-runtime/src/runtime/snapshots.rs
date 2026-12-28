@@ -7,12 +7,18 @@ use crate::{
     execution::OnDrop,
 };
 use sync_core::planner::control::scan::{Recheck, TransferRequest};
+use sync_trace::evidence::{Local, Subject};
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn defer_snapshot(&self, host: &impl ApplicationHost<S>, path: String, reason: String) {
         // Startup scans precede the connection. Periodic sync already has a
         // fresh scan scheduled; stopped and read-only sessions must stay so.
-        if host.interval_ms() > 0. || (!self.active() && !self.cycles.scans.running()) {
+        let scheduled =
+            !(host.interval_ms() > 0. || (!self.active() && !self.cycles.scans.running()));
+        self.trace_observer()
+            .scope()
+            .local(Subject::path(&path), Local::SnapshotDeferred { scheduled });
+        if !scheduled {
             return;
         }
         self.cycles.snapshots.borrow_mut().defer(path, reason);
@@ -61,6 +67,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         if !retries.borrow_mut().begin() {
             return self.realtime(host, transfer, source).await.map(drop);
         }
+        let scope = self.trace_observer().scope();
+        scope.local(Subject::default(), Local::SnapshotRetry);
         // If a caller drops this future during I/O, keep the unverified
         // paths in the original session and release the in-progress marker.
         let restore = OnDrop(|| {
@@ -84,6 +92,11 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.arm_snapshots(host);
         result?;
         if !exhausted.is_empty() && self.cycles.current(epoch) {
+            if scope.enabled() {
+                for item in &exhausted {
+                    scope.local(Subject::path(&item.0), Local::SnapshotExhausted);
+                }
+            }
             host.snapshot_failures(&exhausted).await?;
         }
         Ok(())

@@ -8,6 +8,18 @@ pub struct Attachment<T> {
     pub(crate) watch: crate::driver::StoreWatch,
 }
 
+impl<T: Clone> Attachment<T> {
+    /// Keep the original store, lock state and authority. A new recording
+    /// interval may start between two deliveries on the same connection.
+    pub(crate) fn with_trace(&self, scope: sync_trace::Scope) -> Self {
+        Self {
+            store: self.store.clone(),
+            state: self.state.clone().with_trace(scope),
+            watch: self.watch.clone(),
+        }
+    }
+}
+
 impl<T> Attachment<T> {
     pub(crate) fn file_operation<H: FileHost>(
         &self,

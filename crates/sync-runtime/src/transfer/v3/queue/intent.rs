@@ -7,6 +7,7 @@ use sync_core::planner::{
     execution::{Command, Input},
     push,
 };
+use sync_trace::evidence::push::{Image, Push};
 use sync_vault_store::PendingRow;
 
 pub(super) enum Publication {
@@ -36,10 +37,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         // A push may run before pull. Only retry a submitted upload when
         // the server is still at its original base (absent for a create).
-        if pending.upload_commit()
-            && head.as_ref().map_or(0, |h| h.revision) != pending.base_revision
-        {
-            return Ok(Publication::Stale);
+        if pending.upload_commit() {
+            let same = head.as_ref().map_or(0, |h| h.revision) == pending.base_revision;
+            self.blocks.observe_edit(state, || Push::Base { same });
+            if !same {
+                return Ok(Publication::Stale);
+            }
         }
         let converted;
         let (state, pending) = if command != Command::Upgrade {
@@ -54,7 +57,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             let journal = observation::pending(&converted)
                 .map_err(H::invalid)?
                 .ok_or_else(|| H::invalid("Missing converted journal"))?;
-            command = Planner::command(Input::Pending(journal))
+            command = Planner::command(Input::from(journal))
                 .map_err(|_| H::invalid("Invalid converted journal"))?;
             (&*converted, converted.dirty.as_ref().unwrap())
         };
@@ -69,14 +72,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if observation::entry_id(entry) != delivery.entry {
             return Err(invalid());
         }
-        let push = Planner::push(
-            delivery,
-            observation::local_image(local).map_err(H::invalid)?,
-            work,
-        );
+        let image = observation::local_image(local).map_err(H::invalid)?;
+        let push = Planner::push(delivery, image, work);
         let plan = push.plan().map_err(|_| invalid())?;
+        self.blocks.observe_edit(state, || Push::Plan {
+            worker: evidence::worker(work),
+            image: match push.draft.local {
+                sync_core::Local::Verified(None) => Image::Deleted,
+                sync_core::Local::Verified(Some(_)) => Image::Verified,
+                sync_core::Local::Unverified => Image::Unverified,
+            },
+            result: evidence::plan(plan),
+        });
         #[cfg(feature = "test-support")]
-        self.blocks.host.planned_file(delivery.entry, plan.into());
+        self.blocks
+            .host
+            .planned_file(delivery.entry, crate::driver::trace::Project::project(plan));
         if plan != push::Command::AwaitHash && self.blocks.waits_for_destination(state).await? {
             return Ok(Publication::Waiting(Box::new(state.clone())));
         }

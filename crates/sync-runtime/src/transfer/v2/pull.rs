@@ -1,7 +1,9 @@
 mod alias;
 mod application;
 mod content;
+mod evidence;
 mod execute;
+pub(crate) use evidence::replay;
 mod groups;
 mod listing;
 mod manifest;
@@ -70,22 +72,40 @@ struct Candidate {
     deleted: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Destination {
-    Apply,
-    Defer,
-    Rollback,
-    Delete,
-    Supersede,
-    Conflict,
-}
+use sync_trace::evidence::legacy::Destination;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PullAction {
     decision: Destination,
     if_reserved: Destination,
+}
+
+#[derive(Clone, Copy)]
+struct Route {
+    deferred: bool,
+    rollback: bool,
+    deleted: bool,
+    external: bool,
+    moved: bool,
+    managed: bool,
+}
+impl Route {
+    fn decision(self) -> Destination {
+        if self.deferred {
+            Destination::Defer
+        } else if self.rollback {
+            Destination::Rollback
+        } else if self.deleted {
+            Destination::Delete
+        } else if !self.external {
+            Destination::Apply
+        } else if self.moved || self.managed {
+            Destination::Supersede
+        } else {
+            Destination::Conflict
+        }
+    }
 }
 
 // Hold the suffix starting at the first blocked change. If it contains a path
@@ -121,7 +141,7 @@ fn first_deferred(entries: &[Candidate], sequences: &HashMap<&str, u64>) -> Opti
     Some(boundary)
 }
 
-fn plan_pull(input: &PullInput) -> Vec<PullAction> {
+fn plan_pull(input: &PullInput, trace: Option<&sync_trace::Scope>) -> Vec<PullAction> {
     // A rollback still participates in checkpoint ordering but never frees its path.
     let sequences = input
         .entries
@@ -143,19 +163,18 @@ fn plan_pull(input: &PullInput) -> Vec<PullAction> {
                 .owner_id
                 .as_deref()
                 .is_some_and(|owner| sequences.get(owner).is_none_or(|seq| deferred(*seq)));
-            let decision = if deferred(item.updated_seq) {
-                Destination::Defer
-            } else if item.rollback {
-                Destination::Rollback
-            } else if item.deleted {
-                Destination::Delete
-            } else if !external {
-                Destination::Apply
-            } else if item.moved || item.prefer_latest {
-                Destination::Supersede
-            } else {
-                Destination::Conflict
+            let route = Route {
+                deferred: deferred(item.updated_seq),
+                rollback: item.rollback,
+                deleted: item.deleted,
+                external,
+                moved: item.moved,
+                managed: item.prefer_latest,
             };
+            let decision = route.decision();
+            if let Some(trace) = trace {
+                evidence::record(trace, &item.entry_id, route, decision);
+            }
             PullAction {
                 decision,
                 if_reserved: if item.prefer_latest {

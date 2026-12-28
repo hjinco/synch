@@ -577,6 +577,28 @@ fn scheduled_batch_cannot_switch_between_whole_file_and_block_writers() {
 }
 
 #[test]
+fn an_open_session_observes_the_next_recording_interval() {
+    use crate::driver::Driver;
+    use sync_trace::evidence::{Detail, push::Window};
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.live
+            .blocks
+            .replace(Some(crate::transfer::v3::tests::Client::scheduled_reader()));
+        a.engine.start(&a).await.unwrap();
+        let session = Driver::connect(&a).await.unwrap().unwrap();
+        assert!(a.engine.snapshot_trace().is_none());
+        a.engine.set_recording(true);
+        Driver::pull(&a, &session).await.unwrap();
+        let snapshot = a.engine.snapshot_trace().unwrap();
+        assert!(
+            crate::analysis::evidence(&snapshot)
+                .any(|(_, e)| matches!(e.detail, Detail::Window(Window::Admit { .. })))
+        );
+    });
+}
+
+#[test]
 fn a_schedule_callback_cannot_redirect_work_to_a_reopened_store() {
     use crate::driver::{Driver, SESSION_STORE_CHANGED};
 

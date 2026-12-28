@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// Bump on incompatible changes to the evidence or replay semantics.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_RECORDS: usize = 2048;
 
 /// A prefix may be evicted. The checkpoint always immediately precedes
@@ -35,105 +35,61 @@ pub struct Record {
     pub after: State,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Event {
-    Start {
-        accepted: bool,
-    },
+// Keep the wire order fixed. Only inputs (before =>) may reach the replay engine.
+macro_rules! decisions {
+    ($($name:ident $( { $( $($input:ident: $ty:ty),+ )? $( => $output:ident: $result:ty )? } )?),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+        pub enum Event {
+            $($name $( { $( $($input: $ty,)+ )? $( $output: $result, )? } )?,)+
+            /// Context only. Replay never dispatches these observations to a host.
+            Host(HostEvent),
+        }
+
+        /// One decision without its expected output or resulting state.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub enum Operation {
+            $($name $( $( { $($input: $ty),+ } )? )?,)+
+        }
+
+        impl Event {
+            pub fn operation(self) -> Option<Operation> {
+                Some(match self {
+                    $(Self::$name $( { $( $($input,)+ )? $( $output: _, )? } )? =>
+                        Operation::$name $( $( { $($input),+ } )? )?,)+
+                    Self::Host(_) => return None,
+                })
+            }
+        }
+    };
+}
+
+decisions! {
+    Start { => accepted: bool },
     Stop,
-    ReadOnly {
-        enter: bool,
-    },
+    ReadOnly { enter: bool },
     Dispose,
     ReplaceStore,
-    Link {
-        link: Link,
-        notify: bool,
-    },
-    Observe {
-        input: Input,
-        reaction: Reaction,
-    },
-    TakeSaves {
-        count: usize,
-    },
-    Checkpoint {
-        paused: bool,
-    },
-    BeginPoll {
-        run: u64,
-        accepted: bool,
-    },
+    Link { link: Link => notify: bool },
+    Observe { input: Input => reaction: Reaction },
+    TakeSaves { => count: usize },
+    Checkpoint { => paused: bool },
+    BeginPoll { run: u64 => accepted: bool },
     EndPoll,
-    MayDrain {
-        run: u64,
-        mode: Drain,
-        gates: Gates,
-        deferred: bool,
-        allowed: bool,
-    },
-    Complete {
-        gates: Gates,
-        complete: bool,
-    },
-    Transferred {
-        gates: Gates,
-        complete: bool,
-    },
-    AfterScan {
-        scan: Scan,
-        deferred_files: bool,
-        gates: Gates,
-        complete: bool,
-    },
-    Recheck {
-        periodic: bool,
-        busy: bool,
-        gates: Gates,
-        result: Recheck,
-    },
-    Begin {
-        run: u64,
-        issued: Option<Turn>,
-    },
-    Completed {
-        delivery: Receipt,
-        result: Completion,
-        report: Report,
-    },
-    Failed {
-        delivery: Option<Receipt>,
-        kind: Failure,
-        action: FailureAction,
-    },
-    Requeue {
-        reason: Requeue,
-        priority: Option<usize>,
-    },
-    Settle {
-        run: u64,
-        gates: Gates,
-        deferred: bool,
-        result: Settled,
-    },
-    Retry {
-        disconnected: bool,
-        gates: Gates,
-        deferred: bool,
-        delays: Delays,
-        plan: RetryPlan,
-    },
-    Reconnect {
-        run: u64,
-        delays: Delays,
-        plan: Option<Reconnect>,
-    },
+    MayDrain { run: u64, mode: Drain, gates: Gates, deferred: bool => allowed: bool },
+    Complete { gates: Gates => complete: bool },
+    Transferred { gates: Gates => complete: bool },
+    AfterScan { scan: Scan, deferred_files: bool, gates: Gates => complete: bool },
+    Recheck { periodic: bool, busy: bool, gates: Gates => result: Recheck },
+    Begin { run: u64 => issued: Option<Turn> },
+    Completed { delivery: Receipt, result: Completion => report: Report },
+    Failed { delivery: Option<Receipt>, kind: Failure => action: FailureAction },
+    Requeue { reason: Requeue, priority: Option<usize> },
+    Settle { run: u64, gates: Gates, deferred: bool => result: Settled },
+    Retry { disconnected: bool, gates: Gates, deferred: bool, delays: Delays => plan: RetryPlan },
+    Reconnect { run: u64, delays: Delays => plan: Option<Reconnect> },
     Succeeded,
     Handshake,
-    /// These observations explain the context of a control decision.
-    /// They are never sent to a host during replay.
-    Host(HostEvent),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +157,7 @@ pub enum Failure {
     Connection,
     Rules,
     Dependencies(usize),
+    CommitRejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,14 +172,7 @@ pub enum FailureAction {
         priority: Option<usize>,
         surface: bool,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Requeue {
-    Disconnected,
-    Cancelled,
-    Explicit,
+    StopCommitRejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,18 +184,9 @@ pub struct Delays {
 
 /// Non-finite host inputs must neither become JSON null nor capture NaN payloads.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum Millis {
-    Value(f64),
+    Value(#[serde(deserialize_with = "finite")] f64),
     Invalid(NonFinite),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NonFinite {
-    Nan,
-    PositiveInfinity,
-    NegativeInfinity,
 }
 
 impl From<f64> for Millis {
@@ -307,18 +248,29 @@ pub enum HostEvent {
         registration: u64,
         outcome: Fire,
     },
+    /// Kept for older archives. Live file observations use Evidence.
     File {
         activity: u64,
         window: Option<u64>,
         file: u64,
         command: File,
     },
+    Startup(Startup),
+    Evidence(crate::evidence::Evidence),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Fire {
-    Accepted,
-    Superseded,
-    Foreign,
+choices! {
+    Requeue { Disconnected, Cancelled, Explicit }
+    NonFinite { Nan, PositiveInfinity, NegativeInfinity }
+    Startup {
+        Opening, StoreFailed, EngineFailed, Recovering, RecoveryFailed, Ready, RecordingResumed,
+    }
+    Fire { Accepted, Superseded, Foreign }
+}
+
+fn finite<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let n = f64::deserialize(deserializer)?;
+    n.is_finite()
+        .then_some(n)
+        .ok_or_else(|| serde::de::Error::custom("non-finite delay"))
 }

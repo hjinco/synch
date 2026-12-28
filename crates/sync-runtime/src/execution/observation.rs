@@ -75,7 +75,7 @@ pub(crate) fn after_install(
         path: head.content.map_or_else(|| path_id(path), |f| f.path),
         digest: Digest(digest),
     };
-    Planner::after_install(entry_id(id), head, current).map_err(|_| "Invalid installed revision")
+    Planner::after_install(head, current).map_err(|_| "Invalid installed revision")
 }
 
 #[cfg(test)]

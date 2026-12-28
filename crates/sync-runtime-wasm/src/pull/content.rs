@@ -68,7 +68,7 @@ impl Host for JsHost {
             .await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer, JsValue> {
-        Ok(Primitives::download_log(self.js.as_ref()).transfer(path, size))
+        Transfer::new(self.js.as_ref(), path, size)
     }
     fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
         transfer.observe(plaintext_bytes)

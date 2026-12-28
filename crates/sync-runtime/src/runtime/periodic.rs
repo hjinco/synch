@@ -7,7 +7,7 @@ use crate::{
         connection::{Change, Socket},
     },
     execution::OnDrop,
-    session::{ScanHost, queue_scan},
+    session::{ScanHost, queue_scan_for},
 };
 use sync_core::planner::control::{
     scan::{AfterProbe, Poll, Scan, TransferRequest},
@@ -95,7 +95,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 AfterProbe::Scan => {}
             }
             let scan = watch
-                .during(T::changed, async || queue_scan(io)?.await)
+                .during(T::changed, async || {
+                    queue_scan_for(io, sync_trace::evidence::Trigger::Poll)?.await
+                })
                 .await?;
             return Ok(Some((&scan).into()));
         }

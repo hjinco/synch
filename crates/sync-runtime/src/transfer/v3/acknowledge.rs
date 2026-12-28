@@ -4,7 +4,12 @@
 use super::*;
 use crate::execution::coordinator::UploadWatch;
 use crate::execution::observation::{self, FollowUp};
+use crate::execution::projection::Cast;
 use sync_content::v3::MAX_FILE;
+use sync_trace::evidence::{
+    Subject,
+    push::{Preserved, Push},
+};
 
 pub(super) enum Confirmation<'a> {
     Push(Option<&'a UploadWatch<'a>>),
@@ -39,6 +44,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .file_completed(Direction::Upload, &path, Operation::Upsert, revision);
         }
         Ok(())
+    }
+
+    pub(super) async fn persist_ack(
+        &self,
+        journal: StateRow,
+        next: StateInput,
+        preserved: Preserved,
+    ) -> Result<(), H::Error> {
+        let intent = self.observe_edit(&journal, || Push::Acknowledging);
+        let result = self.persist(Some(journal), next).await;
+        self.ack_result(intent, preserved, result.is_ok());
+        result
+    }
+
+    pub(super) fn ack_result(&self, intent: Option<u64>, preserved: Preserved, applied: bool) {
+        if intent.is_some() {
+            self.push_note(
+                Subject::default().because(intent),
+                if applied {
+                    Push::Acknowledged(preserved)
+                } else {
+                    Push::AckUnknown
+                },
+            );
+        }
     }
 
     async fn apply_ack(
@@ -78,7 +108,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // a missing source or a save that no longer fits the read grant.
         let unverified = async |journal, row: RemoteRow| {
             rescan.set(true);
-            self.persist(Some(journal), installed(row)).await
+            self.persist_ack(journal, installed(row), Preserved::Rescan)
+                .await
         };
         let path = row
             .path
@@ -110,7 +141,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 local.local_mtime = Some(mtime);
                 local.local_size = Some(length as f64);
             }
-            return self.persist(Some(journal), next).await;
+            return self.persist_ack(journal, next, Preserved::NoDraft).await;
         }
         let Some(cost) = self.verification_cost(path, length) else {
             return unverified(journal, row).await;
@@ -119,7 +150,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             // Only absence confirms a deletion. A file recreated during
             // the commit still needs a new identity if it outgrew the grant.
             if row.deleted {
-                return self.persist(Some(journal), installed(row)).await;
+                return self
+                    .persist_ack(journal, installed(row), Preserved::NoDraft)
+                    .await;
             }
             if let Confirmation::Pull(Some(head)) = confirmation
                 && journal.dirty.as_ref().is_some_and(|p| p.upload_commit())
@@ -131,7 +164,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let mut next = installed(row);
                 next.local = None;
                 next.remote = Some(head.clone());
-                return self.persist(Some(journal), next).await;
+                return self
+                    .persist_ack(journal, next, Preserved::MissingLocal)
+                    .await;
             }
             return unverified(journal, row).await;
         }
@@ -177,21 +212,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         direction: Direction,
     ) -> Result<(), H::Error> {
         if length > MAX_FILE {
-            return self.persist(Some(journal), installed(row)).await;
+            return self
+                .persist_ack(journal, installed(row), Preserved::Rescan)
+                .await;
         }
         let file = FileDigest {
             length,
             sha256: crate::execution::mutation::parse_digest(&hash).map_err(H::invalid)?,
         };
         let next = observation::after_install(entry, &row, file.sha256).map_err(H::invalid)?;
+        self.observe_edit(&journal, || Push::FollowUp {
+            deleted: row.deleted,
+            same_content: row
+                .hash
+                .as_ref()
+                .is_some_and(|stored| stored.eq_ignore_ascii_case(&hash)),
+            result: next.cast(),
+        });
         if next == FollowUp::Settled {
-            return self.persist(Some(journal), installed(row)).await;
+            return self
+                .persist_ack(journal, installed(row), Preserved::NoDraft)
+                .await;
         }
         let name = row
             .path
             .clone()
             .ok_or_else(|| H::invalid("Missing revision path"))?;
         let path = name.as_str();
+        let intent = self.observe_edit(&journal, || Push::Acknowledging);
         let writes = if next == FollowUp::Create {
             let create = self.new_draft(self.host.uuid()?, path, file).await?;
             vec![
@@ -204,7 +252,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             vec![PushWrite::observed(Some(journal), next, false).queue_block()]
         };
         self.admit(path, direction).await?;
-        if !self.write_set(writes).await? {
+        self.next_edit(intent, writes.last().and_then(|w| w.next.dirty.as_ref()));
+        let applied = self.write_set(writes).await;
+        self.ack_result(
+            intent,
+            if next == FollowUp::Create {
+                Preserved::Recreated
+            } else {
+                Preserved::Edited
+            },
+            matches!(applied, Ok(true)),
+        );
+        if !applied? {
             return Err(H::invalid("Revision journal changed"));
         }
         Ok(())

@@ -3,9 +3,9 @@ import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, type SyncConflictPolicy } from "@synch/sync-runtime/rules";
 import type { SyncStore } from "@synch/sync-runtime/store";
 import type { SyncVaultAdapter } from "@synch/sync-runtime/vault";
-import type { SyncChangeSourceContext } from "@synch/sync-runtime";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
-import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
+import type { SyncChangeSourceContext, FileSyncEvent } from "@synch/sync-runtime";
+import type { SnapshotEvent } from "@synch/sync-runtime/trace";
+import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SchedulerNotice, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { confirmDeployment, readDeployment } from "../../apps/obsidian-plugin/src/test-support/deployment-store";
 import { DeviceNetwork } from "./network";
@@ -18,7 +18,10 @@ export class VaultDevice<V extends SyncVaultAdapter> {
 
   conflictPolicy: SyncConflictPolicy = "conflict-copy";
   readonly network = new DeviceNetwork();
-  readonly diagnostics = new InMemorySyncDiagnostics("sync-tests");
+  readonly fileEvents: FileSyncEvent[] = [];
+  readonly snapshots: SnapshotEvent[] = [];
+  readonly notices: SchedulerNotice[] = [];
+  readonly starts: string[] = [];
   readonly errors: unknown[] = [];
   readonly conflicts: Parameters<SyncEngineDeps["notifySyncConflict"]>[0][] = [];
   readonly runtime: SyncEngine;
@@ -56,7 +59,14 @@ export class VaultDevice<V extends SyncVaultAdapter> {
       getConflictPolicy: () => this.conflictPolicy,
       getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => this.configRules,
       shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => this.key !== null, isOffline: () => this.offline,
-      diagnostics: this.diagnostics, onSyncError: error => { this.errors.push(error); },
+      onSyncError: error => { this.errors.push(error); },
+      onFileSync: event => { this.fileEvents.push(event); },
+      onSchedulerNotice: notice => { this.notices.push(notice); },
+      onSyncStarted: source => { this.starts.push(source); },
+      trace: {
+        recording: true, onRecordingChange: () => () => {}, attachTrace: () => () => {},
+        capture: () => ({ snapshot: event => { this.snapshots.push(event); }, issue() {} }),
+      },
       notifySyncConflict: event => { this.conflicts.push(event); },
       notifyRollbackDetected: event => { this.errors.push(event); },
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
@@ -124,7 +134,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   }
   async debug() {
     return { device: this.name, files: await this.snapshot(), connection: await this.store.readSyncConnection(),
-      pending: await this.store.listDirtyEntries(100), errors: this.errors.map(String), diagnostics: this.diagnostics.getSnapshot() };
+      pending: await this.store.listDirtyEntries(100), errors: this.errors.map(String), notices: this.notices, starts: this.starts };
   }
   async close() {
     // Disposal can wait for an HTTP request that the test has paused.

@@ -226,17 +226,12 @@ impl blocks::Platform for Direct {
         op: sync_content::Operation,
         revision: u64,
     ) {
-        let io = self.primitives();
-        let log = if direction == Direction::Upload {
-            io.upload_log()
-        } else {
-            io.download_log()
-        };
-        // A diagnostic sink cannot invalidate a committed file.
-        let _ = log.event(
+        // A callback cannot invalidate a committed file.
+        let _ = self.policy.host.files.event(
+            direction,
             op,
             path,
-            sync_diagnostics::files::FileStatus::FileSyncCompleted { revision },
+            sync_runtime::transfer::events::FileStatus::FileSyncCompleted { revision },
         );
     }
 }
@@ -324,7 +319,20 @@ impl blocks::Network for Direct {
         &self.http
     }
     async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        self.socket.commit_v3(mutations).await
+        self.submit(blocks::Submission::Batch(mutations))
+            .await
+            .map_err(blocks::SubmitError::into_inner)
+    }
+    async fn submit(
+        &self,
+        request: blocks::Submission<'_, '_>,
+    ) -> std::result::Result<BatchReply, blocks::SubmitError<JsValue>> {
+        let response = self
+            .socket
+            .commit_v3(request.items())
+            .await
+            .map_err(blocks::SubmitError::Host)?;
+        crate::local::decode(response).map_err(blocks::SubmitError::InvalidReply)
     }
 }
 

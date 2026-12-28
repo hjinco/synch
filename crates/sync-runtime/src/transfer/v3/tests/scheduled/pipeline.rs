@@ -110,7 +110,8 @@ fn a_new_note_installs_between_manifest_blocks_without_closing_a_gap() {
 #[test]
 fn stale_put_completion_never_commits_or_advances_the_cursor() {
     let server = Rc::default();
-    let client = mobile(&server);
+    let mut client = mobile(&server);
+    let trace = client.start_trace();
     client.0.cursor.set(32);
     client.edit(b"note");
     server.page(32, false);
@@ -121,6 +122,19 @@ fn stale_put_completion_never_commits_or_advances_the_cursor() {
     assert!(server.commits.borrow().is_empty());
     assert_eq!(client.0.cursor.get(), 32);
     assert!(client.state().dirty.is_some());
+    use sync_trace::evidence::{
+        Detail,
+        push::{Push, Resource},
+    };
+    let recorded = trace.finish();
+    assert!(
+        crate::analysis::evidence(&recorded)
+            .any(|(_, e)| matches!(e.detail, Detail::Push(Push::Resource(Resource::Reserved))))
+    );
+    assert!(!crate::analysis::evidence(&recorded).any(|(_, e)| matches!(
+        e.detail,
+        Detail::Push(Push::Journal(_) | Push::Dispatch { .. })
+    )));
     idle(&client);
 }
 
@@ -903,7 +917,8 @@ fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() 
     note_page(&server, 3);
     server.batch_get.set(true);
     server.get_fault.set(Some("stall"));
-    let reader = mobile(&server);
+    let mut reader = mobile(&server);
+    let trace = reader.start_trace();
     let mut queue = reader.queue();
     queue.blocks.batches = Some(Default::default());
     let mut pull = Box::pin(queue.pull(None));
@@ -919,6 +934,22 @@ fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() 
     assert!(usage.retained >= 2. * 2. * (128. + 8. + 6.));
     assert!(reader.writer().files.borrow().is_empty());
     assert_eq!(reader.0.cursor.get(), 0);
+    use sync_trace::evidence::{
+        Detail,
+        pull::{Effect, ResultKind},
+        push::{End, Window},
+    };
+    let log = trace.snapshot();
+    assert!(crate::analysis::evidence(&log).any(|(_, e)| matches!(
+        e.detail,
+        Detail::Window(Window::End(End::Cancelled | End::Failed))
+    )));
+    assert!(!crate::analysis::evidence(&log).any(|(_, e)| matches!(
+        e.detail,
+        Detail::Effect(
+            Effect::Written(ResultKind::Applied) | Effect::Checkpoint(ResultKind::Applied)
+        )
+    )));
     drop(server.late_body.take());
     idle(&reader);
 }

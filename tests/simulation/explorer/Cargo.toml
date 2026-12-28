@@ -5,7 +5,11 @@ edition = "2024"
 publish = false
 
 [dependencies]
+sync-trace = { path = "../../../crates/sync-trace" }
 sync-simulation-host = { path = "../../../simulation/host" }
 sync-simulation-harness = { path = "../harness" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+sync-trace = { path = "../../../crates/sync-trace", features = ["test-support"] }

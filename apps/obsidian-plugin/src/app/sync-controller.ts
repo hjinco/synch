@@ -10,13 +10,9 @@ import {
   type RemoteVaultUnavailableError,
 } from "@synch/sync-client/remote";
 
-import type {
-  SyncDiagnosticErrorClassification,
-  SyncDiagnostics,
-  SyncFailurePhase,
-} from "@synch/sync-runtime/diagnostics";
-
+import { captureTrace, type SyncRecording, type TraceFailure } from "@synch/sync-runtime/trace";
 import {
+  type SyncFailurePhase,
   getUserVisibleSyncDisplayPercent,
   isSyncPausedError,
   type ConflictNotice,
@@ -47,7 +43,7 @@ export interface SyncControllerDeps {
   runtime: ObsidianSyncConfig;
   hasConnectedRemoteVault: () => boolean;
   hasAuthenticatedSession: () => boolean;
-  diagnostics: SyncDiagnostics;
+  diagnostics?: SyncRecording;
   notifyError: (error: unknown, phase: SyncFailurePhase) => void;
   notify?: (message: string | DocumentFragment, timeout?: number) => { hide(): void } | void;
   formatSyncConflictNotice?: (
@@ -92,7 +88,7 @@ export class SyncController {
       access,
       rules,
       transport,
-      diagnostics: deps.diagnostics,
+      trace: deps.diagnostics,
       session: {
         getRemoteVaultKey: () => session.getRemoteVaultKey(),
         hasActiveRemoteVaultSession: () => session.hasActiveRemoteVaultSession(),
@@ -114,7 +110,10 @@ export class SyncController {
         onPendingChange: () => {
           if (this.syncStatus === "up_to_date") this.setSyncStatus("pending");
         },
-        onStorageQuotaExceeded: deps.onStorageQuotaExceeded,
+        onStorageQuotaExceeded: () => {
+          this.recordSyncError("auto_sync", "storage_quota_exceeded");
+          return deps.onStorageQuotaExceeded?.();
+        },
         onRemoteVaultUnavailable: error => this.handleRemoteVaultUnavailable(error),
       },
       presence: {
@@ -397,16 +396,9 @@ export class SyncController {
     this.deps.onSyncStatusChange?.();
   }
 
-  recordSyncError(
-    error: unknown,
-    phase: SyncFailurePhase,
-    classification: SyncDiagnosticErrorClassification = "unexpected",
-  ): void {
-    this.deps.diagnostics.recordError({
-      phase,
-      classification,
-      error,
-    });
+  recordSyncError(phase: SyncFailurePhase, reason: TraceFailure = "unexpected"): void {
+    try { captureTrace(this.deps.diagnostics)?.issue(phase, reason); }
+    catch { /* Notices and recovery must still run. */ }
   }
 
   async handleStartupTokenError(error: unknown): Promise<void> {
@@ -424,7 +416,7 @@ export class SyncController {
     if (isSyncPausedError(error)) {
       if (this.serverPaused) return;
       this.serverPaused = true;
-      this.recordSyncError(error, phase);
+      this.recordSyncError(phase);
       const wasAlreadyPaused = this.syncStatus === "paused";
       this.stopAutoSyncAndMarkPaused();
       if (wasAlreadyPaused) {
@@ -436,16 +428,15 @@ export class SyncController {
     }
     if (this.serverPaused) return;
     if (isRemoteVaultUnavailableError(error)) {
-      this.recordSyncError(error, phase, "remote_vault_unavailable");
-      await this.handleRemoteVaultUnavailable(error);
+      await this.handleRemoteVaultUnavailable(error, phase);
       return;
     }
     if (isOfflineLikeError(error, this.deps.isOffline)) {
-      this.recordSyncError(error, phase, "offline");
+      this.recordSyncError(phase, "offline");
       this.setSyncStatus("offline");
       return;
     }
-    this.recordSyncError(error, phase);
+    this.recordSyncError(phase);
     this.setSyncStatus("attention_needed");
     this.deps.notifyError(error, phase);
   }
@@ -496,11 +487,9 @@ export class SyncController {
 
   private async handleRemoteVaultUnavailable(
     error: RemoteVaultUnavailableError,
+    phase: SyncFailurePhase = "auto_sync",
   ): Promise<void> {
-    this.deps.diagnostics.record({
-      type: "remote_vault_unavailable",
-      reason: error.reason === "not_found" ? "not_found" : "access_denied",
-    });
+    this.recordSyncError(phase, "remote_vault_unavailable");
     this.stopAutoSyncAndMarkNotReady();
     await this.deps.onRemoteVaultUnavailable?.(error);
   }
@@ -516,11 +505,7 @@ export class SyncController {
   }
 
   private notifyRollbackDetected(event: PullRollbackEvent): void {
-    this.deps.diagnostics.record({
-      type: "rollback_rejected",
-      localRevision: event.localRevision,
-      remoteRevision: event.remoteRevision,
-    });
+    this.recordSyncError("auto_sync", "rollback_rejected");
     const message = this.deps.formatRollbackDetectedNotice?.(event);
     if (message) {
       this.notify(message);

@@ -3,8 +3,8 @@ use crate::store::Store;
 use content::{Download, Io};
 use recovery::Recovery;
 use sync_content::{Context, Metadata};
-use sync_diagnostics::files::FileStatus;
 use sync_protocol::realtime;
+use sync_runtime::transfer::events::FileStatus;
 use sync_runtime::{
     execution::{
         coordinator::{Check, Coordinator},

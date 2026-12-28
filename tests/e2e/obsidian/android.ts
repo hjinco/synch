@@ -12,9 +12,13 @@ export async function openAndroidSettings(screen: Screen, device: Device, firstL
     await device.back();
   } else {
     await screen.getByRole("button", "Expand").tap();
-    await expect(screen.getByText("Smoke")).toBeVisible();
+    // The Android WebView can display the note title without exposing it
+    // in the accessibility tree. The drawer always identifies its vault.
+    await expect(screen.getByRole("group", vaultName)).toBeVisible();
     // Obsidian 1.15.1 exposes no accessibility label for the Pixel 6 drawer gear.
     await screen.tapAt({ x: "75%", y: "95%" });
+    // The header can appear before the list is ready for scroll gestures.
+    await expect(screen.getByText("General").first()).toBeVisible();
   }
   await expect(screen.getByText("Settings")).toBeVisible();
   const plugin = screen.getByText("Synchrun");
@@ -39,8 +43,10 @@ export async function launchAndroid(app: App, screen: Screen, device: Device, mo
   await expect(trust).toBeVisible();
   await expect(screen.getByText("Loading workspace...")).not.toBeVisible();
   await expect(async () => {
-    if (await trust.isVisible()) await trust.tap();
-    await expect(trust).not.toBeVisible({ timeout: 1500 });
-  }).toPass({ timeout: 10_000 });
+    // On slower launches the sheet can close between the visibility
+    // check and tap. Keep that tap shorter than the outer retry window.
+    if (await trust.isVisible()) await trust.tap({ timeout: 2_000 });
+    await expect(trust).not.toBeVisible({ timeout: 4_000 });
+  }).toPass({ timeout: 15_000 });
   await openAndroidSettings(screen, device, true);
 }

@@ -92,6 +92,7 @@ struct Server {
     defer_on_get: Cell<Option<Id>>,
     save_on_get: Cell<Option<&'static [u8]>>,
     open: Cell<bool>,
+    download_error: Cell<Option<&'static str>>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
     grow_on_commit: Cell<Option<usize>>,
@@ -164,6 +165,16 @@ struct Device {
 #[derive(Clone)]
 pub(crate) struct Client(Rc<Device>);
 impl Client {
+    fn start_trace(&mut self) -> sync_trace::Recorder {
+        let recorder = sync_trace::Recorder::new(Default::default());
+        let state = Rc::get_mut(&mut self.0).expect("record before starting a worker");
+        state.coordinator = state
+            .coordinator
+            .clone()
+            .with_trace(recorder.observer().scope());
+        recorder
+    }
+
     fn new(server: &Rc<Server>) -> Self {
         Self::with_budget(
             server,
@@ -573,6 +584,9 @@ impl FileTarget for Client {
         Ok(true)
     }
     fn staging_deferral(error: &String) -> Option<InstallDeferral> {
+        if error == "disk full" {
+            return Some(InstallDeferral::DiskFull);
+        }
         (*error == Self::buffer_unavailable()).then_some(InstallDeferral::BufferUnavailable)
     }
     fn installation_deferred(&self, reason: InstallDeferral) -> Result<(), String> {
@@ -786,6 +800,9 @@ impl http::Host for Client {
                 s.blocks_at_note.set(s.manifest.requests.borrow().len());
                 s.last_get.replace(r.path().to_owned());
                 s.gets.set(s.gets.get() + 1);
+                if let Some(error) = s.download_error.take() {
+                    return Err(error.into());
+                }
                 if let Some(save) = s.save_on_get.take() {
                     self.write(save);
                 }

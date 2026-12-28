@@ -10,43 +10,38 @@ use crate::incoming::admission::Record;
 
 /// The host retains the complete encrypted rows. Only V3 install intents
 /// enter this loop. Legacy writer journals have their own evidence format.
-pub struct Snapshot<'a, R, M> {
-    pub base: u64,
-    pub install: Option<(u64, &'a R)>,
+pub struct Snapshot<R, M> {
+    pub below_head: bool,
+    pub install: Option<R>,
     pub merge: Option<M>,
     pub editable_delete: bool,
     pub blocked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recover<'a, R, M> {
+pub enum Recover<R, M> {
     Defer,
     Merge(M),
-    Install(&'a R),
+    Install(R),
     CheckReplacement,
     Apply,
 }
 
+#[derive(Default)]
 pub struct Recovery {
-    head: u64,
-    checked_merge: bool,
-    checked_replacement: bool,
+    pub checked_merge: bool,
+    pub checked_replacement: bool,
 }
 
-impl Planner {
-    pub fn recover(head: u64) -> Recovery {
-        Recovery {
-            head,
-            checked_merge: false,
-            checked_replacement: false,
-        }
-    }
+/// Only an intervening remote revision can still need installation.
+pub fn pending_install(base: u64, revision: u64, head: u64) -> bool {
+    base < revision && revision < head
 }
 
 impl Recovery {
     /// A matching original after a merge crash may deliberately retain its
     /// journal. Inspect it once before resolving any intervening install.
-    pub fn next<'a, R, M>(&mut self, saved: Snapshot<'a, R, M>) -> Recover<'a, R, M> {
+    pub fn next<R, M>(&mut self, saved: Snapshot<R, M>) -> Recover<R, M> {
         if saved.blocked {
             return Recover::Defer;
         }
@@ -56,13 +51,12 @@ impl Recovery {
             self.checked_merge = true;
             return Recover::Merge(output);
         }
-        if let Some((revision, old)) = saved.install
-            && saved.base < revision
-            && revision < self.head
+        if saved.below_head
+            && let Some(old) = saved.install
         {
             return Recover::Install(old);
         }
-        if !self.checked_replacement && saved.editable_delete && saved.base < self.head {
+        if !self.checked_replacement && saved.editable_delete && saved.below_head {
             self.checked_replacement = true;
             return Recover::CheckReplacement;
         }

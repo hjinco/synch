@@ -20,10 +20,7 @@ use sync_runtime::{
     },
     ports::SessionFiles,
     runtime::activity,
-    session::{
-        self, Attachment, FileSelection, LocalHost, ScanResult,
-        events::{EventHost, QueuedEvent},
-    },
+    session::{self, Attachment, FileSelection, LocalHost, ScanResult, events::EventHost},
 };
 use sync_vault_store::{self as store, Op, Pending, Row, Stat, read};
 
@@ -343,9 +340,6 @@ impl LocalHost for Device {
     fn scanning(&self, _: bool) -> Result<()> {
         Ok(())
     }
-    fn deleted(&self, _: Vec<String>) -> Result<()> {
-        Ok(())
-    }
 }
 
 impl session::ScanHost for Device {
@@ -441,9 +435,6 @@ impl EventHost for Device {
         #[cfg(feature = "correctness")]
         expected.verify(self, outcome.decision)?;
         Ok(outcome)
-    }
-    fn record(&self, _: &QueuedEvent<'_>) -> Result<()> {
-        Ok(())
     }
     fn notify(&self) -> Result<()> {
         if self.session.watching.get() {

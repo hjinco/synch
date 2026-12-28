@@ -48,16 +48,18 @@ pub enum Proof {
     Transfer,
 }
 
+/// The planner only forwards the operation. Offline decisions use () so
+/// they cannot carry an executable dispatch identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Work {
+pub enum Work<M = Mutation> {
     Seal,
     VerifyMetadata,
-    ReplayMetadata(Mutation),
-    ReplayUpload(Mutation),
+    ReplayMetadata(M),
+    ReplayUpload(M),
 }
 
 impl Phase {
-    pub fn plan(self, operation: Mutation, proof: Proof) -> Work {
+    pub fn plan<M>(self, operation: M, proof: Proof) -> Work<M> {
         match (self, proof) {
             (Self::Submitted, Proof::SubmittedUpload) => Work::ReplayUpload(operation),
             (_, Proof::Transfer) | (Self::Queued, Proof::SubmittedUpload) => Work::Seal,

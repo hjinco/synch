@@ -1,6 +1,6 @@
 //! Each name has at most one successor. A closed chain is a candidate
 //! for a joint move only after the host proves every source and destination.
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, vec::Vec};
 
 pub(super) enum Link<K> {
     Vacant,
@@ -80,9 +80,9 @@ pub enum Position {
 
 // The only valid interruption is a prefix of installed destinations,
 // followed by one gap (or two during a staged move), then intact sources.
-pub fn position(
-    original: &[&str],
-    observed: &[Option<String>],
+pub fn position<K: Eq, T: PartialEq<K>>(
+    original: &[K],
+    observed: &[Option<T>],
     journaled: bool,
 ) -> Option<Position> {
     if original.len() < 2 || original.len() != observed.len() {
@@ -93,7 +93,7 @@ pub fn position(
     let mut vacancy = None;
     let mut staged = false;
     for (i, hash) in observed.iter().enumerate() {
-        match hash.as_deref() {
+        match hash {
             None if !journaled || original[0] == original[1] => return None,
             None => match vacancy {
                 None if finished => vacancy = Some(i),
@@ -101,13 +101,13 @@ pub fn position(
                 _ => return None,
             },
             Some(hash) if vacancy.is_some() => {
-                if hash != original[i] {
+                if hash != &original[i] {
                     return None;
                 }
             }
             Some(hash) => {
-                untouched &= hash == original[i];
-                finished &= hash == original[(i + 1) % original.len()];
+                untouched &= hash == &original[i];
+                finished &= hash == &original[(i + 1) % original.len()];
             }
         }
     }
@@ -123,7 +123,10 @@ pub fn position(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{borrow::ToOwned, string::ToString, vec};
+    use alloc::{
+        string::{String, ToString},
+        vec,
+    };
 
     #[test]
     fn only_closed_components_rotate_once() {
@@ -155,13 +158,8 @@ mod tests {
     #[test]
     fn resume_requires_a_journal_and_an_exact_prefix() {
         use Position::*;
-        let classify = |disk: [Option<&str>; 3], journaled| {
-            position(
-                &["a", "b", "c"],
-                &disk.map(|h| h.map(str::to_owned)),
-                journaled,
-            )
-        };
+        let classify =
+            |disk: [Option<&str>; 3], journaled| position(&["a", "b", "c"], &disk, journaled);
         let [a, b, c] = ["a", "b", "c"].map(Some);
         assert_eq!(classify([a, b, c], false), Some(Original));
         assert_eq!(classify([b, c, a], false), None);
@@ -184,7 +182,7 @@ mod tests {
         assert_eq!(classify([a, None, c], true), None);
         assert_eq!(classify([None, b, None], true), None);
         assert_eq!(classify([None, b, a], true), None);
-        assert_eq!(position(&["x", "x"], &[None, Some("x".into())], true), None);
+        assert_eq!(position(&["x", "x"], &[None, Some("x")], true), None);
     }
 
     #[test]

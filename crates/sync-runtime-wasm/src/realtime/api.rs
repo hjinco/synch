@@ -6,8 +6,8 @@ impl RealtimeSession {
     pub(crate) async fn commit_v3(
         &self,
         items: &[sync_protocol::realtime::V3Mutation<'_>],
-    ) -> Result<sync_runtime::execution::publication::BatchReply, JsValue> {
-        crate::local::decode(self.0.commit_v3(items).await?)
+    ) -> Result<JsValue, JsValue> {
+        self.0.commit_v3(items).await
     }
     pub(crate) fn status(&self) -> Result<JsValue, JsValue> {
         encode(&self.0.storage())

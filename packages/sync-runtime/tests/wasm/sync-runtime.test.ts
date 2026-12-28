@@ -1,5 +1,5 @@
 import { SyncContentRuntime, createAdaptiveBudget, createSyncEngine } from "@synch/sync-runtime/testing";
-import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
+import type { FileSyncEvent } from "@synch/sync-runtime";
 import { testEventRuntime, testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
@@ -483,19 +483,15 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it("delivers formatted application and transfer records once, flushing before download", async ({ store }) => {
+  it("delivers file and status callbacks once with recording disabled", async ({ store }) => {
     const path = "노트.md";
-    const diagnostics = testPlatform().diagnostics;
-    const raw = vi.spyOn(diagnostics, "record");
-    const records: Omit<SyncDiagnosticRecord, "timestamp">[] = [];
     const order: string[] = [];
-    diagnostics.recordFormatted = function (row) {
-      expect(this).toBe(diagnostics);
-      records.push(row);
-      if (row.details.stage === "download") order.push(String(row.details.status));
-    };
-    diagnostics.flush = async () => { order.push("flush"); };
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { diagnostics });
+    const files: FileSyncEvent[] = [];
+    const setSyncStatus = vi.fn();
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      onFileSync(event) { order.push(event.type); files.push(event); },
+      setSyncStatus,
+    });
     const page = await remotePage(1, [{ entryId: "note", revision: 1, blobId: "blob", path, text: "remote" }]);
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(page);
     const download = vi.spyOn(SyncBlobClient.prototype, "downloadBlob").mockImplementation(async () => {
@@ -506,14 +502,14 @@ describe("SyncRuntime", () => {
       await syncRuntime.attachVault(store, "vault-1");
       await syncRuntime.startTransfers();
       expect(await syncRuntime.transferNow()).toBe(true);
-      expect(raw).not.toHaveBeenCalled();
-      expect(records.some(row => row.event === "connection_state_changed")).toBe(true);
-      expect(order).toEqual(["started", "flush", "read", "completed"]);
-      const completed = records.filter(row => row.event === "file_sync_completed");
-      expect(completed).toHaveLength(1);
-      expect({ timestamp: "t", ...completed[0] }).toEqual(formatDiagnosticEvent({
-        type: "file_sync_completed", operation: "upsert", direction: "download", path, revision: 1,
-      }, "t"));
+      expect(syncRuntime.recordedSession()).toBeUndefined();
+      expect(setSyncStatus).toHaveBeenCalledWith("syncing");
+      // The pull downloads its payload before opening the apply transaction.
+      expect(order).toEqual(["read", "file_sync_started", "file_sync_completed"]);
+      expect(files).toEqual([
+        { type: "file_sync_started", operation: "upsert", direction: "download", path },
+        { type: "file_sync_completed", operation: "upsert", direction: "download", path, revision: 1 },
+      ]);
     } finally {
       open.mockRestore();
       download.mockRestore();
@@ -523,9 +519,7 @@ describe("SyncRuntime", () => {
 
   it("records the file returned by a watcher and ignores an empty observation", async ({ store }) => {
     const notify = vi.fn();
-    const diagnostics = testPlatform().diagnostics;
-    const record = vi.spyOn(diagnostics, "record");
-    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { diagnostics, onLocalChangeQueued: notify });
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { onLocalChangeQueued: notify });
     await syncRuntime.attachVault(store, "vault-1");
     syncRuntime.registerVaultEvents();
     const events = changeSource.requireContext();
@@ -538,9 +532,7 @@ describe("SyncRuntime", () => {
         operation: "watch", path: "note.md",
         inspect: async () => ({ readBytes: async () => bytes }),
       })).resolves.toBe("queued");
-      expect(record).toHaveBeenCalledWith({
-        type: "local_file_queued", source: "event", operation: "modify", path: "note.md",
-      });
+      expect(syncRuntime.recordedSession()).toBeUndefined();
       expect(notify).toHaveBeenCalledOnce();
       expect(await syncRuntime.hasPendingMutations()).toBe(true);
       expect(await store.readEntries(["all"])).toEqual([[]]);

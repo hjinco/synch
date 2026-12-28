@@ -28,6 +28,7 @@ export class SyncRuntime {
     listDeletedEntries(before: import('../types').DeletedEntryPageCursor | null, limit: number): Promise<import('../types').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(path: string, before: import('../types').EntryVersionPageCursor | null, limit: number): Promise<import('../types').SyncEntryVersionsPage | null>;
     constructor(io: import('../host/index').RuntimeHost, shared: SharedBudget);
+    openTrace(session: Uint8Array | number[], version: Uint32Array | number[], mobile: boolean): TraceStream | undefined;
     previewDeletedEntry(id: string, fallback: string): Promise<import('../types').SyncEntryVersionPreview>;
     previewEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<import('../types').SyncEntryVersionPreview>;
     purgeDeletedEntries(entries: import('../types').PurgeDeletedEntryPayload[]): Promise<import('../types').SyncDeletedEntriesPurgeResult>;
@@ -41,6 +42,7 @@ export class SyncRuntime {
      * Pass an empty list to watch availability only, or null to unsubscribe.
      */
     setPresenceWatch(ids?: string[] | null): void;
+    setRecording(enabled: boolean): void;
     startAutoSync(): Promise<void>;
     stopAutoSync(scope?: import('../types').SyncStopScope | null): void;
     syncNow(): Promise<void>;
@@ -49,12 +51,51 @@ export class SyncRuntime {
 }
 
 /**
+ * Only used on explicit export, never on a transfer.
+ */
+export class TraceArchive {
+    free(): void;
+    [Symbol.dispose](): void;
+    append(bytes: Uint8Array | number[], durable: boolean): void;
+    finish(): Uint8Array;
+    constructor();
+}
+
+export class TraceStream {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    dropped(): boolean;
+    /**
+     * Capture before starting an asynchronous read. Reattachment within
+     * the same opt-in interval invalidates all outstanding observations.
+     */
+    epoch(): bigint;
+    issue(epoch: bigint, phase: string, classification: string): void;
+    /**
+     * Read only the unseen tail of a visible log view. No storage work.
+     */
+    recent(after: bigint): Array<{sequence:string; event:unknown}>;
+    seal(): void;
+    /**
+     * 0 = closed, 1 = arm deadline, 2 = sealed batch ready.
+     */
+    signal(): Promise<0 | 1 | 2>;
+    /**
+     * The path is used only as a transient alias key. Unknown tags are
+     * rejected before recording, even for a mismatched host version.
+     */
+    snapshot(epoch: bigint, path: string, stage: string, check: string): void;
+    take(): Uint8Array | undefined;
+}
+
+/**
  * Names a conflict copy beside `path` using the host's local time. `taken`
  * reports whether a candidate is unavailable and may claim it on disk.
  */
 export function availableConflictCopyPath(path: string, timestamp: number, taken: (path: string) => Promise<boolean> | boolean, reserved: Set<string> | undefined): Promise<string>;
 
-export function blobError(direction: import('../diagnostics/types').SyncDiagnosticFileDirection, status: string, error?: string | null, message?: string | null): { code: string, message: string };
+export function blobError(direction: 'upload' | 'download', status: string, error?: string | null, message?: string | null): { code: string, message: string };
 
 export function blobPath(vault: string, blob: string): string;
 
@@ -73,12 +114,6 @@ export function filterVaultConfigPaths(paths: readonly string[], rules: import('
  * Return only conflict copies, keeping their position in the input batch.
  */
 export function findConflictPaths(paths: readonly string[]): Array<[index: number, originalPath: string]>;
-
-export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('../diagnostics/types').SyncDiagnosticRecord;
-
-export function formatDiagnosticEvent(event: import('../diagnostics/types').SyncDiagnosticEvent, timestamp: string): import('../diagnostics/types').SyncDiagnosticRecord;
-
-export function formatDiagnosticText(version: string, records: readonly import('../diagnostics/types').SyncDiagnosticRecord[]): string;
 
 export function getConflictOriginalPath(path: string): string | null;
 
@@ -122,6 +157,13 @@ export function socketDefaults(): import('../transport/realtime/protocol').SyncR
 
 export function socketUrl(base: string, vault: string): string;
 
+/**
+ * A view has a fixed-size tail. Export always takes the original frames.
+ */
+export function traceEvents(bytes: Uint8Array | number[], limit: number): Array<{sequence:string; event:unknown}>;
+
+export function traceRange(bytes: Uint8Array | number[]): { session: string; after: string; end: string; closed: boolean };
+
 export function validateGlobPattern(pattern: string): string | null;
 
 export function vaultPathAliasKey(path: string): string;
@@ -132,6 +174,8 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_sharedbudget_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
+    readonly __wbg_tracearchive_free: (a: number, b: number) => void;
+    readonly __wbg_tracestream_free: (a: number, b: number) => void;
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
@@ -140,9 +184,6 @@ export interface InitOutput {
     readonly filterVaultConfigFolders: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly filterVaultConfigPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
-    readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
-    readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
-    readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];
     readonly getConflictOriginalPath: (a: unknown) => [number, number, number];
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
@@ -181,6 +222,7 @@ export interface InitOutput {
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
     readonly syncruntime_new: (a: unknown, b: number) => [number, number, number];
+    readonly syncruntime_openTrace: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
@@ -191,11 +233,25 @@ export interface InitOutput {
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeAutoSync: (a: number) => unknown;
     readonly syncruntime_setPresenceWatch: (a: number, b: number, c: number) => [number, number];
+    readonly syncruntime_setRecording: (a: number, b: number) => void;
     readonly syncruntime_startAutoSync: (a: number) => unknown;
     readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
+    readonly traceEvents: (a: number, b: number, c: number) => [number, number, number];
+    readonly traceRange: (a: number, b: number) => [number, number, number];
+    readonly tracearchive_append: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly tracearchive_finish: (a: number) => [number, number, number, number];
+    readonly tracearchive_new: () => number;
+    readonly tracestream_dropped: (a: number) => number;
+    readonly tracestream_epoch: (a: number) => bigint;
+    readonly tracestream_issue: (a: number, b: bigint, c: number, d: number, e: number, f: number) => void;
+    readonly tracestream_recent: (a: number, b: bigint) => [number, number, number];
+    readonly tracestream_seal: (a: number) => void;
+    readonly tracestream_signal: (a: number) => unknown;
+    readonly tracestream_snapshot: (a: number, b: bigint, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly tracestream_take: (a: number) => [number, number];
     readonly validateGlobPattern: (a: unknown) => [number, number, number];
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

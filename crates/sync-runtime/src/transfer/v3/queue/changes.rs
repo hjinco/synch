@@ -21,13 +21,21 @@ use sync_core::incoming::{
 use sync_core::planner::{
     Planner,
     pull::{Context as PullContext, Deferred, Prepare},
-    recovery::{Recover, Snapshot},
+    recovery::{Recover, Recovery, Snapshot, pending_install},
 };
 
 // An interrupted rename can instead be carrying an edit or replacing
 // unmodified content. Only a conflict has a draft to refresh in place.
 pub(super) fn recorded_conflict(state: &StateRow, old: &RemoteRow) -> Option<String> {
-    let plan = plan_change(state, old, old.path.as_deref()?, &Incoming::Recorded, false).ok()?;
+    let plan = plan_change(
+        state,
+        old,
+        old.path.as_deref()?,
+        &Incoming::Recorded,
+        false,
+        None,
+    )
+    .ok()?;
     conflict_path(&plan, state, old).ok()?
 }
 
@@ -229,7 +237,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .await?;
                 if let Installation::Collision(draft) = result {
                     match Box::pin(self.resolve_draft(*draft, &remote, &target)).await {
-                        Err(e) if blocks.host.defer_install_error(&e)? => false,
+                        Err(e) if blocks.defer_install_error(Some(revision.entry_id), &e)? => false,
                         result => matches!(result?, Action::Done),
                     }
                 } else {
@@ -321,16 +329,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let record = store::by_id(blocks.tables, &row.entry_id)
             .await
             .map_err(Into::into)?;
-        let mut state = match admission::admit(
-            record.as_ref().map(crate::execution::observation::record),
-            row.deleted,
-            self.read_only,
-        ) {
+        let observed = record
+            .as_ref()
+            .map(|r| crate::execution::observation::record(r).input());
+        let lookup = admission::admit(observed, row.deleted, self.read_only);
+        blocks.pull_row(&row, || {
+            evidence::pull::admission(observed, row.deleted, self.read_only, lookup)
+        });
+        let mut state = match lookup {
             Lookup::Finish(action) => {
                 #[cfg(feature = "test-support")]
                 blocks.host.planned_file(
                     crate::execution::observation::entry_id(revision.entry_id),
-                    action.into(),
+                    crate::driver::trace::Project::project(action),
                 );
                 return Ok(action.into());
             }
@@ -341,15 +352,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .ok_or_else(|| H::invalid("Missing entry observation"))?
                 .state(),
         };
-        let mut recovery = Planner::recover(row.revision);
+        let mut recovery = Recovery::default();
         loop {
+            let base = state.base.revision;
             let snapshot = Snapshot {
-                base: state.base.revision,
+                below_head: base < row.revision,
                 install: state
                     .remote
                     .as_ref()
-                    .filter(|r| r.v3.is_some())
-                    .map(|r| (r.revision, r)),
+                    .filter(|r| r.v3.is_some() && pending_install(base, r.revision, row.revision)),
                 merge: state.merge_output(),
                 editable_delete: state
                     .dirty
@@ -361,9 +372,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     || state.dirty.as_ref().is_some_and(|p| p.displacing())
                     || blocks.coordinator.recovery_pending(&state.entry_id),
             };
+            let log = blocks
+                .coordinator
+                .trace()
+                .enabled()
+                .then(|| evidence::pull::recovery_input(&recovery, &snapshot));
             let command = recovery.next(snapshot);
+            if let Some(input) = log {
+                blocks.pull_state(&state, || sync_trace::evidence::pull::Pull::Recover {
+                    input,
+                    result: crate::driver::trace::recovery(&command),
+                });
+            }
             #[cfg(feature = "test-support")]
-            if let Some(step) = crate::driver::trace::File::recovery(&command) {
+            if let Some(step) = crate::driver::trace::recovery(&command) {
                 blocks.host.planned_file(
                     crate::execution::observation::entry_id(revision.entry_id),
                     step,
@@ -413,7 +435,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .plan_and_apply(state, revision, row, envelope, incoming)
             .await
         {
-            Err(e) if blocks.host.defer_install_error(&e)? => Action::Defer,
+            Err(e) if blocks.defer_install_error(Some(revision.entry_id), &e)? => Action::Defer,
             other => other?,
         };
         let scan = match action {
@@ -455,10 +477,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .plan_incoming(&state, &row, path, &incoming, config_delete)
             .await?;
         let place = |state: &StateRow, plan: Plan| {
+            blocks.pull_state(state, || {
+                sync_trace::evidence::pull::Pull::Plan(crate::driver::trace::Project::project(
+                    &plan,
+                ))
+            });
             #[cfg(feature = "test-support")]
             host.planned_file(
                 crate::execution::observation::entry_id(revision.entry_id),
-                (&plan).into(),
+                crate::driver::trace::Project::project(&plan),
             );
             paths::place(state, path, row.deleted, plan, || {
                 state.conflict_path_for(&row)
@@ -500,8 +527,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             .await?
                     {
                         state = moved;
-                        let updated = plan_change(&state, &row, path, &incoming, config_delete)
-                            .map_err(H::invalid)?;
+                        let updated = plan_change(
+                            &state,
+                            &row,
+                            path,
+                            &incoming,
+                            config_delete,
+                            Some(blocks.coordinator.trace()),
+                        )
+                        .map_err(H::invalid)?;
                         placement = place(&state, updated)?;
                     } else if state.merge_output().is_some() {
                         return Ok(Action::Defer);

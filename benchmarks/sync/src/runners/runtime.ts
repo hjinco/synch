@@ -16,6 +16,21 @@ function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => 
 
 export const createRuntime = runtimeFactory({ createSyncRuntime: testing.createSyncEngine, ...runtime });
 
+// Pinned comparison workers also run on revisions where the host received
+// file completions through a required diagnostics object.
+export function fileCallbacks(completed: (path: string) => void, failed: (error: unknown) => void) {
+  const onFileSync: NonNullable<SyncEngineDeps["onFileSync"]> = event => {
+    if (event.type === "file_sync_completed") completed(event.path);
+  };
+  return {
+    onFileSync,
+    diagnostics: {
+      record: onFileSync, recordError: failed, clear() {},
+      getSnapshot: () => ({ count: 0, text: "", records: [] }), subscribe: () => () => {},
+    },
+  };
+}
+
 type Transfers = Pick<SyncEngine, "startTransfers" | "stopTransfers" | "transferNow" | "hasInFlightSync" | "drain">;
 type LegacyTransfers = {
   startAutoSync: Transfers["startTransfers"];

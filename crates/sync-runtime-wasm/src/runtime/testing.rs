@@ -8,6 +8,33 @@ use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 impl SyncRuntime {
+    #[wasm_bindgen(js_name=recordedSession)]
+    pub fn recorded_session(&self) -> Result<Option<Vec<u8>>, JsValue> {
+        use sync_trace::archive::{Archive, Manifest, Platform, Protocol, Segment};
+        let Some(trace) = self.engine.snapshot_trace() else {
+            return Ok(None);
+        };
+        let manifest = Manifest {
+            session: [1; 16],
+            engine: sync_runtime::driver::ENGINE_ID,
+            client: [0; 3],
+            platform: Platform::Test,
+            protocol: Protocol::Unknown,
+            features: sync_runtime::driver::FEATURES,
+        };
+        let mut archive = Archive::default();
+        let err = |e: sync_trace::archive::Error| JsValue::from_str(&e.to_string());
+        let bytes = Segment {
+            manifest,
+            trace,
+            closed: false,
+        }
+        .encode()
+        .map_err(err)?;
+        archive.append(&bytes, false).map_err(err)?;
+        Ok(Some(archive.finish().map_err(err)?))
+    }
+
     #[wasm_bindgen(js_name=syncOnce,unchecked_return_type="Promise<import('../host/local').SyncResult>")]
     pub fn sync_once(
         &self,

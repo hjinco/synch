@@ -7,13 +7,14 @@ import { wasmBase64 as vault } from "../packages/vault-crypto/src/wasm/vault-bin
 const production = [
   "availableConflictCopyPath", "blobError", "blobPath", "countEntryProgress",
   "filterSyncPaths", "filterVaultConfigFolders", "filterVaultConfigPaths", "findConflictPaths",
-  "formatDiagnosticError", "formatDiagnosticEvent",
-  "formatDiagnosticText", "getConflictOriginalPath", "isForbiddenVaultPath", "isImagePath",
+  "getConflictOriginalPath", "isForbiddenVaultPath", "isImagePath",
   "isManagedSyncHost", "isPortableVaultPath", "isReservedSyncPath", "isServerPause",
   "isSyncableVaultPath", "matchExcludedPatterns", "memoryBudget", "normalizeSyncConflictPolicy",
   "normalizeSyncFileRules", "normalizeVaultConfigSyncRules", "normalizeVaultPath",
   "queryEntries", "runEntryOp", "serverUpgradeDeadline", "shouldSyncPath", "shouldSyncVaultConfigPath",
   "socketDefaults", "socketUrl", "validateGlobPattern", "vaultPathAliasKey",
+  "traceEvents", "traceRange", "tracearchive_append", "tracearchive_finish", "tracearchive_new",
+  ...["dropped", "epoch", "issue", "recent", "seal", "signal", "snapshot", "take"].map(name => "tracestream_" + name),
   "sharedbudget_dispose", "sharedbudget_resourceLimits", "sharedbudget_new",
   ...[
     "attachVault", "clearPresence", "closeStore", "detachLocalVaultFromServer",
@@ -22,14 +23,14 @@ const production = [
     "previewDeletedEntry", "previewEntryVersionForPath", "purgeDeletedEntries",
     "readLocalVaultId", "reconcileAfterFileRuleChange", "registerVaultEvents",
     "restoreDeletedEntries", "restoreEntryVersionForPath", "resumeAutoSync",
-    "setPresenceWatch", "startAutoSync", "stopAutoSync",
+    "openTrace", "setPresenceWatch", "setRecording", "startAutoSync", "stopAutoSync",
     "syncNow", "updateDeviceFileRules", "updatePresence",
   ].map(name => "syncruntime_" + name),
 ];
 
 assert(wasmBase64.split("\n").every(line => line.length <= 4096), "Sync Wasm Base64 line exceeds 4096 characters");
 const wasm = new WebAssembly.Module(Buffer.from(wasmBase64, "base64"));
-const glue = /^(?:__wbg_(?:syncruntime|sharedbudget)_free$|__wbindgen_|__externref_|wasm_bindgen_[a-f0-9]+___convert__closures_____invoke_)/;
+const glue = /^(?:__wbg_(?:syncruntime|sharedbudget|tracearchive|tracestream)_free$|__wbindgen_|__externref_|wasm_bindgen_[a-f0-9]+___convert__closures_____invoke_)/;
 const api = WebAssembly.Module.exports(wasm)
   .filter(item => item.kind === "function" && !glue.test(item.name))
   .map(item => item.name);

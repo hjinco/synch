@@ -67,7 +67,7 @@ fn a_draft_needs_an_observation_but_a_possible_receipt_survives_invalidation() {
         );
     }
     assert_eq!(
-        Metadata::Verify.verified(|| unreachable!()),
+        Metadata::<Mutation>::Verify.verified(|| unreachable!()),
         AfterMetadata::Dispatch
     );
     assert_eq!(

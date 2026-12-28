@@ -33,21 +33,6 @@ extern "C" {
     fn poll_snapshot(this: &crate::local::Listing) -> JsValue;
     #[wasm_bindgen(method, catch, js_name=pollUnchanged)]
     fn poll(this: &Scan, files: &JsValue) -> Result<js_sys::Promise, JsValue>;
-    #[wasm_bindgen(method, getter, js_name = scanEvents)]
-    fn scan_events(this: &Scan) -> Option<crate::diagnostics::Sink>;
-}
-
-impl Scan {
-    pub(crate) fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
-        if let Some(sink) = self.scan_events() {
-            for path in paths {
-                sink.emit(&serde_json::json!({
-                    "type": "local_file_queued", "operation": "delete", "source": "scan", "path": path
-                }))?;
-            }
-        }
-        Ok(())
-    }
 }
 
 impl sync_runtime::session::ScanHost for Run {

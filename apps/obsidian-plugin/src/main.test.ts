@@ -14,7 +14,7 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, TFile, TFolder, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setRequestUrlMock,
+  Notice, TFile, TFolder, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setLanguage, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import { DeletedFilesModal } from "./ui/settings/modals";
 import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
@@ -305,6 +305,42 @@ it.each([{ syncEnabled: false }, { connected: false }])("skips the startup notic
   }
 });
 
+it("stops the application but keeps diagnostics accessible when the first store read fails", async () => {
+  setLanguage("ko-KR");
+  const plugin = createPlugin();
+  plugin.app.saveLocalStorage("synch.recordSync", true);
+  const cleanup: (() => void)[] = [];
+  const commands: Command[] = [];
+  const tabs: SynchSettingTab[] = [];
+  Object.assign(plugin.app, {
+    workspace: { onLayoutReady: vi.fn() },
+    vault: Object.assign(createTestPlugin().app.vault, { on: vi.fn() }),
+  });
+  Object.assign(plugin, {
+    registerView: vi.fn(), register: (callback: () => void) => cleanup.push(callback),
+    addCommand: (command: Command) => commands.push(command),
+    addSettingTab: (tab: SynchSettingTab) => tabs.push(tab),
+  });
+  vi.spyOn(SyncController.prototype, "readStoredConnection").mockRejectedValue(new Error("PRIVATE"));
+  const stop = vi.spyOn(SyncController.prototype, "stop");
+  const startup = vi.spyOn(SyncController.prototype, "ensureAutoSyncState");
+  const load = vi.spyOn(ObsidianSyncDiagnostics.prototype, "loadHistory");
+  await plugin.onload();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(startup).not.toHaveBeenCalled();
+  expect(commands.map(command => command.id)).toEqual(["open-sync-logs"]);
+  expect(tabs[0]?.getSettingDefinitions()[0]).toMatchObject({ desc: t("sync.runtimeUnavailable") });
+  commands[0]?.callback?.();
+  const modal = getOpenModals()[0]!;
+  await load.mock.results[0].value;
+  await new Promise(resolve => setTimeout(resolve, 80));
+  expect(getCreatedElements().map(element => element.text)).toContain("store unexpected");
+  expect(JSON.stringify(getCreatedElements())).not.toContain("PRIVATE");
+  modal.close();
+  plugin.onunload();
+  for (const callback of cleanup) callback();
+});
+
 it("captures vault renames when the layout is ready even while local settings are loading", async () => {
   const plugin = createPlugin();
   const localSettings = Promise.withResolvers<unknown>();
@@ -327,8 +363,9 @@ it("captures vault renames when the layout is ready even while local settings ar
 it("loads the UI during authentication and shares vault restoration with a queued manual sync", async () => {
   const history = Promise.withResolvers<void>();
   const plugin = createPlugin();
+  plugin.app.saveLocalStorage("synch.recordSync", true);
   const previous = new ObsidianSyncDiagnostics(plugin);
-  await previous.initialize();
+  previous.initialize();
   const closing = previous.close(history.promise);
   const app = await loadPlugin({ plugin });
   history.resolve();

@@ -3,7 +3,7 @@ import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { queueMutation, queueNewFile } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import type { TransferStage } from "../support/vault";
 import {
   createPushService,
   createPushSession,
@@ -65,25 +65,24 @@ describe("Push drain: basic queue", () => {
     });
   });
 
-  it("reports failed verification and the successful retry in JS diagnostics", async ({ store }) => {
+  it("reports failed verification and the successful retry through transfer stage callbacks", async ({ store }) => {
     await queueNewFile(store, "note", encodeUtf8("stale body"));
-    const diagnostics = new InMemorySyncDiagnostics("test");
+    const stages: TransferStage[] = [];
     const service = createPushService(store, {
-      diagnostics,
+      onTransferStage: stage => stages.push(stage),
       fileReader: readFiles({ "Folder/note.md": encodeUtf8("current body") }),
       blobClient: { async uploadBlob() {} },
     });
     await service.pushNow(createPushSession(async mutation => ({
       cursor: 1, entryId: mutation.entryId, revision: 1,
     })));
-    const verification = diagnostics.getSnapshot().text.split("\n")
-      .filter(line => line.includes('stage="verify"'));
-    expect(verification.map(line => line.match(/status="(\w+)"/)?.[1])).toEqual([
+    const verification = stages.filter(event => event.stage === "verify");
+    expect(verification.map(event => event.status)).toEqual([
       "started", "failed", "started", "completed",
     ]);
   });
 
-  it("starts every commit log before returning the first recording error", async ({ store }) => {
+  it("starts every commit stage before returning the first injected failure", async ({ store }) => {
     const files: Record<string, Uint8Array> = {};
     for (const id of ["a", "b"]) {
       const path = `${id}.md`;
@@ -93,18 +92,17 @@ describe("Push drain: basic queue", () => {
         mutationId: `mutation-${id}`, entryId: id, blobId: `blob-${id}`, path, hash: await hashBytes(bytes),
       });
     }
-    const diagnostics = new InMemorySyncDiagnostics("test");
     const errors: Error[] = [];
-    vi.spyOn(diagnostics, "record").mockImplementation(event => {
-      if (event.type === "file_transfer_stage" && event.stage === "commit" && event.status === "started") {
+    function onTransferStage(event: TransferStage) {
+      if (event.stage === "commit" && event.status === "started") {
         const error = new Error(event.path);
         errors.push(error);
         throw error;
       }
-    });
+    }
     const commit = vi.fn(async () => { throw new Error("unexpected commit"); });
     const service = createPushService(store, {
-      diagnostics, fileReader: readFiles(files), blobClient: { async uploadBlob() {} },
+      onTransferStage, fileReader: readFiles(files), blobClient: { async uploadBlob() {} },
     });
     const failure = await service.pushNow(createPushSession(commit)).catch(error => error);
     expect(errors).toHaveLength(2);
@@ -113,15 +111,14 @@ describe("Push drain: basic queue", () => {
     expect(await store.listDirtyEntries()).toHaveLength(2);
   });
 
-  it("forwards JS diagnostics and callbacks when HTTP 409 means the blob already exists", async ({ store }) => {
+  it("reports stages, progress and file callbacks when HTTP 409 means the blob already exists", async ({ store }) => {
     const bytes = encodeUtf8("new body");
     await queueNewFile(store, "new", bytes);
     await queueMutation(store, {
       mutationId: "mutation-delete", entryId: "entry-deleted", op: "delete", baseRevision: 2,
       blobId: null, hash: null, path: "Folder/deleted.md", createdAt: 2,
     });
-    const diagnostics = new InMemorySyncDiagnostics("test");
-    const record = vi.spyOn(diagnostics, "record");
+    const stages: TransferStage[] = [];
     const onFileSyncStarted = vi.fn();
     const onFileSyncCompleted = vi.fn();
     const setSyncProgress = vi.fn();
@@ -134,7 +131,7 @@ describe("Push drain: basic queue", () => {
     }));
     const poll = vi.spyOn(session, "listEntryStates");
     await createPushService(store, {
-      diagnostics, fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
+      onTransferStage: event => stages.push(event), fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
       onFileSyncStarted, onFileSyncCompleted, setSyncProgress,
     }).pushNow(session);
 
@@ -155,7 +152,6 @@ describe("Push drain: basic queue", () => {
     expect(setSyncProgress).toHaveBeenCalledWith(expect.objectContaining({
       direction: "push", totalKnown: true, completedEntries: 2, totalEntries: 2,
     }));
-    const stages = record.mock.calls.map(([event]) => event).filter(event => event.type === "file_transfer_stage");
     expect(stages).toContainEqual(expect.objectContaining({
       stage: "read", status: "started", sizeBytes: bytes.length, operationId: expect.any(Number),
     }));

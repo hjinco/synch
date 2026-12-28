@@ -8,10 +8,10 @@ use super::{
     workspace::{FilePolicy, Files},
 };
 use crate::execution::mutation::Writer;
+use crate::transfer::events::FileStatus;
 use std::rc::Rc;
 use sync_content::Operation;
 use sync_content::ports;
-use sync_diagnostics::files::FileStatus;
 use sync_vault_store::Stat;
 
 /// Before sending, validate both the attachment and live selection. After

@@ -250,11 +250,11 @@ pub(super) async fn record<E: Events>(
         Recording::Queue(op) => (op, Decision::Queued),
         Recording::QueueAndRescan(op) => {
             let _rescan = coordinator.rescan_after_write();
-            io.commit(op).await?;
+            super::evidence::commit(io, coordinator.trace(), op, false).await?;
             return Ok(Decision::QueuedAndRescan);
         }
     };
-    io.commit(op).await?;
+    super::evidence::commit(io, coordinator.trace(), op, false).await?;
     Ok(decision)
 }
 
@@ -313,6 +313,23 @@ fn protected_edit<E: Events>(
     Ok(None)
 }
 
+use sync_trace::evidence::Comparison;
+
+pub(super) fn compare(
+    same_content: bool,
+    same_stat: Option<bool>,
+    same_target: bool,
+    pending_matches: bool,
+) -> Comparison {
+    if !(same_content && same_target && pending_matches) {
+        Comparison::Edit
+    } else if same_stat == Some(false) {
+        Comparison::Refresh
+    } else {
+        Comparison::Duplicate
+    }
+}
+
 async fn plan<E: Events>(
     io: &E,
     path: &str,
@@ -343,6 +360,7 @@ async fn plan<E: Events>(
                 return Ok(Recording::Rescan);
             }
             let state = io.query(read::state(id.clone())).await?;
+            super::evidence::baseline(coordinator.trace(), path, state.as_ref());
             if let Some(s) = &state
                 && let Some(result) = protected_edit::<E>(s, Intent::Delete(path), protected)?
             {
@@ -371,6 +389,7 @@ async fn plan<E: Events>(
         } => (hash, *stat, old_path, *source),
     };
     let (snapshot, source) = owner(io, path, old.as_deref(), source, hash).await?;
+    super::evidence::baseline(coordinator.trace(), path, snapshot.as_ref());
     let existing = snapshot.as_ref().and_then(|s| s.local.as_ref());
     // The last occupied path may be the only one still indexed. A
     // second rename can also pass through an unclaimed intermediate.
@@ -485,6 +504,9 @@ async fn plan<E: Events>(
             } else {
                 snapshot.as_ref()
             };
+            if old.is_some() || snapshot.is_none() {
+                super::evidence::baseline(coordinator.trace(), path, state);
+            }
             if let Some(state) = state {
                 // Keep the exact request until acknowledgement. The rescan
                 // will apply the later save against the confirmed revision.
@@ -513,22 +535,40 @@ async fn plan<E: Events>(
         None => (io.uuid()?, None),
     };
     let rename = matches!(source, Source::Rename);
-    if let Some(row) = existing
-        && row.matches_hash(hash)
-        && (!rename || row.path.as_deref() == Some(path))
-        && state
+    if let Some(row) = existing {
+        let same_content = row.matches_hash(hash);
+        let same_target = !rename || row.path.as_deref() == Some(path);
+        let pending_matches = state
             .and_then(|s| s.dirty.as_ref())
-            .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(hash))
-    {
-        if let Some(stat) = stat
-            && !row.matches_stat(stat)
-        {
-            return Ok(Recording::Refresh(Op::ApplyLocal(refresh(
-                row.clone(),
-                stat,
-            ))));
+            .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(hash));
+        let same_stat = stat.map(|s| row.matches_stat(s));
+        let result = compare(same_content, same_stat, same_target, pending_matches);
+        let trace = coordinator.trace();
+        if trace.enabled() {
+            use sync_trace::evidence::{Local, Subject};
+            trace.local(
+                Subject::file(&id).at(path),
+                Local::Compare {
+                    same_content,
+                    same_stat,
+                    same_target,
+                    pending_matches,
+                    result,
+                },
+            );
         }
-        return Ok(Recording::AlreadyRecorded);
+        match result {
+            Comparison::Duplicate => return Ok(Recording::AlreadyRecorded),
+            Comparison::Refresh => {
+                if let Some(stat) = stat {
+                    return Ok(Recording::Refresh(Op::ApplyLocal(refresh(
+                        row.clone(),
+                        stat,
+                    ))));
+                }
+            }
+            Comparison::Edit => {}
+        }
     }
     let base = state.and_then(|s| s.remote.clone()).map(Into::into);
     let mut target = path.to_owned();

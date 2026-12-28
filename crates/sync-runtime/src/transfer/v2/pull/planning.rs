@@ -81,7 +81,16 @@ impl<I: Planning> PullService<'_, I> {
                 }
             }
         }
-        let actions = manifest.plan(claims, last).map_err(I::invalid)?;
+        let actions = manifest
+            .plan(
+                claims,
+                last,
+                self.coordinator
+                    .trace()
+                    .enabled()
+                    .then_some(self.coordinator.trace()),
+            )
+            .map_err(I::invalid)?;
         let (mut plans, deferred) = self.place(actions).await?;
         self.select_content(&mut plans).await?;
         let mut batches = group_applications(plans, superseded, skipped, self.options.read_only);

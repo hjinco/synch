@@ -7,7 +7,6 @@ import type {
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
 } from "@synch/sync-runtime";
-import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 
 /**
  * Obsidian's undocumented settings-modal API, present on `App` at runtime.
@@ -24,10 +23,29 @@ export interface AppWithSettings {
 
 export type { SynchDisplaySyncState as SynchSyncState } from "../i18n/sync-status";
 
+export interface TraceExport {
+  bytes: Uint8Array;
+  sessions: number;
+  gaps: number;
+  startupOnly: boolean;
+  memoryOnly: boolean;
+  current(): boolean;
+  mayShare(): Promise<boolean>;
+}
+
+export interface SyncLogRow {
+  position: string;
+  event: string;
+  context?: string;
+  details: { session: string; event?: unknown };
+}
+
 export interface SynchSyncLogs {
-  count: number;
-  text: string;
-  records: readonly SyncDiagnosticRecord[];
+  generation?: number;
+  degraded?: boolean;
+  partial?: boolean;
+  startupOnly?: boolean;
+  records: readonly SyncLogRow[];
 }
 
 export type { StorageDisplayState as SynchStorageDisplayState } from "../adapters/storage-warning";

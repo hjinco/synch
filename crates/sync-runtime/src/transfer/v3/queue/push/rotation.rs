@@ -58,7 +58,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 || p.blocked.is_some()
                 || state.merge_output().is_some()
                 || !fresh && (p.v3 != state.base.v3 || p.hash != state.base.hash)
-                || !fresh && !blocks.receipt_valid(p.created_at)
+                || !fresh && !blocks.receipt_at(p, sync_trace::evidence::push::CheckAt::Rotation)
             {
                 return Err(invalid());
             }
@@ -127,7 +127,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             edits.push(edit);
         }
         if !writes.is_empty() {
-            blocks.commit_moves(writes).await?;
+            let result = blocks.commit_moves(writes).await;
+            if blocks.coordinator.trace().enabled() {
+                for (old, journal) in states.iter().zip(&journals) {
+                    if old.dirty.as_ref().is_some_and(|p| p.queued_block()) {
+                        blocks.journal_result(old, journal, result.is_ok());
+                    }
+                }
+            }
+            result?;
         }
         Ok(Dispatch {
             resources,
@@ -170,8 +178,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let mut updates = Vec::new();
         let mut sequences = Vec::new();
+        let mut acknowledgements = Vec::new();
         for ((journal, reply), edit) in journals.into_iter().zip(replies).zip(edits) {
             let seq = reply.map_err(|e| blocks.host.rejected(e))?;
+            if blocks.coordinator.trace().enabled() {
+                use sync_trace::evidence::push::{Preserved, Push};
+                let cause = blocks.observe_edit(&journal, || Push::Acknowledging);
+                acknowledgements.push((
+                    cause,
+                    if edit.is_some() {
+                        Preserved::Edited
+                    } else {
+                        Preserved::NoDraft
+                    },
+                ));
+            }
             let mut head = journal.remote.clone().ok_or_else(invalid)?;
             head.path.clone_from(&journal.local.as_ref().unwrap().path);
             head.revision += 1;
@@ -188,7 +209,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             sequences.push(seq);
         }
-        blocks.commit_moves(updates).await?;
+        for (write, (cause, _)) in updates.iter().zip(&acknowledgements) {
+            blocks.next_edit(*cause, write.next.dirty.as_ref());
+        }
+        let result = blocks.commit_moves(updates).await;
+        for (cause, what) in acknowledgements {
+            blocks.ack_result(cause, what, result.is_ok());
+        }
+        result?;
         for ((seq, state), path) in sequences.into_iter().zip(states).zip(&resources.paths) {
             run.rotated(seq);
             blocks.host.file_completed(

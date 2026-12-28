@@ -6,6 +6,10 @@ use crate::history::{Entry, Version};
 use serde::{Deserialize, Serialize};
 use sync_content::v3::SealedRevision;
 use sync_protocol::realtime::V3Proof;
+use sync_trace::evidence::{
+    Detail, Subject,
+    pull::{Pull, Restore as Step},
+};
 use sync_vault_store::Record;
 
 #[derive(Serialize, Deserialize)]
@@ -207,6 +211,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .transpose()
     }
 
+    fn restore_step(&self, id: &str, intent: &Intent, step: Step) {
+        let scope = self.coordinator.trace();
+        if scope.enabled() {
+            scope.note(
+                Subject::file(id).with_submission(&intent.mutation.to_string()),
+                || Detail::Pull(Pull::Restore(step)),
+            );
+        }
+    }
+
     async fn journal_restore(
         &self,
         mut record: Record,
@@ -222,6 +236,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !store::run(self.tables, op).await.map_err(Into::into)? {
             return Err(H::invalid("Local file changed before restore"));
         }
+        self.restore_step(&record.entry_id, intent, Step::Journaled);
         record.set_restore_intent(saved);
         Ok(record)
     }
@@ -241,10 +256,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 &intent.version.to_string(),
                 intent.source,
             )
+            .inspect_err(|_| self.restore_step(&journal.entry_id, intent, Step::Invalid))
             .map_err(H::invalid)?
         {
-            Ok(_) => Ok(()), // Pull advances the base and clears the intent.
+            Ok(_) => {
+                // Pull advances the base and clears the intent.
+                self.restore_step(&journal.entry_id, intent, Step::Accepted);
+                Ok(())
+            }
             Err(error) => {
+                self.restore_step(&journal.entry_id, intent, Step::Rejected);
                 store::run(
                     self.tables,
                     Op::RestoreIntent {
@@ -369,12 +390,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !attempt.receipt_valid(intent.created_at) {
             return Err(H::invalid("Restore request expired. Sync before retrying."));
         }
-        let batch = attempt.host.commit(mutation).await?;
-        attempt.check_generation()?;
-        let [reply] = batch
-            .results
-            .try_into()
-            .map_err(|_| H::invalid("Invalid restore result count"))?;
+        self.restore_step(&entry.entry_id, &intent, Step::Dispatch);
+        let batch = attempt
+            .host
+            .submit(Submission::Single(mutation))
+            .await
+            .map_err(|error| {
+                self.restore_step(
+                    &entry.entry_id,
+                    &intent,
+                    match error {
+                        SubmitError::InvalidReply(_) => Step::Invalid,
+                        SubmitError::Host(_) => Step::RequestError,
+                    },
+                );
+                error.into_inner()
+            })?;
+        attempt
+            .check_generation()
+            .inspect_err(|_| self.restore_step(&entry.entry_id, &intent, Step::Ignored))?;
+        let [reply] = batch.results.try_into().map_err(|_| {
+            self.restore_step(&entry.entry_id, &intent, Step::Invalid);
+            H::invalid("Invalid restore result count")
+        })?;
         self.confirm_restore(journal, &intent, reply).await
     }
 }

@@ -1,6 +1,7 @@
 use super::{Attachment, FileHost, SessionState};
 use crate::local::reconcile::Summary;
 use crate::{SessionStore, local::reconcile};
+use sync_trace::evidence::Trigger;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,7 +51,6 @@ pub trait LocalHost: FileHost {
         work: impl AsyncFnOnce() -> Result<T, Self::Error>,
     ) -> Result<T, Self::Error>;
     fn scanning(&self, active: bool) -> Result<(), Self::Error>;
-    fn deleted(&self, paths: Vec<String>) -> Result<(), Self::Error>;
 
     // Reserve and bind the store before returning to the host executor.
     fn local<T>(
@@ -124,26 +124,45 @@ pub(super) async fn history_mutation_with<H: LocalHost, T>(
 
 pub(super) fn queue_scan_with<H: LocalHost>(
     host: H,
+    trigger: Trigger,
     scan: impl AsyncFnOnce(&H, Option<&Attachment<H::FileStore>>) -> Result<Summary, H::Error>,
 ) -> Result<impl Future<Output = Result<ScanResult, H::Error>>, H::Error> {
     host.session_state().check_open().map_err(H::invalid)?;
+    use sync_trace::evidence::{Local, Subject};
+    let scope = host.session_state().scheduler.observer().scope();
+    let cause = scope.local(Subject::default(), Local::ScanRequested(trigger));
+    let scope = scope.because(cause);
     let requests = &host.session_state().scan_requests;
     requests.set(requests.get().wrapping_add(1));
     // A scanning callback can submit another edit or start shutdown.
     let work = host
         .clone()
         .local_attached(false, async move |host, attachment| {
-            let summary = scan(host, attachment).await?;
-            let result = ScanResult {
+            scope.local(Subject::default(), Local::Scanning);
+            let bound;
+            let attachment = if let Some(a) = attachment
+                && scope.enabled()
+            {
+                bound = a.with_trace(scope.clone());
+                Some(&bound)
+            } else {
+                attachment
+            };
+            let summary = scan(host, attachment).await.inspect_err(|_| {
+                scope.local(Subject::default(), Local::ScanFailed);
+            })?;
+            scope.local(
+                Subject::default(),
+                Local::Scanned {
+                    deferred_reads: summary.deferred_reads,
+                },
+            );
+            Ok(ScanResult {
                 files_scanned: summary.files_scanned,
                 deferred_reads: summary.deferred_reads,
                 files_queued_for_upsert: summary.files_queued_for_upsert,
-                files_queued_for_delete: summary.queued_deletes.len(),
-            };
-            if !summary.queued_deletes.is_empty() {
-                host.deleted(summary.queued_deletes)?;
-            }
-            Ok(result)
+                files_queued_for_delete: summary.queued_deletes,
+            })
         });
     host.scanning(true)?;
     let status = ScanStatus(Some(host));
@@ -196,7 +215,14 @@ pub trait ScanHost: LocalHost<FileStore: SessionStore<Error = Self::Error>> {
 pub fn queue_scan<H: ScanHost>(
     host: H,
 ) -> Result<impl Future<Output = Result<ScanResult, H::Error>>, H::Error> {
-    let scan = queue_scan_with(host, async |host, attachment| {
+    queue_scan_for(host, Trigger::Prerequisite)
+}
+
+pub(crate) fn queue_scan_for<H: ScanHost>(
+    host: H,
+    trigger: Trigger,
+) -> Result<impl Future<Output = Result<ScanResult, H::Error>>, H::Error> {
+    let scan = queue_scan_with(host, trigger, async |host, attachment| {
         let bound = attachment.ok_or_else(H::FileStore::missing)?;
         host.session_state()
             .reconcile(
@@ -223,7 +249,11 @@ pub(crate) async fn history_mutation<H: ScanHost, T>(
 ) -> Result<T, H::Error> {
     history_mutation_with(
         host.clone(),
-        async || queue_scan(host.clone())?.await.map(drop),
+        async || {
+            queue_scan_for(host.clone(), Trigger::History)?
+                .await
+                .map(drop)
+        },
         work,
     )
     .await

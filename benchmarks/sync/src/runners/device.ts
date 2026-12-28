@@ -1,7 +1,7 @@
 import { benchmarkSelection } from "../measurement/selection";
 import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/access";
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
-import { attachBenchmarkVault, createRuntime, transferControls } from "./runtime";
+import { attachBenchmarkVault, createRuntime, fileCallbacks, transferControls } from "./runtime";
 import * as testing from "@synch/sync-runtime/testing";
 import type { SyncEngine, SyncEngineDeps } from "@synch/sync-runtime/testing";
 import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync-runtime/testing";
@@ -230,10 +230,7 @@ export class Device {
       getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
       ...benchmarkSelection,
       shouldDeferSyncWork: () => this.deferred, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
-      diagnostics: {
-        record: event => { if (this.measuring && event.type === "file_sync_completed") this.completedFile(event.path); },
-        recordError: error, clear() {}, getSnapshot: () => ({ count: 0, text: "", records: [] }), subscribe: () => () => {},
-      },
+      ...fileCallbacks(path => { if (this.measuring) this.completedFile(path); }, error),
       onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
       onSyncTerminalStop: reason => error(`Unexpected terminal stop (${reason.type})`),
       notifyRollbackDetected: () => error("Unexpected rollback"),
@@ -314,7 +311,7 @@ export class Device {
 
   private async resume(files: number) {
     // An interrupted session can commit an atomic install before emitting its
-    // diagnostic. Observe successful creates directly for this empty vault.
+    // callback. Observe successful creates directly for this empty vault.
     this.interruptAt = triggerAt("one-third", files);
     let resumedAt: number | undefined;
     this.vault.onCreated = path => {

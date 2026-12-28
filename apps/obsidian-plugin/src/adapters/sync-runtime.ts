@@ -35,7 +35,7 @@ interface ObsidianSyncRuntimeDeps extends ObsidianSyncConfig {
   session: SyncRuntimeDeps["session"];
   vaultEvents: VaultEventReadiness;
   onServerConfirmed: (base: string, protocol: Protocol) => void;
-  diagnostics: SyncRuntimeDeps["diagnostics"];
+  trace?: SyncRuntimeDeps["trace"];
   events: SyncRuntimeDeps["events"];
   presence?: SyncRuntimeDeps["presence"];
   resources?: SyncRuntimeDeps["resources"];
@@ -85,7 +85,7 @@ export function createObsidianSyncRuntime(deps: ObsidianSyncRuntimeDeps): SyncRu
     },
     rules,
     session: deps.session,
-    diagnostics: deps.diagnostics,
+    trace: deps.trace,
     events: deps.events,
     presence: deps.presence,
   });

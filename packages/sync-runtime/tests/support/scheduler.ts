@@ -36,7 +36,7 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
     setStorageStatus: status => deps.onStorageStatusChange?.(status),
     ...deps,
   });
-  platform.diagnostics.record = event => {
+  platform.onSchedulerNotice = event => {
     if (event.type === "connection_state_changed") deps.onConnectionStateChange?.(event.state);
     if (event.type === "work_scheduled" && event.mode === "deferred") deps.onSyncDeferred?.();
     if (event.type === "retry_scheduled") deps.onRetryScheduled?.({ attempt: event.attempt, delayMs: event.delayMs });

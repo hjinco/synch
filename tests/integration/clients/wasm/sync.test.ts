@@ -85,8 +85,8 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     for (const mutation of commits.flatMap(frame => frame.mutations)) {
       expect(!!mutation.contentRef).toBe(!legacy);
     }
-    expect(a.diagnostics.getSnapshot().text).toContain('file_sync_completed direction="upload"');
-    expect(b.diagnostics.getSnapshot().text).toContain('file_sync_completed direction="download"');
+    expect(a.fileEvents).toContainEqual(expect.objectContaining({ type: "file_sync_completed", direction: "upload" }));
+    expect(b.fileEvents).toContainEqual(expect.objectContaining({ type: "file_sync_completed", direction: "download" }));
     expect(a.network.uploads.length).toBeGreaterThan(0);
     expect(b.network.downloads).toEqual(expect.arrayContaining(a.network.uploads));
     for (const text of [...a.network.sent, ...b.network.received, ...a.network.uploads.map(bytes => new TextDecoder().decode(bytes))]) {

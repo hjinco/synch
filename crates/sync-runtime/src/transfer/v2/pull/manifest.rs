@@ -137,6 +137,7 @@ impl Manifest {
         &self,
         claims: Vec<PathClaim>,
         final_window: bool,
+        trace: Option<&sync_trace::Scope>,
     ) -> Result<impl Iterator<Item = (PathClaim, PullAction)> + use<>, &'static str> {
         let mut entries = Vec::with_capacity(claims.len());
         for claim in &claims {
@@ -157,10 +158,13 @@ impl Manifest {
                 prefer_latest: item.managed_live,
             });
         }
-        let actions = plan_pull(&PullInput {
-            entries,
-            final_window,
-        });
+        let actions = plan_pull(
+            &PullInput {
+                entries,
+                final_window,
+            },
+            trace,
+        );
         Ok(claims.into_iter().zip(actions))
     }
 }

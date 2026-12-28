@@ -1,6 +1,7 @@
 //! The index is allowed to know less than an Observation. In particular a
 //! released name, a notification and a whole-file root without a plaintext
 //! digest must never turn into a tombstone when opening an existing vault.
+use super::{Planner, execution::Command};
 use crate::{
     Digest, Error, File, Head, Mutation, Observation, PathId, Policy, Resolution,
     publication::{Phase, Proof, Work},
@@ -137,12 +138,9 @@ pub struct Pending<'a> {
 
 impl Pending<'_> {
     pub fn outgoing(self) -> Result<Work, Error> {
-        let Publication::Block { operation, phase } = self.publication else {
-            return Err(Error::Invariant);
-        };
-        if self.blocked || self.displaced || !self.matches_source {
-            return Err(Error::Invariant);
+        match Planner::command(self.into()) {
+            Ok(Command::Publish(work)) => Ok(work),
+            _ => Err(Error::Invariant),
         }
-        Ok(phase.plan(operation, self.proof))
     }
 }

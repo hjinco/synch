@@ -60,8 +60,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // A peer may have since renamed or deleted the same entry.
             local
         } else {
-            let plan =
-                plan_change(draft, row, path, incoming, config_delete).map_err(H::invalid)?;
+            let plan = plan_change(
+                draft,
+                row,
+                path,
+                incoming,
+                config_delete,
+                Some(self.blocks.coordinator.trace()),
+            )
+            .map_err(H::invalid)?;
             return Ok((plan, None));
         };
         let id = draft.entry_id.parse().map_err(H::invalid)?;
@@ -70,9 +77,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .as_ref()
             .ok_or_else(|| H::invalid("Missing local draft"))?;
         let file = self.pending_digest(id, source, pending).await?;
-        let plan = Plan::draft(
-            !row.deleted && row.path.as_deref() == Some(source) && row.hash == pending.hash,
-        );
+        let same = !row.deleted && row.path.as_deref() == Some(source) && row.hash == pending.hash;
+        let plan = Plan::draft(same);
+        self.blocks
+            .pull_state(draft, || sync_trace::evidence::pull::Pull::Draft {
+                same,
+                distinct,
+                result: crate::driver::trace::Project::project(&plan),
+            });
         // Only a distinct local ID can be retired after resolution.
         Ok((plan, distinct.then_some(file)))
     }

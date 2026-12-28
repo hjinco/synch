@@ -61,7 +61,7 @@ it.each(["original", "replacement"])("defers a string allocation failure for the
   await sender.device.write("b.md", "independent");
   expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
   let rejected = false;
-  const events = vi.spyOn(device.diagnostics, "record");
+  const events = device.notices;
   const decode = TextDecoder.prototype.decode;
   const decoder = vi.spyOn(TextDecoder.prototype, "decode").mockImplementation(function (this: TextDecoder, input, options) {
     if (input?.byteLength === (side === "original" ? original.length : length)) {
@@ -76,7 +76,7 @@ it.each(["original", "replacement"])("defers a string allocation failure for the
     decoder.mockRestore();
   }
   expect(rejected).toBe(true);
-  expect(events).toHaveBeenCalledWith({ type: "installation_deferred", reason: "buffer_unavailable" });
+  expect(events).toContainEqual({ type: "installation_deferred", reason: "buffer_unavailable" });
   reader.check();
   expect(await vault.readText("a.md")).toBe(original);
   expect(await vault.readText("b.md")).toBe("independent");

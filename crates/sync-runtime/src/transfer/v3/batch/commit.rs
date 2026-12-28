@@ -5,6 +5,10 @@ use super::*;
 use std::collections::HashSet;
 use sync_content::v3::{OVERHEAD, SealedRevision};
 use sync_protocol::realtime::V3Proof;
+use sync_trace::evidence::{
+    Subject,
+    push::{CheckAt, Push},
+};
 
 // Leave room for the request envelope. Each serialized item includes all
 // escaped metadata and the item separator.
@@ -104,6 +108,7 @@ impl<E: Clone> Commits<E> {
         journal: &StateRow,
     ) -> Result<Decision, E> {
         let (item, bytes) = Ready::prepare(id, sealed, journal).map_err(H::invalid)?;
+        blocks.observe_edit(journal, || Push::RequestChecked { same: true });
         self.enqueue(blocks, item, bytes).await
     }
 
@@ -274,7 +279,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 self.check(source, Direction::Upload)?;
             }
             self.check(&item.path, Direction::Upload)?;
-            if !self.receipt_valid(item.created_at) {
+            let retained = self.receipt_valid(item.created_at);
+            self.submission(
+                item.sealed.revision().entry_id,
+                item.mutation,
+                None,
+                Push::ReceiptWindow {
+                    at: CheckAt::Batch,
+                    retained,
+                },
+            );
+            if !retained {
                 return Err(H::invalid("Reconcile the pending upload revision"));
             }
             if !ids.insert(item.mutation) || !entries.insert(item.sealed.revision().entry_id) {
@@ -282,26 +297,45 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             requests.push(item.request().map_err(H::invalid)?);
         }
+        let batch = self.push_note(Subject::default(), Push::Batch);
+        let record = |event| {
+            if batch.is_some() {
+                for item in &items {
+                    self.submission(item.sealed.revision().entry_id, item.mutation, batch, event);
+                }
+            }
+        };
+        record(Push::Dispatch { batch: true });
         let response = self
-            .host
-            .commit_batch(&requests)
-            .await
-            .inspect_err(|error| self.observe_upload_error(error))?;
-        self.check_generation()?;
+            .submit_upload(Submission::Batch(&requests), batch, |status| {
+                record(Push::Response(status))
+            })
+            .await?;
         let mut replies = response.unique_replies();
         Ok(items
             .into_iter()
             .map(|item| {
                 let revision = item.sealed.revision();
                 let id = item.mutation.to_string();
-                let reply = replies
+                let result = replies
                     .remove(&id)
                     .flatten()
-                    .ok_or_else(|| H::invalid("Missing or duplicate transfer acknowledgement"))?;
-                reply
-                    .single(&revision.entry_id.to_string(), &id, revision.revision - 1)
-                    .inspect(|decision| self.observe_commit(decision))
-                    .map_err(H::invalid)
+                    .ok_or_else(|| H::invalid("Missing or duplicate transfer acknowledgement"))
+                    .and_then(|reply| {
+                        reply
+                            .single(&revision.entry_id.to_string(), &id, revision.revision - 1)
+                            .inspect(|decision| self.observe_commit(decision))
+                            .map_err(H::invalid)
+                    });
+                if batch.is_some() {
+                    self.submission(
+                        revision.entry_id,
+                        item.mutation,
+                        batch,
+                        evidence::response(&result),
+                    );
+                }
+                result
             })
             .collect())
     }

@@ -99,7 +99,7 @@ fn excluding_pending_files_removes_drafts_and_restores_remote_content_without_ca
     let mut v = vault(&[], vec![draft, remote]);
     v.excluded.extend(["raw.bin".into(), "remote.bin".into()]);
     let result = run(&v);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     assert_eq!(result.files_queued_for_upsert, 0);
     let updates = v.log.updates.borrow();
     assert_eq!(updates[0]["deleteEntry"], true);
@@ -120,7 +120,7 @@ fn omitted_files_still_on_disk_are_neither_deleted_nor_reused_for_identical_cont
         v.lookup.insert(path.clone(), path);
     }
     let result = run(&v);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     assert_eq!(result.files_queued_for_upsert, 1);
     let updates = v.log.updates.borrow();
     let dirty: Vec<_> = updates.iter().filter(|u| !u["dirty"].is_null()).collect();
@@ -170,7 +170,7 @@ fn restored_delete_and_case_rename_keep_the_original_identity_and_revision() {
         v.lookup.insert("A.jpg".into(), stored.into());
         let result = run(&v);
         assert_eq!(result.files_queued_for_upsert, 1);
-        assert!(result.queued_deletes.is_empty());
+        assert_eq!(result.queued_deletes, 0);
         let updates = v.log.updates.borrow();
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0]["entryId"], "a");
@@ -249,7 +249,7 @@ fn excluded_aliases_block_reads_and_deletes_until_the_folder_returns() {
                 v.lookup.insert(name.into(), actual.into());
             }
             let result = run(&v);
-            assert!(v.reads.borrow().is_empty() && result.queued_deletes.is_empty());
+            assert!(v.reads.borrow().is_empty() && result.queued_deletes == 0);
             if pending {
                 assert_eq!(v.log.updates.borrow()[0]["clearDirty"], true);
             }
@@ -262,7 +262,14 @@ fn excluded_aliases_block_reads_and_deletes_until_the_folder_returns() {
                 assert_eq!(result.files_queued_for_upsert, 1);
                 assert_eq!(v.log.seals.borrow().last().unwrap()[0], actual);
             } else {
-                assert_eq!(result.queued_deletes, [name]);
+                assert_eq!(result.queued_deletes, 1);
+                assert!(
+                    v.log
+                        .seals
+                        .borrow()
+                        .iter()
+                        .any(|seal| seal[0] == name && seal[1].is_null())
+                );
             }
         }
     }

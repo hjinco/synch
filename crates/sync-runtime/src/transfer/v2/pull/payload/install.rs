@@ -34,6 +34,7 @@ impl<H: Host> Payload<H> {
                 },
                 &blob.content,
                 recovery::InstallPlan {
+                    trace: plan.trace,
                     expected: plan.expected_hash,
                     pending: plan.pending_mutation_id,
                     local_path: plan.local_path,

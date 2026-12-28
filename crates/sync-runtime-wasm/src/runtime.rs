@@ -53,6 +53,7 @@ impl SyncRuntime {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let session = Rc::new(RefCell::new(None));
+        let vault = io.vault();
         let run = Run {
             session: Rc::downgrade(&session),
             live,
@@ -60,7 +61,8 @@ impl SyncRuntime {
             rules: Default::default(),
             scans: Default::default(),
             app,
-            vault: io.vault(),
+            files: crate::transfer::callbacks::FileCallbacks::new(&vault),
+            vault,
             io,
         };
         session.replace(Some(run));
@@ -69,6 +71,11 @@ impl SyncRuntime {
             session,
             disposal: RefCell::default(),
         })
+    }
+
+    #[wasm_bindgen(js_name=setRecording)]
+    pub fn set_recording(&self, enabled: bool) {
+        self.engine.set_recording(enabled);
     }
 
     #[wasm_bindgen(js_name=hasInFlightSync)]

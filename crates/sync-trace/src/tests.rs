@@ -20,7 +20,7 @@ fn step(state: &mut State, op: Operation) -> Option<Event> {
 
 fn sample() -> Trace {
     let mut state = State::default();
-    let mut recorder = Recorder::new(state);
+    let recorder = Recorder::new(state);
     recorder.record(step(&mut state, Operation::Start).unwrap(), state);
     recorder.observer().observe(HostEvent::Fire {
         timer: Timer::Poll,
@@ -120,7 +120,7 @@ fn malformed_traces_are_rejected() {
 #[test]
 fn eviction_advances_replay_checkpoint() {
     let mut state = State::default();
-    let mut recorder = Recorder::new(state);
+    let recorder = Recorder::new(state);
     for i in 0..MAX_RECORDS + 3 {
         let op = if i % 2 == 0 {
             Operation::Start
@@ -147,77 +147,46 @@ fn observers_do_not_keep_history_alive() {
     assert!(snapshot.records.is_empty());
     assert_eq!(recorder.finish().end, 1);
     assert!(!observer.is_enabled());
-    assert!(observer.files(1).is_none());
+    assert!(!observer.scope().enabled());
     observer.observe(HostEvent::Recover { count: 3 });
 }
 
-fn file_alias(record: &Record) -> (u64, Option<u64>) {
-    let Event::Host(HostEvent::File { file, window, .. }) = record.event else {
-        panic!()
-    };
-    (file, window)
-}
-
 #[test]
-fn file_aliases_ignore_private_ids_and_keep_window_scope() {
-    let record = |id| {
+fn window_causes_and_file_aliases_survive_checkpoint_eviction_without_private_ids() {
+    use evidence::{Detail, Subject, push::Window};
+    let record = |name: &str| {
         let recorder = Recorder::new(State::default());
-        let files = recorder.observer().files(7).unwrap();
-        let first = files.window();
-        let second = files.window();
-        second.planned(EntryId(id), File::Fetch);
-        first.planned(EntryId(id + 1), File::Seal);
-        first.planned(
-            EntryId(id),
-            File::Publication(Publication::failure(Some("private"))),
-        );
+        let scope = recorder.observer().scope();
+        let start = || {
+            scope.note(Subject::default(), || {
+                Detail::Window(Window::Start { upload: true })
+            })
+        };
+        let first = start();
+        let second = start();
+        let join = |cause| {
+            scope.note(Subject::file(name).because(cause), || {
+                Detail::Window(Window::Complete { delivery: 1 })
+            })
+        };
+        join(second);
+        for _ in 0..MAX_RECORDS {
+            join(first);
+        }
+        join(second);
         recorder.finish()
     };
-    let trace = record(900001);
-    assert_eq!(trace, record(42));
-    assert_eq!(
-        trace.records.iter().map(file_alias).collect::<Vec<_>>(),
-        [(1, Some(2)), (2, Some(1)), (1, Some(1))]
-    );
-    let json = serde_json::to_string(&trace).unwrap();
-    assert!(!json.contains("private") && !json.contains("900001"));
-}
-
-#[test]
-fn stale_file_handles_and_store_aliases_are_discarded() {
-    let mut state = State::default();
-    let mut recorder = Recorder::new(state);
-    let observer = recorder.observer();
-    let files = observer.files(1).unwrap();
-    let id = EntryId(99);
-    files.planned(id, File::Fetch);
-    recorder.record(step(&mut state, Operation::Start).unwrap(), state);
-    files.planned(id, File::Done);
-    let fresh = observer.files(2).unwrap();
-    fresh.planned(id, File::Install);
-    state.store_epoch += 1;
-    recorder.record(Event::ReplaceStore, state);
-    fresh.planned(id, File::Done);
-    observer.files(3).unwrap().planned(id, File::Fetch);
-    let trace = recorder.finish();
-    assert_eq!(trace.end, 5);
-    assert_eq!(file_alias(&trace.records[2]), (1, None));
-    assert_eq!(file_alias(&trace.records[4]), (5, None));
-}
-
-#[test]
-fn alias_expires_only_after_last_reference_leaves_buffer() {
-    let recorder = Recorder::new(State::default());
-    let files = recorder.observer().files(1).unwrap();
-    files.planned(EntryId(1), File::Fetch);
-    files.planned(EntryId(2), File::Fetch);
-    for _ in 0..MAX_RECORDS {
-        files.planned(EntryId(1), File::Recheck);
-    }
-    files.planned(EntryId(2), File::Fetch);
-    let trace = recorder.finish();
-    assert_eq!(file_alias(&trace.records[0]), (1, None));
-    assert_eq!(file_alias(trace.records.back().unwrap()), (trace.end, None));
+    let trace = record("private-file-key");
+    assert_eq!(trace, record("another"));
+    let aliases = |r: &Record| match r.event {
+        Event::Host(HostEvent::Evidence(e)) => (e.file, e.cause),
+        _ => panic!(),
+    };
+    assert!(trace.dropped >= 3);
+    assert_eq!(aliases(&trace.records[0]), (Some(3), Some(1)));
+    assert_eq!(aliases(trace.records.back().unwrap()), (Some(3), Some(2)));
+    let bytes = fixture::segment(trace, 1, 1, 1).encode().unwrap();
+    assert!(!bytes.windows(16).any(|w| w == b"private-file-key"));
 }
 
 #[test]
@@ -226,5 +195,392 @@ fn delay_round_trip_preserves_nonfinite_input_categories() {
         let ms = Millis::from(value);
         let bytes = serde_json::to_vec(&ms).unwrap();
         assert_eq!(serde_json::from_slice::<Millis>(&bytes).unwrap(), ms);
+    }
+}
+
+mod archive_tests {
+    use super::*;
+    use crate::archive::*;
+
+    fn fixture() -> Segment {
+        let mut state = State::default();
+        state.store_epoch = (1 << 54) + 37;
+        let recorder = Recorder::new(state);
+        recorder.record(step(&mut state, Operation::Start).unwrap(), state);
+        let observer = recorder.observer();
+        observer.observe(HostEvent::Arm {
+            registration: u64::MAX - 1,
+            timer: Timer::Push,
+            delay_ms: f64::INFINITY.into(),
+        });
+        // Preserve the original file record representation in the cross-host fixture.
+        for command in [
+            File::ReplayUpload,
+            File::Publication(Publication::failure(Some("secret-server-error"))),
+        ] {
+            observer.observe(HostEvent::File {
+                activity: 2,
+                window: None,
+                file: 3,
+                command,
+            });
+        }
+        let mut s = crate::fixture::segment(recorder.finish(), 1, u64::MAX, 1);
+        s.closed = false;
+        s
+    }
+
+    #[test]
+    fn alias_roles_are_independent_and_scoped_to_existing_store_history() {
+        use evidence::{Local, Subject};
+        let mut state = State::default();
+        let recorder = Recorder::new(state);
+        let old = recorder.observer().scope();
+        let name = "not-a-public-name";
+        let cause = old.local(Subject::path(name), Local::Read);
+        old.local(Subject::file(name).at(name).because(cause), Local::Read);
+        state.store_epoch += 1;
+        recorder.record(Event::ReplaceStore, state);
+        assert!(!old.enabled());
+        assert_eq!(old.local(Subject::path(name), Local::Read), None);
+        recorder
+            .observer()
+            .scope()
+            .local(Subject::path(name), Local::Read);
+        let mut s = fixture();
+        s.trace = recorder.finish();
+        let Event::Host(HostEvent::Evidence(e)) = s.trace.records[1].event else {
+            panic!()
+        };
+        assert_eq!((e.cause, e.path, e.file), (Some(1), Some(1), Some(2)));
+        let bytes = s.encode().unwrap();
+        assert!(!bytes.windows(name.len()).any(|w| w == name.as_bytes()));
+        let illegal = |index: usize, update: fn(&mut evidence::Evidence)| {
+            let mut broken = s.clone();
+            let Event::Host(HostEvent::Evidence(e)) = &mut broken.trace.records[index].event else {
+                panic!()
+            };
+            update(e);
+            assert_eq!(broken.encode(), Err(Error::Invalid));
+        };
+        illegal(0, |e| e.cause = Some(1));
+        illegal(1, |e| e.file = Some(1));
+        illegal(1, |e| e.cause = Some(5));
+        illegal(3, |e| e.path = Some(1));
+        illegal(3, |e| e.path = Some(0));
+        illegal(3, |e| e.cause = Some(3));
+        let mut kept = s.clone();
+        kept.trace.records.pop_front();
+        kept.trace.dropped = 1;
+        kept.encode().unwrap();
+        if let Event::Host(HostEvent::Evidence(e)) = &mut kept.trace.records[0].event {
+            e.file = Some(1);
+        }
+        // Missing history can explain this reference only until supplied.
+        let mut archive = Archive::default();
+        s.trace.records.truncate(1);
+        s.trace.end = 1;
+        archive.append(&s.encode().unwrap(), true).unwrap();
+        archive.append(&kept.encode().unwrap(), true).unwrap();
+        assert_eq!(archive.finish(), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn alias_overflow_marks_identity_loss_without_disabling_recording() {
+        use evidence::{Local, Subject};
+        let recorder = Recorder::new(State::default());
+        let observer = recorder.observer().scope();
+        for i in 0..70 {
+            observer.local(Subject::path(&format!("{i:04000}")), Local::Read);
+        }
+        observer.local(Subject::path(&"a".repeat(4097)), Local::Read);
+        let trace = recorder.finish();
+        assert_eq!(trace.end, 71);
+        assert!(
+            trace
+                .records
+                .iter()
+                .filter(|r| matches!(r.event,Event::Host(HostEvent::Evidence(e)) if e.aliases_lost))
+                .count()
+                >= 3
+        );
+        assert!(
+            matches!(trace.records.back().unwrap().event,Event::Host(HostEvent::Evidence(e)) if e.aliases_lost && e.path.is_none())
+        );
+        assert!(observer.local(Subject::default(), Local::Read).is_none());
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn nested_cycle_indices_must_fit_wasm() {
+        use crate::evidence::{Detail, Subject, pull::Pull};
+        for to in [0, u32::MAX as usize + 1] {
+            let recorder = Recorder::new(State::default());
+            recorder.observer().scope().note(Subject::default(), || {
+                Detail::Pull(Pull::Exchange {
+                    originals: [1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    observed: [0; 12],
+                    journaled: true,
+                    index: 0,
+                    steps: Some(1),
+                    result: Some(File::Restore { captured: 1, to }),
+                })
+            });
+            let s = Segment {
+                trace: recorder.finish(),
+                ..fixture()
+            };
+            assert_eq!(s.encode().is_ok(), to == 0);
+        }
+    }
+
+    #[test]
+    fn portable_limits_and_reference_integrity() {
+        let invalid = |change: fn(&mut Trace)| {
+            let mut s = fixture();
+            change(&mut s.trace);
+            assert!(s.encode().is_err());
+        };
+        invalid(|t| t.initial.control.turns.priority = MAX_PRIORITY + 1);
+        invalid(|t| t.initial.control.generation = u64::MAX);
+        invalid(|t| t.initial.control.last_delivery = u64::MAX);
+        invalid(|t| {
+            t.initial.control.last_delivery = 1;
+            t.initial.control.issued = Some(TurnWorker::Pull);
+        });
+        invalid(|t| t.initial.control.connection = Connection::Live);
+        invalid(|t| {
+            t.records[0].event = Event::Requeue {
+                reason: Requeue::Explicit,
+                priority: Some(MAX_PRIORITY + 1),
+            }
+        });
+        invalid(|t| {
+            t.records[0].event = Event::Failed {
+                delivery: None,
+                kind: Failure::Dependencies(usize::MAX),
+                action: FailureAction::Stale,
+            }
+        });
+        invalid(|t| {
+            t.records[0].event = Event::Observe {
+                input: Input::Saved {
+                    matching_slot: Some(0),
+                },
+                reaction: Reaction {
+                    interrupt_push: false,
+                    command: Command::Wait,
+                },
+            }
+        });
+        invalid(|t| {
+            if let Event::Host(HostEvent::File { file, .. }) = &mut t.records[3].event {
+                *file = 1;
+            }
+        });
+        invalid(|t| {
+            if let Event::Host(HostEvent::File {
+                command, window, ..
+            }) = &mut t.records[3].event
+            {
+                *window = Some(1);
+                *command = File::Complete { delivery: 0 };
+            }
+        });
+    }
+
+    #[test]
+    fn aliases_cannot_point_to_unrelated_events_in_previous_chunks() {
+        let mut first = fixture();
+        let mut second = first.clone();
+        first.trace.records.truncate(3);
+        first.trace.end = 3;
+        second.trace.records.drain(..3);
+        second.trace.dropped = 3;
+        second.trace.initial = first.trace.records[2].after;
+        let mut archive = Archive::default();
+        archive.append(&first.encode().unwrap(), true).unwrap();
+        if let Event::Host(HostEvent::File { file, .. }) = &mut second.trace.records[0].event {
+            *file = 1;
+        }
+        archive.append(&second.encode().unwrap(), true).unwrap();
+        assert_eq!(archive.finish(), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn replay_budget_accounts_for_many_small_priority_deltas() {
+        let mut segment = fixture();
+        let mut state = segment.trace.records[0].after;
+        let recorder = Recorder::new(state);
+        state.control.turns.priority = MAX_PRIORITY;
+        for _ in 0..250 {
+            recorder.record(
+                Event::Requeue {
+                    reason: Requeue::Explicit,
+                    priority: Some(MAX_PRIORITY),
+                },
+                state,
+            );
+        }
+        segment.trace = recorder.finish();
+        let mut archive = Archive::default();
+        for id in [1, 2] {
+            segment.manifest.session = [id; 16];
+            archive.append(&segment.encode().unwrap(), true).unwrap();
+        }
+        assert_eq!(archive.finish(), Err(Error::Limit));
+    }
+
+    #[test]
+    fn streaming_arms_only_with_data_and_closes_without_an_extra_decision() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        let poll = |stream: &Stream| {
+            let mut cx = Context::from_waker(Waker::noop());
+            std::pin::pin!(stream.signal()).as_mut().poll(&mut cx)
+        };
+        let manifest = fixture().manifest;
+        let mut state = State::default();
+        let recorder = Recorder::new(state);
+        let observer = recorder.observer();
+        let stream = observer.stream(manifest).unwrap();
+        assert!(observer.stream(manifest).is_none());
+        assert_eq!(poll(&stream), Poll::Pending);
+        recorder.record(step(&mut state, Operation::Start).unwrap(), state);
+        assert_eq!(poll(&stream), Poll::Ready(Signal::Dirty));
+        observer.observe(HostEvent::Recover { count: 12 });
+        assert_eq!(poll(&stream), Poll::Pending);
+        stream.seal();
+        assert_eq!(poll(&stream), Poll::Ready(Signal::Ready));
+        let bytes = stream.take().unwrap();
+        let expected = Segment {
+            manifest,
+            trace: recorder.snapshot(),
+            closed: false,
+        };
+        assert_eq!(expected.encode().unwrap(), bytes);
+        assert_eq!(poll(&stream), Poll::Pending);
+        recorder.record(
+            Event::Failed {
+                delivery: None,
+                kind: Failure::Other,
+                action: FailureAction::Stale,
+            },
+            state,
+        );
+        assert_eq!(poll(&stream), Poll::Ready(Signal::Ready));
+        let mut archive = Archive::default();
+        archive.append(&bytes, true).unwrap();
+        archive.append(&stream.take().unwrap(), true).unwrap();
+        drop(recorder);
+        assert_eq!(poll(&stream), Poll::Ready(Signal::Ready));
+        let close = stream.take().unwrap();
+        assert!(Segment::decode(&close).unwrap().closed);
+        archive.append(&close, true).unwrap();
+        assert!(archive.finish().is_ok());
+        assert_eq!(poll(&stream), Poll::Ready(Signal::Closed));
+        assert!(observer.stream(manifest).is_none());
+        assert!(!stream.dropped());
+    }
+
+    #[test]
+    fn blocked_writer_discards_old_whole_frames_and_resumes_at_a_checkpoint() {
+        let manifest = fixture().manifest;
+        let mut state = State::default();
+        let recorder = Recorder::new(state);
+        let stream = recorder.observer().stream(manifest).unwrap();
+        for i in 0..(MAX_RECORDS * 20) {
+            let op = if i % 2 == 0 {
+                Operation::Start
+            } else {
+                Operation::Stop
+            };
+            recorder.record(step(&mut state, op).unwrap(), state);
+        }
+        drop(recorder);
+        assert!(stream.dropped());
+        let mut archive = Archive::default();
+        let mut count = 0;
+        let mut end = None;
+        while let Some(bytes) = stream.take() {
+            assert!(bytes.len() <= CHUNK_BYTES);
+            let segment = Segment::decode(&bytes).unwrap();
+            assert!(segment.trace.dropped > 0);
+            if let Some(previous) = end {
+                assert_eq!(previous, segment.trace.dropped);
+            }
+            segment.trace.replay(step).unwrap();
+            end = Some(segment.trace.end);
+            count += 1;
+            archive.append(&bytes, true).unwrap();
+        }
+        assert!((1..=12).contains(&count));
+        assert_eq!(end, Some((MAX_RECORDS * 20) as u64));
+        assert!(archive.finish().is_ok());
+    }
+
+    #[test]
+    fn cross_host_fixture() {
+        let segment = fixture();
+        let bytes = segment.encode().unwrap();
+        let expected: Vec<u8> = serde_json::from_str(include_str!("fixture.json")).unwrap();
+        assert_eq!(bytes, expected);
+        assert_eq!(Segment::decode(&bytes), Ok(segment));
+        assert!(!bytes.windows(19).any(|w| w == b"secret-server-error"));
+    }
+
+    #[test]
+    fn archive_rejects_damaged_input_before_replay() {
+        let segment = fixture().encode().unwrap();
+        let mut archive = Archive::default();
+        archive.append(&segment, true).unwrap();
+        let bytes = archive.finish().unwrap();
+        let mut seen = Vec::new();
+        visit(&bytes, |s, d| seen.push((s, d))).unwrap();
+        assert_eq!(seen, [(fixture(), true)]);
+        let reject = |bytes: &[u8]| {
+            assert!(visit(bytes, |_, _| panic!("invalid segment observed")).is_err())
+        };
+        for i in 0..bytes.len() {
+            reject(&bytes[..i]);
+        }
+        let mut damaged = bytes.clone();
+        damaged.push(0);
+        reject(&damaged);
+        for index in [0, 8, 12, 16, 17, 21] {
+            let mut damaged = bytes.clone();
+            damaged[index] = 254;
+            reject(&damaged);
+        }
+        assert_eq!(
+            Segment::decode(&vec![0; CHUNK_BYTES + 1]),
+            Err(Error::Limit)
+        );
+    }
+
+    #[test]
+    fn gaps_require_a_checkpoint_and_closed_sessions_cannot_resume() {
+        let first = fixture();
+        let mut next = first.clone();
+        next.trace.initial = first.trace.records.back().unwrap().after;
+        next.trace.records.clear();
+        next.trace.dropped = next.trace.end;
+        next.closed = true;
+        let combine = |a: &Segment, b: &Segment| {
+            let mut archive = Archive::default();
+            archive.append(&a.encode().unwrap(), true).unwrap();
+            archive.append(&b.encode().unwrap(), true).unwrap();
+            archive.finish()
+        };
+        assert!(combine(&first, &next).is_ok());
+        assert_eq!(combine(&first, &first), Err(Error::Discontinuity));
+        assert_eq!(combine(&next, &next), Err(Error::Discontinuity));
+        next.trace.initial.store_epoch += 1;
+        assert_eq!(combine(&first, &next), Err(Error::Discontinuity));
+        next.trace.dropped += 3;
+        next.trace.end += 3;
+        assert!(combine(&first, &next).is_ok());
     }
 }

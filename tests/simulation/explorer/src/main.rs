@@ -1,3 +1,4 @@
+mod candidate;
 mod explore;
 mod replay;
 mod scenarios;
@@ -6,7 +7,7 @@ mod shrink;
 use replay::Trace;
 use std::{env, fs, path::Path, process::ExitCode};
 
-const USAGE: &str = "sync-simulation-explorer [--race-edits] [--keep-going] <first-seed> [count] | [--race-edits] --record <seed> <file> | --replay <file>";
+const USAGE: &str = "sync-simulation-explorer [--race-edits] [--keep-going] <first-seed> [count] | [--race-edits] --record <seed> <file> | --replay <file> | --from-trace <file>";
 
 fn range(first: &str, count: &str) -> Result<std::ops::RangeInclusive<u32>, String> {
     let parse = |value: &str| {
@@ -39,6 +40,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         _ => (false, args),
     };
     match args {
+        [option, file] if option == "--from-trace" && !race_edits && config.is_none() => {
+            let report = candidate::run(file)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+        }
         [option, file] if option == "--replay" && !race_edits && config.is_none() => {
             let bytes = fs::read(file).map_err(|e| e.to_string())?;
             let trace: Trace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;

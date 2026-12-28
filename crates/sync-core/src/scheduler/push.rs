@@ -6,7 +6,7 @@ use crate::planner::paths::Window;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Saves(Vec<String>);
+pub struct Saves(pub(crate) Vec<String>);
 
 impl Saves {
     pub fn record(&mut self, path: &str) -> bool {

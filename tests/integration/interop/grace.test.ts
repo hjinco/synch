@@ -301,7 +301,9 @@ it.each([
     const result = await next.runtime.syncOnce(undefined);
     expect(next.device.errors).toEqual([]);
     expect(result.complete).toBe(false);
-    expect(next.device.diagnostics.getSnapshot().text).toContain('file_snapshot_changed path="old.md" stage="scan"');
+    expect(next.device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_changed", path: "old.md", stage: "scan",
+    }));
     const [after] = await next.store.readEntries(["all"]);
     const offline = after.find(row => row.localHash === digest(encode("private")));
     if (edit === "rename") expect(offline?.entryId).toBe(localId);

@@ -86,28 +86,20 @@ impl EventHost for Rc<Host> {
             Change::Create => ("create", None),
         };
         assert_eq!(file, Some(7));
+        assert_eq!(path, "new.md");
+        if operation == "rename" {
+            assert_eq!(old_path.as_deref(), Some("old.md"));
+        }
         self.events.borrow_mut().push(operation);
+        if self.detach_on_observe.get() {
+            self.ops.change_store();
+        }
         Ok(Outcome {
             decision: Decision::Queued,
             operation,
             path,
             old_path,
         })
-    }
-    fn record(&self, event: &QueuedEvent<'_>) -> Result<()> {
-        let value = serde_json::to_value(event).unwrap();
-        assert!(value.get("decision").is_none());
-        assert_eq!(value["type"], "local_file_queued");
-        assert_eq!(value["source"], "event");
-        assert_eq!(value["path"], "new.md");
-        if value["operation"] == "rename" {
-            assert_eq!(value["oldPath"], "old.md");
-        }
-        self.events.borrow_mut().push("record");
-        if self.detach_on_record.get() {
-            self.ops.change_store();
-        }
-        Ok(())
     }
     fn notify(&self) -> Result<()> {
         self.events.borrow_mut().push("notify");
@@ -131,7 +123,7 @@ fn watcher_only_reports_changes_that_were_queued() {
         host.events.take(),
         [
             "recover", "activity", "recover", "activity", "delete", "recover", "activity",
-            "modify", "record", "notify"
+            "modify", "notify"
         ]
     );
 }
@@ -157,20 +149,17 @@ fn rename_claims_the_original_before_recovery() {
     assert_eq!(work.now_or_never(), Some(Ok("queued")));
     assert_eq!(
         host.events.take(),
-        ["activity", "rename", "record", "notify", "recover"]
+        ["activity", "rename", "notify", "recover"]
     );
 }
 
 #[test]
-fn diagnostic_callback_cannot_notify_a_replacement_store() {
+fn watcher_observation_cannot_notify_a_replacement_store() {
     let host = Rc::new(Host::default());
-    host.detach_on_record.set(true);
+    host.detach_on_observe.set(true);
     let work = submit(host.clone(), Incoming::watch(Inspection::File(7))).unwrap();
     assert_eq!(work.now_or_never(), Some(Err("store changed")));
-    assert_eq!(
-        host.events.take(),
-        ["recover", "activity", "modify", "record"]
-    );
+    assert_eq!(host.events.take(), ["recover", "activity", "modify"]);
 }
 
 #[test]

@@ -600,9 +600,9 @@ function diagnosticsDefinitions(
       heading: t("diagnostics.groupHeading"),
       items: [
         {
-          name: t("diagnostics.header"),
+          name: t("diagnostics.record"),
           render: (setting) =>
-            populateSyncDiagnosticsSetting(setting, host.app, host.controller),
+            populateSyncDiagnosticsSetting(setting, host.controller),
         },
       ],
     },

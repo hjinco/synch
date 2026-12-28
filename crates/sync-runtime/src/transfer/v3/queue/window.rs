@@ -9,10 +9,31 @@ use sync_core::{
 };
 use sync_scheduler::window::{self as dispatch, Capacity, Event, Next, Pending, Update};
 
+use sync_trace::evidence::{
+    Detail, Subject,
+    push::{End, Window as RecordedWindow},
+};
+
+// Dropping the whole drain does not imply success or failure of any
+// one in-flight file operation. Its final receipt may never arrive.
+struct ObservedWindow<'a> {
+    trace: &'a sync_trace::Scope,
+    id: u64,
+    outcome: End,
+}
+impl Drop for ObservedWindow<'_> {
+    fn drop(&mut self) {
+        self.trace
+            .note(Subject::default().because(Some(self.id)), || {
+                Detail::Window(RecordedWindow::End(self.outcome))
+            });
+    }
+}
+
 pub(super) trait Job {
     fn paths(&self) -> Vec<String>;
     fn entry_id(&self) -> &str;
-    fn input(&self) -> Result<Input<'_>, &'static str>;
+    fn input(&self) -> Result<Input, &'static str>;
     fn interactive(&self) -> bool {
         false
     }
@@ -40,6 +61,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             preparation: self.blocks.preparation_window(direction),
             committing: self.blocks.waiting_metadata(),
         };
+        let trace = self.blocks.coordinator.trace();
+        let window = trace.note(sync_trace::evidence::Subject::default(), || {
+            sync_trace::evidence::Detail::Window(sync_trace::evidence::push::Window::Start {
+                upload: direction == BatchDirection::Put,
+            })
+        });
+        let mut observed = window.map(|id| ObservedWindow {
+            trace,
+            id,
+            outcome: End::Cancelled,
+        });
         let mut planner = dispatch::Window::new(pending.len(), saves.is_some());
         let mut active = FuturesUnordered::new();
         let result = async {
@@ -89,12 +121,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                             // until a completion releases its reservations.
                             continue;
                         };
+                        self.blocks.admitted(
+                            window,
+                            delivery.token(),
+                            id,
+                            job.interactive(),
+                            input,
+                            command,
+                        );
                         #[cfg(feature = "test-support")]
                         self.blocks.host.planned_file(
                             delivery.token().entry,
                             crate::driver::trace::File::Admit {
                                 delivery: delivery.token().sequence,
-                                worker: command.into(),
+                                worker: crate::driver::trace::worker(command),
                                 interactive: job.interactive(),
                             },
                         );
@@ -151,25 +191,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     Signal::Finished(delivery, output)
                         if planner.observe(Event::Finished(delivery)) == Update::Accept =>
                     {
-                        #[cfg(feature = "test-support")]
-                        self.blocks.host.planned_file(
-                            delivery.token().entry,
-                            crate::driver::trace::File::Complete {
-                                delivery: delivery.token().sequence,
-                            },
-                        );
+                        self.blocks.joined(window, delivery.token(), true);
                         let mut flush = false;
                         observe(Window::Finished(output, &mut flush)).await?;
                         if flush {
                             planner.observe(Event::RequestFlush);
                         }
                     }
-                    Signal::Finished(..) => {}
+                    Signal::Finished(delivery, _) => {
+                        self.blocks.joined(window, delivery.token(), false)
+                    }
                 }
             }
         }
         .await;
 
+        if let Some(observed) = &mut observed {
+            observed.outcome = if result.is_ok() {
+                End::Completed
+            } else {
+                End::Failed
+            };
+        }
         // A host copy or commit can outlive a dropped future. Join admitted
         // work under the existing guards, without advancing past an error.
         if result.is_err() {
@@ -179,7 +222,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 if let Some(batches) = &self.blocks.batches {
                     batches.flush_tail(active.len());
                 }
-                active.next().await;
+                if let Some((delivery, _)) = active.next().await {
+                    self.blocks.joined(window, delivery.token(), false);
+                }
             }
         }
         result

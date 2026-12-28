@@ -1,6 +1,18 @@
 //! Execute the planner's commands, track timers and serialize the live socket and drain queues.
 pub mod connection;
 mod drain;
+mod engine;
+use engine::Engine;
+pub use engine::replay;
+/// Identifies the compiled local decision implementation on both hosts.
+pub const ENGINE_ID: u64 = include!(concat!(env!("OUT_DIR"), "/engine.rs"));
+pub const SCHEDULER: u32 = 1;
+pub const LOCAL: u32 = 2;
+pub const V3_PUSH: u32 = 4;
+pub const V3_PULL: u32 = 8;
+pub const EFFECTS: u32 = 16;
+pub const LEGACY: u32 = 32;
+pub const FEATURES: u32 = SCHEDULER | LOCAL | V3_PUSH | V3_PULL | EFFECTS | LEGACY;
 pub mod errors;
 pub(crate) mod lifecycle;
 pub(crate) mod queue;
@@ -8,7 +20,6 @@ mod runner;
 mod state;
 pub mod status;
 mod timers;
-#[cfg(feature = "test-support")]
 pub mod trace;
 
 pub use drain::Driver;
@@ -32,10 +43,7 @@ use std::{
     rc::{Rc, Weak},
     task::Waker,
 };
-use sync_core::planner::{
-    Planner,
-    control::{Connection, Control as Engine},
-};
+use sync_core::planner::control::Connection;
 use timers::Timers;
 
 pub(crate) type Action = sync_core::scheduler::turns::Action<String>;
@@ -95,7 +103,7 @@ pub(crate) struct Schedule {
 impl Default for Schedule {
     fn default() -> Self {
         Self {
-            engine: Planner::control(),
+            engine: Engine::default(),
             save_signal: Weak::new(),
             push_admission: Weak::new(),
         }

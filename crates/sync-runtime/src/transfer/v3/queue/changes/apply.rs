@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     local::events::EventGate,
-    transfer::v3::{Confirmation, TransferChange},
+    transfer::v3::{Confirmation, TransferChange, evidence::pull as log},
 };
 use replacement::Replacement;
 use sync_content::Operation;
@@ -89,7 +89,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 claimed: moved.base.path == row.path,
                 staged: self.ready.is_some(),
             };
-            match displaced.resolve(self.change.plan) {
+            let ack = self.change.plan.acknowledgement().is_some();
+            let result = displaced.resolve(ack);
+            self.blocks
+                .pull_state(&state, || log::displaced(displaced, ack, result));
+            match result {
                 Occupied::Defer => return Ok(Action::Defer),
                 Occupied::CheckVacancy
                     if self.blocks.host.writer().exists(&paths.target).await? =>
@@ -116,6 +120,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 .as_ref()
                 .is_some_and(|p| dispatch::matches_echo(p, &row, envelope))
         {
+            self.blocks
+                .observe_edit(&state, || sync_trace::evidence::push::Push::ExactEcho);
             self.blocks
                 .acknowledge(
                     state,
@@ -154,7 +160,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             && (change.conflict.is_none() || paths.source == published)
             && writer.exists(published).await?
             && self.blocks.matches_incoming(&row, published).await?;
-        match check.apply(change.plan, confirmed) {
+        let ack = change.plan.acknowledgement();
+        let result = check.apply(ack, confirmed);
+        self.blocks
+            .pull_state(&state, || log::replacement(check, ack, confirmed, result));
+        match result {
             Command::FinishPublished => self.finish_published(state, row, published).await,
             Command::Defer => Ok(Action::Defer),
             Command::Accept { same } => self.accept(state, row, exists, same).await,

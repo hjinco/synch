@@ -117,12 +117,35 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.sync();
       await writeFile(path.join(vault, "local.md"), "from Rust");
       await successful(["pull"]);
+      const history = path.join(replicaDir, "trace.sqlite");
+      await expect(stat(history)).rejects.toMatchObject({ code: "ENOENT" });
+      // The writer cannot open a directory as SQLite. A failed writer must
+      // not change the transfer result, exit code or vault contents.
+      await mkdir(history);
+      const unavailable = await command(["pull", "--record-sync"]).done;
+      expect(unavailable.code, unavailable.stderr).toBe(0);
+      expect(unavailable.stderr).toContain("logs");
+      await rm(history, { recursive: true });
       expect(await readFile(path.join(vault, "from-plugin.md"), "utf8")).toBe("from Wasm");
       await peer.sync();
       expect(await peer.vault.exists("local.md")).toBe(false);
-      await successful(["sync"]);
+      await successful(["sync", "--record-sync"]);
       await peer.sync();
       expect(await peer.vault.readText("local.md")).toBe("from Rust");
+      expect((await stat(history)).isFile()).toBe(true);
+      await expect(stat(path.join(vault, "trace.sqlite"))).rejects.toMatchObject({ code: "ENOENT" });
+      const archive = path.join(directory, "export.synctrace");
+      await successful(["trace", "export", archive]);
+      const bytes = await readFile(archive);
+      for (const value of ["local.md", "from Rust", remote.id, localId!, testEmail]) {
+        expect(bytes.includes(value)).toBe(false);
+      }
+      const replay = await command(["--api-url", "invalid", "trace", "replay", archive, "--json"]).done;
+      expect(replay.code, replay.stderr).toBe(0);
+      expect(JSON.parse(replay.output)).toMatchObject({
+        segments: expect.arrayContaining([expect.objectContaining({ scheduler: "matched" })]),
+        openSessions: [], unsafeOutcome: false,
+      });
 
       // Replacing a large original still needs a streaming comparison even
       // when the incoming revision fits in a single block.
@@ -131,6 +154,17 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.sync();
       await successful(["sync"]);
       expect((await stat(path.join(vault, "shrinking.md"))).size).toBe(large.length);
+      // The previous opt-in was for one invocation only.
+      const unchanged = path.join(directory, "unchanged.synctrace");
+      await successful(["trace", "export", unchanged]);
+      expect(await readFile(unchanged)).toEqual(bytes);
+      expect((await command(["trace", "clear"]).done).code).not.toBe(0);
+      await successful(["trace", "clear", "--confirm"]);
+      const empty = path.join(directory, "empty.synctrace");
+      await successful(["trace", "export", empty]);
+      const inspected = await command(["trace", "inspect", empty, "--json"]).done;
+      expect(inspected.code, inspected.stderr).toBe(0);
+      expect(JSON.parse(inspected.output).segments).toEqual([]);
       await peer.write("shrinking.md", "one line\n");
       await peer.sync();
       await successful(["sync"]);
@@ -173,8 +207,26 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       const watch = command(["watch"]);
       try {
         await watch.waitForLine(/Watching for changes/);
-        const locked = await command(["sync"]).done;
+        const locked = await command(["sync", "--record-sync"]).done;
         expect(locked.code, locked.stderr).toBe(1);
+        // Even after a clear and before the engine attaches, capture the
+        // reason why this invocation never reached a sync decision.
+        const failed = path.join(directory, "locked.synctrace");
+        await successful(["trace", "export", failed]);
+        const failure = await command(["trace", "replay", failed, "--json"]).done;
+        // A startup report alone must never count as verified replay.
+        expect(failure.code, failure.stderr).toBe(1);
+        expect(failure.stderr).toContain("No decisions verified");
+        expect(JSON.parse(failure.output)).toMatchObject({
+          segments: [expect.objectContaining({
+            scheduler: "startup",
+            startup: [
+              { sequence: "1", stage: "opening" },
+              { sequence: "2", stage: "store-failed" },
+            ],
+          })],
+          openSessions: [],
+        });
         await successful(["status"]);
         await writeFile(path.join(vault, "watched.md"), "edited during watch");
         await vi.waitFor(async () => {
@@ -196,7 +248,7 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
 
       // Stop only this test's watcher without letting it run a shutdown hook.
       // The edit may already be queued or still unobserved when it dies.
-      const interrupted = command(["watch"]);
+      const interrupted = command(["watch", "--record-sync"]);
       try {
         await interrupted.waitForLine(/Watching for changes/);
         await writeFile(path.join(vault, "interrupted.md"), "saved before termination");
@@ -205,7 +257,7 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
         await interrupted.done;
       }
       expect((await interrupted.done).signal).toBe("SIGKILL");
-      await successful(["sync"]);
+      await successful(["sync", "--record-sync"]);
       expect(await readFile(path.join(vault, "interrupted.md"), "utf8")).toBe("saved before termination");
       await vi.waitFor(async () => {
         expect(await peer.vault.readText("interrupted.md")).toBe("saved before termination");
@@ -213,6 +265,19 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
     } finally {
       await peer.close();
     }
+    await successful(["vault", "disconnect"]);
+    const afterReconnect = path.join(directory, "after-reconnect.synctrace");
+    expect((await command(["trace", "export", afterReconnect]).done).code).not.toBe(0);
+    await successful(["trace", "clear", "--confirm"]);
+    const reconnect = command(["vault", "connect", "--vault-id", remote.id]);
+    reconnect.child.stdin.end("sync e2e vault password\n");
+    const connected = await reconnect.done;
+    expect(connected.code, connected.stderr).toBe(0);
+    await successful(["trace", "export", afterReconnect]);
+    const cleared = await command(["trace", "inspect", afterReconnect, "--json"]).done;
+    expect(cleared.code, cleared.stderr).toBe(0);
+    expect(JSON.parse(cleared.output).segments).toEqual([]);
+
     const logout = await command(["logout"]).done;
     expect(logout.code, logout.stderr).toBe(0);
     expect((await command(["status"]).done).output).toContain("Account: not signed in");

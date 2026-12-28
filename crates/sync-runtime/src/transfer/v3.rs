@@ -7,6 +7,7 @@ mod batch;
 mod dispatch;
 mod download;
 mod draft;
+pub(crate) mod evidence;
 pub mod history;
 mod host;
 mod legacy;
@@ -29,7 +30,7 @@ mod state;
 mod upload;
 
 pub use crate::driver::status::InstallDeferral;
-pub use host::{FileSource, FileTarget, Host, Network, Platform, Worker};
+pub use host::{FileSource, FileTarget, Host, Network, Platform, Submission, SubmitError, Worker};
 pub use legacy::{WholeStage, WholeUse, WholeWork};
 pub use pricing::{snapshot_fits, upload_purpose};
 pub use queue::Page;
@@ -140,10 +141,12 @@ struct Blocks<'a, H: Host, T> {
 
 #[cfg(feature = "test-support")]
 impl<H: Host, T> Blocks<'_, H, T> {
-    fn planned_row(&self, entry: &str, command: impl Into<crate::driver::trace::File>) {
+    fn planned_row(&self, entry: &str, command: impl crate::driver::trace::Project) {
         if let Ok(id) = entry.parse() {
-            self.host
-                .planned_file(crate::execution::observation::entry_id(id), command.into());
+            self.host.planned_file(
+                crate::execution::observation::entry_id(id),
+                command.project(),
+            );
         }
     }
 }

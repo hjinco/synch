@@ -1,9 +1,9 @@
-import type { ConflictNotice, PullRollbackEvent } from "./events";
+import type { ConflictNotice, FileSyncEvent, PullRollbackEvent, SyncFailurePhase } from "./events";
 import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "../rules/types";
 import type { RemoteVaultUnavailableError, SyncAccess } from "@synch/sync-transport/access";
 import type { SyncContentRuntime, SyncContentRuntimeOptions } from "../content/runtime";
-import type { SyncDiagnostics, SyncFailurePhase } from "../diagnostics/types";
-import type { UserVisibleSyncProgress, UserVisibleSyncState } from "../diagnostics/user-visible-status";
+import type { SyncRecording } from "./trace";
+import type { UserVisibleSyncProgress, UserVisibleSyncState } from "./status";
 import type { WebSocketFactory } from "../transport/realtime/protocol";
 import type { OfflineDetector } from "@synch/sync-transport/http";
 import type { PresenceUpdatedPush, SyncStorageStatus } from "../transport/realtime/contracts";
@@ -75,6 +75,7 @@ interface RuntimeRules {
 }
 
 interface RuntimeEvents {
+  onFileSync?: (event: FileSyncEvent) => void;
   onPendingChange?: () => void;
   onSyncError: (error: unknown, phase: SyncFailurePhase) => void | Promise<void>;
   onSyncTerminalStop?: (reason: SyncTerminalStopReason) => void;
@@ -105,7 +106,7 @@ export interface SyncRuntimeDeps {
   session: RuntimeSession;
   rules: RuntimeRules;
   resources?: RuntimeResources;
-  diagnostics: SyncDiagnostics;
+  trace?: SyncRecording;
   events: RuntimeEvents;
   presence?: Partial<SyncPresenceEvents>;
 }
@@ -116,7 +117,7 @@ export interface SyncEngineDeps extends SyncAccess, RuntimeConnection, RuntimeVa
   onPresenceCleared?: SyncPresenceEvents["onCleared"];
   onPresenceAvailabilityChanged?: SyncPresenceEvents["onAvailabilityChanged"];
   onPresenceSessionReset?: SyncPresenceEvents["onReset"];
-  diagnostics: SyncDiagnostics;
+  trace?: SyncRecording;
   shouldDeferSyncWork?: () => boolean;
   onLocalChangeQueued?: () => void;
 }
@@ -124,7 +125,7 @@ export interface SyncEngineDeps extends SyncAccess, RuntimeConnection, RuntimeVa
 // The engine calls these functions outside their group. Select only each group's
 // own contract so a host with extra fields cannot override another group's policy.
 export function toEngineDeps({
-  access, connection, vault, session, rules, resources, diagnostics, events, presence,
+  access, connection, vault, session, rules, resources, trace, events, presence,
 }: SyncRuntimeDeps): SyncEngineDeps {
   return {
     getApiBaseUrl: access.getApiBaseUrl.bind(access),
@@ -153,7 +154,8 @@ export function toEngineDeps({
     maxBytesInFlight: resources?.maxBytesInFlight,
     adaptiveProfile: resources?.adaptiveProfile,
 
-    diagnostics,
+    trace,
+    onFileSync: events.onFileSync?.bind(events),
     onPendingChange: events.onPendingChange?.bind(events),
     onSyncError: events.onSyncError.bind(events),
     onSyncTerminalStop: events.onSyncTerminalStop?.bind(events),

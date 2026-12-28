@@ -54,8 +54,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let config_delete = old.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
-        let plan = plan_change(state, old, path, &Incoming::Recorded, config_delete)
-            .map_err(H::invalid)?;
+        let plan = plan_change(
+            state,
+            old,
+            path,
+            &Incoming::Recorded,
+            config_delete,
+            Some(blocks.coordinator.trace()),
+        )
+        .map_err(H::invalid)?;
         if matches!(plan, Plan::Finish(Finish::Defer)) {
             return Ok(false);
         }
@@ -394,16 +401,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(false);
         }
         self.stage(ResourceStage::ReadAndHash, async {
+            use sync_trace::evidence::pull::Method;
             if let Some(copy) = candidate {
-                self.host
-                    .undo_conflict_move(copy, destination, hash, revision)
-                    .await
+                self.writing(state, copy, Method::Move, Some(destination))
+                    .verified(
+                        self.host
+                            .undo_conflict_move(copy, destination, hash, revision)
+                            .await,
+                    )
             } else {
                 let aligned = state.base.path.as_deref() != Some(destination)
                     && state.remote.as_ref().and_then(|r| r.path.as_deref()) == Some(destination);
-                self.host
-                    .restore_conflict_capture(destination, hash, revision, aligned)
-                    .await
+                self.writing(state, destination, Method::Restore, None)
+                    .verified(
+                        self.host
+                            .restore_conflict_capture(destination, hash, revision, aligned)
+                            .await,
+                    )
             }
         })
         .await

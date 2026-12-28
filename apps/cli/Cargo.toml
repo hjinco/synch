@@ -16,10 +16,17 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+same-file = "1"
+sync-trace = { path = "../../crates/sync-trace" }
+sync-runtime = { path = "../../crates/sync-runtime" }
 sync-native = { path = "../../crates/sync-native" }
 vault-crypto = { path = "../../crates/vault-crypto" }
 zeroize = { version = "1", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread","signal","time","net","macros"] }
+
+[dev-dependencies]
+sync-trace = { path = "../../crates/sync-trace", features = ["test-support"] }
+tempfile = "3"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_adaptive_e2e)'] }

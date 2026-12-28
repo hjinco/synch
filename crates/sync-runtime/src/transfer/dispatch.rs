@@ -9,12 +9,57 @@ use super::{
     v2::{self, LegacyTransfers},
     v3,
 };
+use crate::execution::effects;
 use crate::{
     SessionStore,
     driver::{PushResult, connection::Socket},
     session::Attachment,
 };
 use sync_protocol::realtime::SyncProtocol;
+use sync_trace::evidence::{
+    Subject,
+    pull::{Action, Effect, Version},
+};
+
+fn traced<T: Clone>(
+    attachment: &Attachment<T>,
+    scope: sync_trace::Scope,
+    protocol: SyncProtocol,
+    action: Action,
+) -> Attachment<T> {
+    let version = match protocol {
+        SyncProtocol::V2 => Version::Whole,
+        SyncProtocol::V3 => Version::Blocks,
+    };
+    let cause = effects::note(
+        &scope,
+        Subject::default(),
+        Effect::Begin { version, action },
+    );
+    attachment.with_trace(scope.because(cause))
+}
+
+// Dropping a suspended transfer is distinct from a failed transfer or a
+// truncated archive. The captured scope also rejects late completions.
+struct Transfer<'a>(&'a sync_trace::Scope, Option<bool>);
+impl Transfer<'_> {
+    fn finish<T, E>(mut self, result: Result<T, E>) -> Result<T, E> {
+        self.1 = Some(result.is_ok());
+        result
+    }
+}
+impl Drop for Transfer<'_> {
+    fn drop(&mut self) {
+        effects::note(
+            self.0,
+            Subject::default(),
+            match self.1 {
+                Some(completed) => Effect::End { completed },
+                None => Effect::Cancelled,
+            },
+        );
+    }
+}
 
 /// Bind the writer to the handshake and the store that admitted this batch.
 /// A server upgrade takes effect on the next session. Recovery of a rejected
@@ -69,14 +114,27 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> TransferSession<S, T> {
     ) -> Result<PushResult, S::Error> {
         host.runtime()
             .activity(host.progress(), work.kind(), async |id| {
-                match self.protocol()? {
-                    SyncProtocol::V2 => {
-                        v2::execute(host, &self.socket, &self.attachment, id, work).await
-                    }
-                    SyncProtocol::V3 => {
-                        v3::execute(host, &self.socket, &self.attachment, id, work).await
-                    }
-                }
+                let protocol = self.protocol()?;
+                let bound;
+                let attachment = if host.runtime().recording() {
+                    let scope = host.runtime().trace_observer().scope();
+                    let action = match &work {
+                        Work::Pull(PullMode::Scheduled) => Action::Pull,
+                        Work::Pull(PullMode::Recover(_)) => Action::Recovery,
+                        Work::Pull(PullMode::History) => Action::History,
+                        Work::Push { .. } => Action::Push,
+                    };
+                    bound = traced(&self.attachment, scope, protocol, action);
+                    &bound
+                } else {
+                    &self.attachment
+                };
+                let transfer = Transfer(attachment.state.trace(), None);
+                let result = match protocol {
+                    SyncProtocol::V2 => v2::execute(host, &self.socket, attachment, id, work).await,
+                    SyncProtocol::V3 => v3::execute(host, &self.socket, attachment, id, work).await,
+                };
+                transfer.finish(result)
             })
             .await
     }

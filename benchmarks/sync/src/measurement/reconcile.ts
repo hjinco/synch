@@ -1,10 +1,10 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { benchmarkSelection } from "./selection";
 import { createSyncEngine, InMemorySyncStore, SyncContentRuntime } from "@synch/sync-runtime/testing";
 import type { ScanWidths } from "../planning/profiles";
 import type { Fixture } from "../runners/fixtures";
 import { SyncMetrics } from "./metrics";
+import { fileCallbacks } from "../runners/runtime";
 import { FilesystemVault } from "../runners/vault";
 
 // The sum of individual operation latencies includes overlap between files.
@@ -174,7 +174,8 @@ export async function measureReconcile(directory: string, fixture: Fixture, widt
     vaultAdapter: vault, vaultConfigSource: { listFiles: async () => [] }, changeSource: { start() {} },
     getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
     ...benchmarkSelection,
-    hasActiveRemoteVaultSession: () => true, diagnostics: new InMemorySyncDiagnostics("benchmark"),
+    hasActiveRemoteVaultSession: () => true,
+    ...fileCallbacks(unexpected, unexpected),
     onSyncError: unexpected, notifySyncConflict: unexpected, notifyRollbackDetected: unexpected,
     setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
   });

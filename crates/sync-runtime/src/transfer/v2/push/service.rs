@@ -92,6 +92,9 @@ pub(super) struct Submission<'a, I: Upload> {
 
 #[allow(async_fn_in_trait)]
 pub(super) trait Commit: Upload {
+    fn trace(&self) -> Option<&sync_trace::Scope> {
+        None
+    }
     type Verification;
     async fn verify(
         &self,
@@ -174,6 +177,7 @@ async fn read<I: QueueIo>(
 }
 
 mod batch;
+pub(super) use batch::record;
 use batch::{Batch, commit};
 
 type Job<'a, I> = LocalBoxFuture<

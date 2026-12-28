@@ -395,12 +395,26 @@ fn interrupted_download_recovers_the_directory_spelling_with_and_without_sibling
             .await;
             a.push().await.unwrap();
             // The full write landed, but its acknowledgement was lost.
+            b.engine.set_recording(true);
             b.disk().fail.truncate_write.set(Some("remote".len()));
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "interrupted write"
             );
             assert!(b.disk().journals.borrow().contains_key(&id));
+            use sync_trace::evidence::{
+                Detail,
+                pull::{Effect, Method, ResultKind},
+            };
+            let log = b.engine.snapshot_trace().unwrap();
+            let moves = crate::analysis::evidence(&log)
+                .filter(|(_, e)| e.detail == Detail::Effect(Effect::Write(Method::Move)))
+                .count();
+            assert_eq!(moves, usize::from(!shared));
+            assert!(
+                crate::analysis::evidence(&log)
+                    .any(|(_, e)| e.detail == Detail::Effect(Effect::Written(ResultKind::Unknown)))
+            );
             b.restart();
             // Inspect replay before another server page can change the stored paths.
             b.recover().await.unwrap();

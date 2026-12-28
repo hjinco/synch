@@ -228,12 +228,13 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await runtime.startAutoSync();
     await runtime.drain();
     expect(await sender.store.getCursor()).toBe(1);
-    expect(device.diagnostics.getSnapshot().text).toContain('stage="scan" check="listing"');
+    expect(device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_changed", stage: "scan", check: "listing",
+    }));
     restore();
     await waitForAutomaticSync([device], 2, 5000);
-    const log = device.diagnostics.getSnapshot().text;
-    expect(log.match(/sync_started source="snapshot_retry"/g)).toHaveLength(1);
-    expect(log).not.toContain("retry_scheduled");
+    expect(device.starts.filter(source => source === "snapshot_retry")).toHaveLength(1);
+    expect(device.notices.some(event => event.type === "retry_scheduled")).toBe(false);
     const peer = await setup(undefined, { remote: sender.remote });
     await peer.runtime.pullOnlyOnce();
     expect(await peer.vault.adapter.readBytes(path)).toEqual(encode("waiting"));
@@ -251,7 +252,9 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await vault.adapter.writeBinary(path, encode("fresh"));
     const restore = varyReadMtime(vault, path, encode("other"));
     await reportModify(device, vault, path);
-    expect(device.diagnostics.getSnapshot().text).toContain('stage="event" check="content"');
+    expect(device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_changed", stage: "event", check: "content",
+    }));
     restore();
     await waitForAutomaticSync([device], 2, 5000);
     const peer = await setup(undefined, { remote });
@@ -407,7 +410,9 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await peer.runtime.startAutoSync();
     await peer.runtime.drain();
     expect(await peer.store.getCursor()).toBe(1);
-    expect(peer.device.diagnostics.getSnapshot().text).toContain('stage="verify" check="content"');
+    expect(peer.device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_changed", stage: "verify", check: "content",
+    }));
     restore();
     await waitForAutomaticSync([peer.device], 2, 5000);
     expect(await peer.vault.adapter.readBytes(name)).toEqual(encode("second"));
@@ -423,9 +428,10 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(first.complete).toBe(false);
     expect(first.scan).toMatchObject({ filesScanned: 2, filesQueuedForUpsert: 1, filesQueuedForDelete: 0 });
     expect(device.errors).toEqual([]);
-    const log = device.diagnostics.getSnapshot().text;
-    expect(log).toContain('file_snapshot_changed path="sample.png" stage="scan" check="listing"');
-    expect(log).not.toContain("retry_scheduled");
+    expect(device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_changed", path: "sample.png", stage: "scan", check: "listing",
+    }));
+    expect(device.notices.some(event => event.type === "retry_scheduled")).toBe(false);
     const peer = await setup(undefined, { remote });
     await peer.runtime.pullOnlyOnce();
     expect(await peer.vault.adapter.exists(path)).toBe(false);
@@ -464,15 +470,17 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(await next.vault.adapter.readBytes("note.md")).toEqual(encode("updated"));
     expect(await next.vault.adapter.readBytes(path)).toEqual(encode("new attachment"));
     expect(await next.store.getCursor()).toBe(3);
-    expect(sender.device.diagnostics.getSnapshot().text).toContain(
-      'INFO file_snapshot_reverified path="note.md" stage="scan"',
-    );
-    expect(next.device.diagnostics.getSnapshot().text).toMatch(
-      /INFO file_snapshot_reverified path="note\.md" stage="verify" expectedCtime=\d+ actualCtime=\d+ hashMatched=true/,
-    );
+    expect(sender.device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_reverified", path: "note.md", stage: "scan",
+    }));
+    expect(next.device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_reverified", path: "note.md", stage: "verify",
+      expectedCtime: expect.any(Number), actualCtime: expect.any(Number), hashMatched: true,
+    }));
     for (const { device } of [sender, peer, next]) {
       expect(device.errors).toEqual([]);
-      expect(device.diagnostics.getSnapshot().text).not.toMatch(/file_snapshot_changed|retry_scheduled/);
+      expect(device.snapshots.some(event => event.type === "file_snapshot_changed")).toBe(false);
+      expect(device.notices.some(event => event.type === "retry_scheduled")).toBe(false);
     }
   });
 
@@ -498,10 +506,13 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(2);
     for (const { device } of [sender, peer]) {
       expect(device.errors).toEqual([]);
-      const log = device.diagnostics.getSnapshot().text;
-      if (device === sender.device) expect(log).not.toContain("file_snapshot_reverified");
-      else expect(log).toMatch(/file_snapshot_reverified path="note\.md" stage="(upload|verify)" expectedMtime=\d+ actualMtime=\d+ hashMatched=true/);
-      expect(log).not.toMatch(/file_snapshot_changed|retry_scheduled/);
+      if (device === sender.device) expect(device.snapshots).toEqual([]);
+      else expect(device.snapshots).toContainEqual(expect.objectContaining({
+        type: "file_snapshot_reverified", path: "note.md", stage: expect.stringMatching(/^(upload|verify)$/),
+        expectedMtime: expect.any(Number), actualMtime: expect.any(Number), hashMatched: true,
+      }));
+      expect(device.snapshots.some(event => event.type === "file_snapshot_changed")).toBe(false);
+      expect(device.notices.some(event => event.type === "retry_scheduled")).toBe(false);
     }
   });
 
@@ -513,7 +524,9 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     const restore = varyReadMtime(peer.vault, name, encode("other"));
     await peer.runtime.syncOnce(undefined);
     expect(peer.device.errors).toEqual([]);
-    expect(peer.device.diagnostics.getSnapshot().text).toContain('file_snapshot_changed path="note.md" stage="verify" check="content"');
+    expect(peer.device.snapshots).toContainEqual(expect.objectContaining({
+      type: "file_snapshot_changed", path: "note.md", stage: "verify", check: "content",
+    }));
     expect(await adapter.readBytes(name)).toEqual(encode("first"));
     expect(await adapter.readBytes("other.md")).toEqual(encode("other"));
     expect(await peer.store.getCursor()).toBe(1);
@@ -555,7 +568,9 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     }
     if (change === "removal") {
       expect(await edit).toBe("ignored");
-      expect(device.diagnostics.getSnapshot().text).toContain('stage="event" check="missing"');
+      expect(device.snapshots).toContainEqual(expect.objectContaining({
+        type: "file_snapshot_changed", stage: "event", check: "missing",
+      }));
       expect(vault.reads).toEqual([]);
       expect(await store.listDirtyEntries(10)).toEqual([]);
       return;

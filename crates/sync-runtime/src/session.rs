@@ -19,7 +19,7 @@ pub use scope::{FileHost, FileOperation};
 pub use selection::FileSelection;
 
 pub(crate) use replay::SessionResources;
-pub(crate) use scan::history_mutation;
+pub(crate) use scan::{history_mutation, queue_scan_for};
 pub(crate) use uploads::UploadedBlobs;
 
 use crate::{

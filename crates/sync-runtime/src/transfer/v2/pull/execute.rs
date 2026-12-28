@@ -19,6 +19,7 @@ pub struct ExpectedFile {
 /// Inputs for a journaled download after earlier moves in the batch have
 /// resolved the physical spelling of the destination.
 pub struct JournalPlan<'a> {
+    pub trace: &'a sync_trace::Scope,
     pub entry_id: &'a str,
     pub expected_hash: Option<&'a str>,
     pub pending_mutation_id: Option<&'a str>,
@@ -72,7 +73,7 @@ pub trait Apply {
     fn event(
         &self,
         file: &FileEvent,
-        status: sync_diagnostics::files::FileStatus<'_>,
+        status: crate::transfer::events::FileStatus<'_>,
     ) -> Result<(), Self::Error>;
     fn conflict(&self, event: &Conflict) -> Result<(), Self::Error>;
 
@@ -137,7 +138,7 @@ async fn begin<A: Apply>(
     let snapshot = snapshot(io.tables(), &app.locks).await?;
     check("pull")?;
     for file in &app.files {
-        io.event(file, sync_diagnostics::files::FileStatus::FileSyncStarted)?;
+        io.event(file, crate::transfer::events::FileStatus::FileSyncStarted)?;
     }
     Ok(snapshot)
 }
@@ -167,7 +168,7 @@ async fn apply<A: Apply>(
     for file in &app.files {
         io.event(
             file,
-            sync_diagnostics::files::FileStatus::FileSyncCompleted {
+            crate::transfer::events::FileStatus::FileSyncCompleted {
                 revision: file.revision,
             },
         )?;
@@ -186,7 +187,7 @@ async fn abort<A: Apply>(
     let notification = app.files.iter().try_for_each(|file| {
         io.event(
             file,
-            sync_diagnostics::files::FileStatus::FileSyncFailed {
+            crate::transfer::events::FileStatus::FileSyncFailed {
                 reason: "apply_failed",
             },
         )
@@ -194,7 +195,14 @@ async fn abort<A: Apply>(
     if progress.started {
         // Restore the store only. Recovery owns any partial changes to vault files.
         let rows = app.locks.entry_ids.iter().cloned().zip(snapshot).collect();
-        if let Err(error) = run(io.tables(), Op::Restore(rows)).await {
+        if let Err(error) = writes::saved(
+            &app.trace,
+            sync_trace::evidence::Subject::default(),
+            sync_trace::evidence::legacy::Store::Rollback,
+            run(io.tables(), Op::Restore(rows)),
+        )
+        .await
+        {
             return ApplyFailure::Interrupted(error.into());
         }
     }

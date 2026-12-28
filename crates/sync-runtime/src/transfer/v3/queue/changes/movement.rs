@@ -5,6 +5,7 @@ use super::{
     resolved,
 };
 use sync_resources::transfer::Direction;
+use sync_trace::evidence::pull::{Method, Pull, SourceCheck};
 use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
@@ -41,6 +42,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     .await?
                     != hash)
         {
+            blocks.pull_state(&state, || Pull::Source(SourceCheck::Changed));
             if change.draft.is_some() {
                 blocks.coordinator.request_rescan();
             }
@@ -78,6 +80,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             } else {
                 false
             };
+            if published || preserve {
+                blocks.pull_state(&state, || Pull::Preserve {
+                    already_saved: published,
+                });
+            }
             (published || preserve).then_some((id, name))
         } else {
             None
@@ -140,6 +147,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             return Ok(Action::recheck(
                 previous.and_then(|r| Rescan::declined(state, r)),
             ));
+        }
+        if copy.is_some() {
+            blocks.pull_state(&state, || Pull::Preserved);
         }
         (self.check)()?;
         if matches!(change.plan, Plan::CarryEdit) {
@@ -242,21 +252,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     return Ok(false);
                 }
                 blocks.check(&paths.source, Direction::Download)?;
-                if matches!(self.change.plan, Plan::Conflict { .. })
-                    && paths.base != paths.source
-                    && paths.source == paths.target
-                {
-                    host.move_aligned_conflict(
-                        &paths.source,
-                        destination,
-                        hash,
-                        self.change.revision,
-                    )
-                    .await
+                let method = if destination.is_none() {
+                    Method::Remove
+                } else if self.change.conflict.is_some() {
+                    Method::MoveToCopy
                 } else {
-                    host.move_checked(&paths.source, destination, hash, self.change.revision)
+                    Method::Move
+                };
+                let write = blocks.writing(state, &paths.source, method, destination);
+                write.verified(
+                    if matches!(self.change.plan, Plan::Conflict { .. })
+                        && paths.base != paths.source
+                        && paths.source == paths.target
+                    {
+                        host.move_aligned_conflict(
+                            &paths.source,
+                            destination,
+                            hash,
+                            self.change.revision,
+                        )
                         .await
-                }
+                    } else {
+                        host.move_checked(&paths.source, destination, hash, self.change.revision)
+                            .await
+                    },
+                )
             })
             .await
     }

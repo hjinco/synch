@@ -1,104 +1,23 @@
 //! Portable scheduler snapshots. No store handles, paths or priority IDs.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum Connection {
-    #[default]
-    Stopped,
-    ReadOnly,
-    Disposed,
-    Starting,
-    Connecting,
-    Live,
-    Reconnecting,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Link {
-    Connect,
-    Connected,
-    Reconnect,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Drain {
-    Immediate,
-    Automatic,
-    Scheduled,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Notice {
-    Silent,
-    Scheduled,
-    Retrying,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Timer {
-    Poll,
-    Periodic,
-    Push,
-    SyncRetry,
-    SnapshotRetry,
-    Reconnect,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Work {
-    Pull,
-    Push,
-    Both,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Settled {
-    Continue,
-    AwaitLocal,
-    Pending,
-    Idle,
-    Done,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum Execution {
-    #[default]
-    Idle,
-    Draining,
-    RetryWait,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum Foreground {
-    #[default]
-    Idle,
-    Listing,
-    Saving,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TurnWorker {
-    Pull,
-    Push,
-    Stop,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Recheck {
-    Skip,
-    Rearm,
-    Scan,
+choices! {
+    #[derive(Default)]
+    Connection {
+        #[default] Stopped, ReadOnly, Disposed, Starting, Connecting, Live, Reconnecting,
+    }
+    Link { Connect, Connected, Reconnect }
+    Drain { Immediate, Automatic, Scheduled }
+    Notice { Silent, Scheduled, Retrying }
+    Timer { Poll, Periodic, Push, SyncRetry, SnapshotRetry, Reconnect }
+    Work { Pull, Push, Both }
+    Settled { Continue, AwaitLocal, Pending, Idle, Done }
+    #[derive(Default)]
+    Execution { #[default] Idle, Draining, RetryWait }
+    #[derive(Default)]
+    Foreground { #[default] Idle, Listing, Saving }
+    TurnWorker { Pull, Push, Stop }
+    Recheck { Skip, Rearm, Scan }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

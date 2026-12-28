@@ -2,6 +2,7 @@
 //! only a client can tell that two different entries claim the same name.
 use super::receipt::Receipt;
 use super::*;
+use crate::execution::projection::Cast;
 use crate::execution::selection::{Marker, PathFilter, checked_markers};
 use sync_core::{
     namespace::claims::{self as decision, Occupant, Plan},
@@ -274,7 +275,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Ok(work) = crate::execution::observation::outgoing(state) else {
             return Ok(false);
         };
-        let claim = Planner::claim(work, || blocks.receipt_valid(pending.created_at));
+        use sync_trace::evidence::push::{CheckAt, Push};
+        let mut retained = None;
+        let claim = Planner::claim(work, || {
+            *retained.insert(blocks.receipt_at(pending, CheckAt::Claim))
+        });
+        blocks.observe_edit(state, || Push::Claim {
+            worker: evidence::worker(work),
+            retained,
+            result: claim.cast(),
+        });
         #[cfg(feature = "test-support")]
         blocks.planned_row(&state.entry_id, claim);
         if claim == Claim::Defer || !state.editable_after_reopen(blocks.version) {

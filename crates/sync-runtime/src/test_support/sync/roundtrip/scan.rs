@@ -144,9 +144,6 @@ impl session::LocalHost for &Device {
         }
         Ok(())
     }
-    fn deleted(&self, _: Vec<String>) -> Result<()> {
-        Ok(())
-    }
 }
 
 impl Device {

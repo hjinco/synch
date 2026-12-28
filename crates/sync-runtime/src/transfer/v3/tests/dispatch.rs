@@ -129,10 +129,10 @@ fn only_a_confirmed_install_can_skip_an_edit_of_the_current_revision() {
     use sync_core::installation::Install;
     let (mut state, row) = create();
     assert_eq!(
-        installation(Some(&state), &row, WIRE),
+        installation(Some(&state), &row, WIRE, |_, _, _, _| {}),
         Ok(Install::Acknowledge)
     );
-    assert!(installation(Some(&state), &row, "other").is_err());
+    assert!(installation(Some(&state), &row, "other", |_, _, _, _| {}).is_err());
     state.remote = Some(row.clone());
     state.base.revision = row.revision;
     state.base.v3.clone_from(&row.v3);
@@ -142,12 +142,12 @@ fn only_a_confirmed_install_can_skip_an_edit_of_the_current_revision() {
     pending.base_v3.clone_from(&row.v3);
     pending.base_hash.clone_from(&row.hash);
     assert_eq!(
-        installation(Some(&state), &row, "other"),
+        installation(Some(&state), &row, "other", |_, _, _, _| {}),
         Ok(Install::Installed)
     );
     let mut different = row.clone();
     different.v3.as_mut().unwrap().content_ref = Some(ContentRef::Block(id(9)));
-    assert!(installation(Some(&state), &different, "other").is_err());
+    assert!(installation(Some(&state), &different, "other", |_, _, _, _| {}).is_err());
 }
 
 #[test]

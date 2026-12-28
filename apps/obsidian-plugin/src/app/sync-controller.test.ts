@@ -11,14 +11,19 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
 import { hashBytes } from "@synch/sync-runtime/content";
 import { InMemoryVaultAdapter, WasmRuntime } from "@synch/sync-runtime/testing";
+import { traceRange } from "@synch/sync-runtime/trace";
+import { checkCopy, digest } from "../adapters/replacements/files";
+import { TraceDatabase } from "../adapters/trace/database";
+import { writerFor } from "../adapters/trace/writer";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
 import { ObsidianVaultConfigSource } from "../adapters/vault-config-source";
 
 import { createTestPlugin } from "../test-support/test-plugin";
+import { traceFrames } from "../adapters/__tests__/trace-frames";
 import { seedStartupNote } from "./__tests__/startup-note";
 import { SyncController } from "./sync-controller";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
 
 const engine = WasmRuntime.prototype;
 
@@ -163,7 +168,8 @@ describe("SyncController", () => {
 
   it("keeps synced photos omitted by Obsidian and records only confirmed scan deletes", async () => {
     const plugin = createTestPlugin();
-    const diagnostics = new InMemorySyncDiagnostics("test");
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    diagnostics.setRecording(true);
     const controller = createController({ plugin, diagnostics });
     await controller.initializeStore("vault-1", new AbortController().signal);
     const store = await createDexieSyncStore(plugin);
@@ -184,12 +190,13 @@ describe("SyncController", () => {
       await plugin.app.vault.adapter.remove("Attachments/photo-0.jpg");
       await controller.syncNow();
       expect(await store.listDirtyEntries()).toMatchObject([{ op: "delete", entryId: "photo-0", baseRevision: 3 }]);
-      expect(diagnostics.getSnapshot().text).toContain(
-        'local_file_queued operation="delete" path="Attachments/photo-0.jpg" source="scan"',
-      );
+      await diagnostics.loadHistory();
+      const rows = diagnostics.getSnapshot().records;
+      expect(rows.some(row => row.event === "local.write" && row.context?.includes("P"))).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain("photo-0.jpg");
     } finally {
       await store.close();
-      await controller.stop();
+      await diagnostics.close(controller.stop());
     }
   });
 
@@ -286,25 +293,204 @@ describe("SyncController", () => {
     await controller.stop();
   });
 
-  it("records a sync failure once before showing the existing error notice", async () => {
-    const diagnostics = new InMemorySyncDiagnostics("test");
+  it("exports a real session without names or contents, including a storage stall and attachment recheck", async () => {
+    const plugin = createTestPlugin();
+    const storage = plugin.app.vault.adapter;
+    const path = "PRIVATE-photo.bin";
+    await storage.write(path, "PRIVATE-bytes");
+    const stat = storage.stat.bind(storage);
+    let clock = 10;
+    vi.spyOn(storage, "stat").mockImplementation(async name => {
+      const current = await stat(name);
+      return current?.type === "file" ? { ...current, ctime: clock++ } : current;
+    });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const append = TraceDatabase.prototype.append;
+    vi.spyOn(TraceDatabase.prototype, "append").mockImplementationOnce(async function (this: TraceDatabase, generation, chunk) {
+      started.resolve();
+      await release.promise;
+      await append.call(this, generation, chunk);
+    });
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    plugin.app.saveLocalStorage("synch.recordSync", true);
+    diagnostics.initialize();
+    const { pull } = mockPeer();
+    const controller = createController({ plugin, diagnostics });
+    try {
+      await started.promise;
+      const stale = diagnostics.capture()!;
+      await controller.initializeStore("PRIVATE-vault", new AbortController().signal);
+      stale.issue("hidden_folder_scan", "unexpected");
+      const hash = await digest(storage, path);
+      await checkCopy(storage);
+      await controller.ensureAutoSyncState();
+      await controller.syncNow();
+      expect(pull).toHaveBeenCalled();
+      const pending = await diagnostics.prepareExport();
+      const chunks = traceFrames(pending.bytes);
+      expect(chunks.filter(chunk => !chunk.durable).length).toBeGreaterThanOrEqual(2);
+      expect(pending.sessions).toBe(2);
+      expect(traceRange(chunks.at(-1)!.bytes).closed).toBe(false);
+      expect(pending.gaps).toBe(0);
+      diagnostics.setRecording(false);
+      const report = await diagnostics.prepareExport();
+      expect(traceRange(traceFrames(report.bytes).at(-1)!.bytes).closed).toBe(true);
+      expect(new TextDecoder().decode(report.bytes)).not.toContain("PRIVATE");
+      await diagnostics.loadHistory();
+      const view = diagnostics.getSnapshot();
+      const text = JSON.stringify(view.records);
+      expect(text).not.toContain("PRIVATE");
+      expect(text).not.toContain("hidden-folder");
+      expect(text).not.toContain(hash!);
+      const checks = view.records.filter(row => row.event === "local.snapshot");
+      expect(checks).toHaveLength(1);
+      expect(checks[0].context).toMatch(/^P[0-9]+ attachment creation-time$/);
+      expect(view.records.some(row => row.event === "begin")).toBe(true);
+    } finally {
+      release.resolve();
+      await diagnostics.close(controller.stop());
+    }
+    await writerFor(plugin).idle();
+    const restarted = new ObsidianSyncDiagnostics(plugin);
+    restarted.initialize();
+    await restarted.loadHistory();
+    expect(restarted.recording).toBe(false);
+    expect(restarted.getSnapshot().records.some(row => row.context?.includes("creation-time"))).toBe(true);
+    expect(traceFrames((await restarted.prepareExport()).bytes).every(chunk => chunk.durable)).toBe(true);
+    await restarted.close();
+  });
+
+  it("reattaches a recording to a fresh epoch when another app clears the vault", async () => {
+    const plugin = createTestPlugin();
+    const second = createTestPlugin();
+    second.app.loadLocalStorage = plugin.app.loadLocalStorage;
+    second.app.saveLocalStorage = plugin.app.saveLocalStorage;
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    const other = new ObsidianSyncDiagnostics(second);
+    const controller = createController({ plugin, diagnostics });
+    try {
+      diagnostics.setRecording(true);
+      const stale = diagnostics.capture()!;
+      const preview = await diagnostics.prepareExport();
+      await other.clear();
+      expect(preview.current()).toBe(false);
+      expect(diagnostics.recording).toBe(true);
+      stale.issue("hidden_folder_scan", "unexpected");
+      diagnostics.capture()!.issue("auto_sync", "unexpected");
+      await diagnostics.loadHistory();
+      const issues = diagnostics.getSnapshot().records.filter(row => row.event === "issue");
+      expect(issues.map(row => row.context)).toEqual(["auto-sync unexpected"]);
+      expect((await diagnostics.prepareExport()).sessions).toBe(2);
+    } finally {
+      await other.close();
+      await diagnostics.close(controller.stop());
+    }
+  });
+
+  it("keeps a burst larger than 128 events in the live view without spurious gaps or duplicates", async () => {
+    const plugin = createTestPlugin();
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    const controller = createController({ plugin, diagnostics });
+    try {
+      diagnostics.setRecording(true);
+      const observer = diagnostics.capture()!;
+      for (let index = 0; index < 200; index++) {
+        observer.snapshot({ type: "file_snapshot_changed", path: "private", stage: "event", check: "missing" });
+      }
+      await diagnostics.loadHistory();
+      const snapshots = () => diagnostics.getSnapshot().records.filter(row => row.event === "local.snapshot");
+      expect(snapshots()).toHaveLength(200);
+      expect(diagnostics.getSnapshot().partial).toBe(false);
+      await diagnostics.prepareExport();
+      expect(snapshots()).toHaveLength(200);
+    } finally {
+      await diagnostics.close(controller.stop());
+    }
+  });
+
+  it("keeps failure notices and status independent of recording across a live toggle", async () => {
+    const plugin = createTestPlugin();
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    const capture = vi.spyOn(diagnostics, "capture");
+    const attach = vi.spyOn(diagnostics, "attachTrace");
     const notifyError = vi.fn();
     vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new Error("sync failed"));
-    const controller = createController({ diagnostics, notifyError });
-    await controller.initializeStore("vault-1", new AbortController().signal);
+    const controller = createController({ plugin, diagnostics, notifyError });
+    diagnostics.initialize();
+    try {
+      await controller.initializeStore("vault-1", new AbortController().signal);
+      await controller.syncNow();
+      expect(controller.getSyncState()).toBe("attention_needed");
+      expect(notifyError).toHaveBeenCalledOnce();
+      expect(attach).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+      diagnostics.setRecording(true);
+      await controller.syncNow();
+      expect(attach).toHaveBeenCalledTimes(1);
+      diagnostics.setRecording(false);
+      await diagnostics.loadHistory();
+      const before = diagnostics.getSnapshot().records;
+      expect(before.some(row => row.context?.includes("auto-sync"))).toBe(true);
+      expect(JSON.stringify(before)).not.toContain("sync failed");
+      await controller.syncNow();
+      expect(notifyError).toHaveBeenCalledTimes(3);
+      expect(diagnostics.getSnapshot().records).toEqual(before);
+    } finally {
+      await diagnostics.close(controller.stop());
+    }
+  });
 
-    await controller.syncNow();
+  it.each(["absent", "throwing"] as const)("still shows rollback and conflict notices with a %s recorder", async mode => {
+    const issue = vi.fn(() => { throw new Error("trace full"); });
+    const notify = vi.fn();
+    const controller = createController({
+      notify,
+      formatRollbackDetectedNotice: event => `Rollback at ${event.localRevision}`,
+      formatSyncConflictNotice: event => `Conflict at ${event.originalPath}`,
+      diagnostics: mode === "absent" ? undefined : {
+        recording: true,
+        onRecordingChange: () => () => {},
+        attachTrace: () => () => {},
+        capture: () => ({ issue, snapshot() {} }),
+      },
+    });
+    try {
+      controller["notifyRollbackDetected"]({ entryId: "private-id", path: "a.md", localRevision: 5, remoteRevision: 2 });
+      controller["notifySyncConflict"]({ op: "upsert", originalPath: "a.md", conflictPath: "b.md" });
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify.mock.calls[0]?.[0]).toBe("Rollback at 5");
+      expect(notify.mock.calls[1]?.[0]).toBe("Conflict at a.md");
+      if (mode === "throwing") expect(issue).toHaveBeenCalledExactlyOnceWith("auto_sync", "rollback_rejected");
+    } finally {
+      await controller.stop();
+    }
+  });
 
-    const snapshot = diagnostics.getSnapshot();
-    expect(snapshot.count).toBe(2);
-    expect(snapshot.text).toContain("sync_started");
-    expect(snapshot.text).toContain("ERROR sync_error");
-    expect(snapshot.text).toContain('name="Error"');
-    expect(snapshot.text).toContain('message="sync failed"');
-    expect(notifyError).toHaveBeenCalledWith(
-      expect.any(Error),
-      "auto_sync",
-    );
+  it("records one classified failure and sends the original error only to the notice", async () => {
+    const plugin = createTestPlugin();
+    const diagnostics = new ObsidianSyncDiagnostics(plugin);
+    diagnostics.setRecording(true);
+    const error = new Error("sync failed: private details");
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(error);
+    const notifyError = vi.fn();
+    const controller = createController({ plugin, diagnostics, notifyError });
+    try {
+      await controller.initializeStore("vault-1", new AbortController().signal);
+      await diagnostics.loadHistory();
+      await controller.syncNow();
+      expect(controller.getSyncState()).toBe("attention_needed");
+      expect(notifyError).toHaveBeenCalledExactlyOnceWith(error, "auto_sync");
+      await diagnostics.loadHistory();
+      const view = diagnostics.getSnapshot();
+      const issues = view.records.filter(row => row.event === "issue");
+      expect(issues).toHaveLength(1);
+      expect(issues[0].context).toContain("auto-sync");
+      expect(JSON.stringify(view.records)).not.toContain(error.message);
+      expect(new TextDecoder().decode((await diagnostics.prepareExport()).bytes)).not.toContain("private details");
+    } finally {
+      await diagnostics.close(controller.stop());
+    }
   });
 
   it.each(["startup", "manual"] as const)(
@@ -708,7 +894,6 @@ function createDeps({
     },
     hasConnectedRemoteVault: () => true,
     hasAuthenticatedSession: () => true,
-    diagnostics: new InMemorySyncDiagnostics("test"),
     compatibility: {
       confirmServer: vi.fn(),
       isSyncBlocked: () => false,

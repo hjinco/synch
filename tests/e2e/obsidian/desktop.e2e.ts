@@ -14,6 +14,46 @@ test("Obsidian keeps the last valid server after an invalid URL and restart", as
   });
 });
 
+test("diagnostics stay opt-in across restart and preview a local archive without sharing it", async ({ electron, screen, app }) => {
+  await launchDesktop(electron, screen);
+  await openDesktopSettings(electron, screen);
+  const open = screen.getByRole("button", "View logs");
+  await open.tap();
+  const modal = electron.locator(".synch-logs-modal");
+  const toggle = electron.locator(".synch-logs-modal .checkbox-container");
+  const recording = electron.locator(".synch-logs-modal .checkbox-container.is-enabled");
+  await expect(modal.getByText("No logs")).toBeVisible();
+  await expect(recording).not.toBeVisible();
+  await toggle.tap();
+  const enabled = modal.getByText("Recording enabled");
+  await expect(enabled).toBeVisible();
+  await enabled.tap();
+  await expect(modal.getByText(/"startup": "recording-resumed"/)).toBeVisible();
+  await app.restart();
+  await openDesktopSettings(electron, screen);
+  await open.tap();
+  await expect(recording).toBeVisible();
+  await expect(modal.getByText("Sync engine ready")).toBeVisible();
+  await toggle.tap();
+  await expect(recording).not.toBeVisible();
+  expect(await screen.getByText(/Recording stopped but may resume/).isVisible()).toBe(false);
+  await screen.getByPlaceholder("Search logs").fill("recording-resumed");
+  await expect(enabled).toBeVisible();
+  await expect(modal.getByText("Sync engine ready")).not.toBeVisible();
+  await screen.getByRole("button", "Export…").tap();
+  await expect(modal.getByText(/All sessions .*No paths or file contents/)).toBeVisible();
+  await expect(screen.getByRole("button", "Save .synctrace")).toBeVisible();
+  await screen.getByRole("button", "Clear logs").tap();
+  await screen.getByRole("button", /Delete all local logs/).tap();
+  await expect(modal.getByText("No logs")).toBeVisible();
+  await expect(screen.getByRole("button", "Save .synctrace")).not.toBeVisible();
+  await app.restart();
+  await openDesktopSettings(electron, screen);
+  await open.tap();
+  await expect(modal.getByText("No logs")).toBeVisible();
+  await expect(recording).not.toBeVisible();
+});
+
 test("Obsidian opens the same conflict comparison from a note and its file menu", async ({ electron, screen, app }) => {
   const vault = await launchDesktop(electron, screen, "conflict");
   await expect(screen.getByText("Smoke")).toBeVisible();

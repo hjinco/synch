@@ -2,7 +2,6 @@ import { hostTimers } from "@synch/sync-transport/platform";
 import type { SyncContentRuntime } from "../content/runtime";
 import { webCryptoHost } from "../crypto/web-crypto";
 import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "./events";
-import type { SyncDiagnosticEvent } from "../diagnostics/types";
 import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
 import { rejection } from "../transport/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
@@ -24,27 +23,21 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
   const vault = deps.vaultAdapter;
   const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob" | "transferV3"> = new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();
-  const events = {
-    record: (event: SyncDiagnosticEvent) => deps.diagnostics.record(event),
-    ...(deps.diagnostics.recordFormatted && { recordFormatted: deps.diagnostics.recordFormatted.bind(deps.diagnostics) }),
-    flush: async () => { await deps.diagnostics.flush?.(); },
-  };
   const lookupFile = vault.lookupFile?.bind(vault);
   return {
     ...webCryptoHost,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     uuid: () => crypto.randomUUID(),
     now: () => Date.now(),
-    ...fileReads(vault, contentRuntime, vault, lookupFile, deps.diagnostics),
+    ...fileReads(vault, contentRuntime, vault, lookupFile, deps.trace),
     yieldUpload: createScanYield(),
     yieldBatch: createBatchYield(),
     ...vaultFiles(vault),
     splitJournal,
-    ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
+    ...listing({ contentRuntime, scanner: vault, trace: deps.trace }, () => deps.vaultConfigSource.listFiles()),
     openEvent: (file: ChangedFile, path: string) =>
-      openEvent({ contentRuntime, vaultAdapter: vault, diagnostics: deps.diagnostics }, file, path),
-    uploadEvents: events,
-    downloadEvents: events,
+      openEvent({ contentRuntime, vaultAdapter: vault, trace: deps.trace }, file, path),
+    onFileSync: deps.onFileSync,
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,
     blobs,
     isUploadError: (error: unknown) => error instanceof SyncBlobUploadError,

@@ -6,7 +6,7 @@ mod published;
 
 const MOVED: &str = "archive/moved.md";
 
-fn interrupt(client: &Client, before_write: bool) -> Client {
+pub(super) fn interrupt(client: &Client, before_write: bool) -> Client {
     client.writer().compare_bytes.set(true);
     client.0.server.page(34, true);
     let (point, count) = if before_write {

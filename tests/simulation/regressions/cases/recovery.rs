@@ -110,6 +110,24 @@ fn a_crash_before_commit_retries_with_the_same_identity() -> Result<()> {
 }
 
 #[test]
+fn an_interrupted_commit_with_a_later_save_recovers_both_revisions_in_one_sync() -> Result<()> {
+    let (mut world, id) = queued_upload(true)?;
+    world.cancel_upload(0, UploadStage::Commit)?;
+    let (cursor, uploads, commits) = world.writes();
+    world.write_unnoticed(0, NOTE, b"later save");
+    world.reopen(0)?;
+    world.sync_once(0)?;
+    // The original request already owns its uploaded bytes. Only the
+    // later save may allocate another upload or a new mutation.
+    assert_eq!(world.writes(), (cursor + 2, uploads + 1, commits + 2));
+    world.expect_revision(0, &id, 3, Some(NOTE))?;
+    world.pull(1)?;
+    world.expect_histories(&[(NOTE, b"later save", &id)])?;
+    world.expect_revision(1, &id, 3, Some(NOTE))?;
+    Ok(())
+}
+
+#[test]
 fn a_newer_download_supersedes_an_interrupted_installation() -> Result<()> {
     for fault in [Fault::NetworkError, Fault::WriteError, Fault::AfterWrite] {
         let (mut world, id) = published()?;

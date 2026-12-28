@@ -322,7 +322,8 @@ impl WritePlan {
                 io.yield_if_needed().await?;
             }
             before_write()?;
-            io.local().commit(op).await?;
+            crate::local::evidence::commit(io.local(), watch.coordinator().trace(), op, true)
+                .await?;
         }
         if let Some((vault, entries)) = watch.moves_to_prune(&self.resources.entries) {
             before_write()?;

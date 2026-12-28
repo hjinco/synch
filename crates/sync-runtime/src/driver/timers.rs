@@ -1,8 +1,10 @@
 //! Platform registrations may fire synchronously during cancellation or
 //! registration. Host callbacks never run while the planner is borrowed.
+use crate::execution::projection::Cast;
 use std::{cell::RefCell, rc::Rc};
 pub use sync_core::planner::control::time::Timer;
 use sync_core::planner::control::time::{Alarm, Gates, Timers as Registrations, Update};
+use sync_trace::{Fire, HostEvent, Observer};
 
 /// The owner also distinguishes equal numeric registrations in two vaults.
 #[derive(Clone)]
@@ -33,28 +35,63 @@ pub trait Clock {
 pub struct Timers {
     owner: Rc<()>,
     registrations: RefCell<Registrations<CancelTimer>>,
+    observer: RefCell<Observer>,
 }
 
 impl Timers {
+    pub(super) fn set_observer(&self, observer: Observer) {
+        self.observer.replace(observer);
+    }
     pub(crate) fn accept(&self, tick: Tick) -> Option<Timer> {
-        if !Rc::ptr_eq(&self.owner, &tick.owner) {
-            return None;
+        let own = Rc::ptr_eq(&self.owner, &tick.owner);
+        let result = own
+            .then(|| self.registrations.borrow_mut().fire(tick.alarm))
+            .flatten();
+        self.observer.borrow().note(|| HostEvent::Fire {
+            timer: tick.alarm.timer.cast(),
+            registration: tick.alarm.registration(),
+            outcome: if !own {
+                Fire::Foreign
+            } else if result.is_some() {
+                Fire::Accepted
+            } else {
+                Fire::Superseded
+            },
+        });
+        result
+    }
+    fn canceling(&self, matches: impl Fn(Timer) -> bool) {
+        let observer = self.observer.borrow();
+        if observer.is_enabled() {
+            for alarm in self
+                .registrations
+                .borrow()
+                .alarms()
+                .filter(|a| matches(a.timer))
+            {
+                observer.observe(HostEvent::Cancel {
+                    timer: alarm.timer.cast(),
+                    registration: alarm.registration(),
+                });
+            }
         }
-        self.registrations.borrow_mut().fire(tick.alarm)
     }
     pub(crate) fn cancel(&self, timer: Timer) {
+        self.canceling(|t| t == timer);
         let pending = self.registrations.borrow_mut().cancel(timer);
         if let Some(cancel) = pending {
             cancel();
         }
     }
     pub(super) fn cancel_store_work(&self) {
+        self.canceling(|t| t != Timer::Poll);
         let handles = self.registrations.borrow_mut().replace_store();
         for cancel in handles {
             cancel();
         }
     }
     pub(super) fn cancel_all(&self) {
+        self.canceling(|_| true);
         let handles = self.registrations.borrow_mut().stop();
         for cancel in handles {
             cancel();
@@ -92,7 +129,15 @@ impl Timers {
     }
 
     pub fn set(&self, clock: &impl Clock, timer: Timer, delay: Option<f64>) {
+        self.canceling(|t| t == timer);
         let (old, next) = self.registrations.borrow_mut().replace(timer, delay);
+        if let Some(alarm) = next {
+            self.observer.borrow().note(|| HostEvent::Arm {
+                timer: timer.cast(),
+                registration: alarm.registration(),
+                delay_ms: alarm.delay_ms.into(),
+            });
+        }
         if let Some(cancel) = old {
             cancel();
         }

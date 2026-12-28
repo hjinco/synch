@@ -109,10 +109,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     if count == 1 {
                         return Ok(vec![self.write_set(jobs).await]);
                     }
-                    let Some(jobs) = store::Plan::try_commit_push(self.tables, jobs)
-                        .await
-                        .map_err(Into::into)?
-                    else {
+                    let transaction =
+                        evidence::store::Transaction::begin(self.coordinator.trace(), &jobs);
+                    let result = store::Plan::try_commit_push(self.tables, jobs).await;
+                    transaction.finish(result.as_ref().ok().map(Option::is_none));
+                    let Some(jobs) = result.map_err(Into::into)? else {
                         return Ok(vec![Ok(true); count]);
                     };
                     // A failed compare-and-swap commits nothing. Retry the same

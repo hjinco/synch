@@ -4,7 +4,7 @@ use crate::session::Run;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::dispatch::{Inspection, Kind, Rename, Source};
 use sync_runtime::local::events::{Change, Outcome};
-use sync_runtime::session::events::{EventHost, QueuedEvent, submit};
+use sync_runtime::session::events::{EventHost, submit};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -134,9 +134,6 @@ impl EventHost for Run {
                 ))
             })
             .await
-    }
-    fn record(&self, event: &QueuedEvent<'_>) -> Result<(), JsValue> {
-        self.app.record(event)
     }
     fn notify(&self) -> Result<(), JsValue> {
         self.notify_local()

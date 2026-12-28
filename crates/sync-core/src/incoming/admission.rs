@@ -26,7 +26,30 @@ pub enum Admission {
     Inspect,
 }
 
-pub fn admit(record: Option<Record>, deleted: bool, read_only: bool) -> Admission {
+/// Admission needs presence only. Exact revisions stay in Record for
+/// the separate progress check after replaying a pending installation.
+#[derive(Clone, Copy)]
+pub struct Input {
+    pub base: bool,
+    pub remote_known: bool,
+    pub local_known: bool,
+    pub pending: Pending,
+    pub restore: bool,
+}
+
+impl Record {
+    pub fn input(self) -> Input {
+        Input {
+            base: self.base > 0,
+            remote_known: self.remote_known,
+            local_known: self.local_known,
+            pending: self.pending,
+            restore: self.restore_intent,
+        }
+    }
+}
+
+pub fn admit(record: Option<Input>, deleted: bool, read_only: bool) -> Admission {
     // An unknown ID cannot authorize removing a file at the same spelling.
     let Some(record) = record else {
         return Admission::Finish(if deleted {
@@ -42,10 +65,10 @@ pub fn admit(record: Option<Record>, deleted: bool, read_only: bool) -> Admissio
         // clearing the request or assuming this replica installed a file.
         Pending::Clean
             if deleted
-                && record.base == 0
+                && !record.base
                 && !record.remote_known
                 && !record.local_known
-                && record.restore_intent =>
+                && record.restore =>
         {
             Admission::Finish(Finish::Done)
         }

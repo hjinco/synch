@@ -12,6 +12,32 @@ use sync_core::scan::transfer::{self, Action, Protection, Setting, Side};
 use sync_vault_store::{Row, StateRow, read};
 
 impl Entry {
+    pub(super) fn baseline(&self, trace: &sync_trace::Scope, protected: bool) {
+        use sync_trace::evidence::{Local, Subject};
+        let path = self
+            .local
+            .as_ref()
+            .and_then(|row| row.path.as_deref())
+            .or_else(|| self.remote.as_ref()?.path.as_deref());
+        trace.local(
+            Subject {
+                path,
+                ..Subject::file(&self.entry_id)
+            },
+            Local::Baseline {
+                local: self.local.is_some(),
+                remote: self.remote.is_some(),
+                dirty: self.dirty.is_some(),
+                blocked: None,
+                view: if protected {
+                    sync_trace::evidence::View::BeforeProtection
+                } else {
+                    sync_trace::evidence::View::Scan
+                },
+            },
+        );
+    }
+
     fn has_v3(&self) -> bool {
         self.base_is_v3
             || self.remote.as_ref().is_some_and(|r| r.v3.is_some())
@@ -150,12 +176,17 @@ pub(super) async fn protect_transfers<S: Scan>(
         let queued = pending
             .and_then(|s| s.dirty.as_ref())
             .is_some_and(|p| p.queued_v2());
-        match e.projection().protection(
+        let protection = e.projection().protection(
             protect_legacy,
             protect_legacy && watch.recovery_pending(&e.entry_id),
             queued,
             e.installed(),
-        ) {
+        );
+        // Ordinary rows are captured by the existing batched selection pass.
+        if protection != Protection::Scan && watch.coordinator().trace().enabled() {
+            e.baseline(watch.coordinator().trace(), true);
+        }
+        match protection {
             Protection::HideLegacy => {
                 // A save or disappearance cannot tell us if a previous commit
                 // succeeded. The upgrade path checks the live bytes under lock.

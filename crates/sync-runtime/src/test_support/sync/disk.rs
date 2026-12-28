@@ -307,9 +307,9 @@ impl Apply for Disk {
     fn event(
         &self,
         file: &FileEvent,
-        status: sync_diagnostics::files::FileStatus<'_>,
+        status: crate::transfer::events::FileStatus<'_>,
     ) -> Result<()> {
-        use sync_diagnostics::files::FileStatus::*;
+        use crate::transfer::events::FileStatus::*;
         match status {
             FileSyncStarted => {
                 if let Some(body) = self.edits.save_on_start.take() {

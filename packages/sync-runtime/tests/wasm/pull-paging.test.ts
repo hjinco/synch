@@ -6,7 +6,7 @@ import { createDeferred } from "../support/clock/deferred";
 import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { testFile } from "../support/fixtures/sync";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import type { TransferStage } from "../support/vault";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import {
   createPullService,
@@ -17,53 +17,57 @@ import {
 } from "../support/scenarios/pull";
 
 describe("Pull paging", () => {
-  it("persists the start before downloading and reports a failed preparation once", async ({ store }) => {
+  it("starts downloading while an observer is blocked and reports a failed preparation once", async ({ store }) => {
     const session = await remotePage(1, [{ ...testFile("note", "note.md"), text: "body" }]);
     const page = await session.listEntryStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 100 });
     page.entries[0].blobSize = 10 * 1024 ** 2;
     const started = createDeferred();
     const checkpoint = createDeferred();
-    const diagnostics = Object.assign(new InMemorySyncDiagnostics("test"), {
-      flush() { started.resolve(); return checkpoint.promise; },
-    });
+    const stages: TransferStage[] = [];
+    async function onTransferStage(event: TransferStage) {
+      stages.push(event);
+      if (event.stage === "download" && event.status === "started") {
+        started.resolve();
+        await checkpoint.promise;
+      }
+    }
     const failure = new Error("download interrupted");
     const downloadBlob = vi.fn(async () => { throw failure; });
     const onFileSyncFailed = vi.fn();
     const contentRuntime = createTestContentRuntime({ maxBytesInFlight: 1 });
     const service = createPullService(store, createVaultAdapter(), {
-      contentRuntime, diagnostics, blobClient: { downloadBlob }, onFileSyncFailed,
+      contentRuntime, onTransferStage, blobClient: { downloadBlob }, onFileSyncFailed,
     });
     const pull = service.pullOnce({ listEntryStates: async () => page });
     await started.promise;
-    expect(diagnostics.getSnapshot().text).toContain('stage="download" status="started"');
-    expect(downloadBlob).not.toHaveBeenCalled();
-    checkpoint.resolve();
+    expect(stages).toContainEqual(expect.objectContaining({ stage: "download", status: "started" }));
     await expect(pull).rejects.toBe(failure);
+    expect(downloadBlob).toHaveBeenCalledOnce();
+    checkpoint.resolve();
     // A JS file read shares the reservation pool with the failed Wasm download.
     await contentRuntime.hashFile(1, async () => new Uint8Array(1));
-    expect(diagnostics.getSnapshot().text).toContain('stage="download" status="failed"');
+    expect(stages).toContainEqual(expect.objectContaining({ stage: "download", status: "failed" }));
     expect(onFileSyncFailed).toHaveBeenCalledExactlyOnceWith({
       operation: "upsert", path: "note.md", reason: "prepare_failed",
     });
   });
 
-  it("replans local edits without reporting failure and keeps the original download error if logging fails", async ({ store }) => {
+  it("replans local edits without reporting failure and keeps the original download error if the stage callback fails", async ({ store }) => {
     const session = await remotePage(1, [{ ...testFile("note", "note.md"), text: "body" }]);
     const failure = new Error("download failed");
     const downloadBlob = vi.fn()
       .mockRejectedValueOnce(new LocalFilesChangedError(["note.md"]))
       .mockRejectedValueOnce(failure);
-    const diagnostics = new InMemorySyncDiagnostics("test");
     const onFileSyncFailed = vi.fn();
     let failedStages = 0;
-    vi.spyOn(diagnostics, "record").mockImplementation(event => {
-      if (event.type === "file_transfer_stage" && event.status === "failed") {
-        failedStages++;
-        throw new Error("log unavailable");
-      }
-    });
     const service = createPullService(store, createVaultAdapter(), {
-      diagnostics, blobClient: { downloadBlob }, onFileSyncFailed,
+      onTransferStage(event) {
+        if (event.status === "failed") {
+          failedStages++;
+          throw new Error("stage callback failed");
+        }
+      },
+      blobClient: { downloadBlob }, onFileSyncFailed,
     });
     await expect(service.pullOnce(session)).rejects.toBe(failure);
     expect(failedStages).toBe(2);
@@ -143,9 +147,9 @@ describe("Pull paging", () => {
     ]);
     const client = await encryptedBlobs({ "blob-1": "hello world", "blob-2": "blob content" });
 
-    const diagnostics = new InMemorySyncDiagnostics("test");
+    const steps: TransferStage[] = [];
     const service = createPullService(store, adapter, {
-      diagnostics,
+      onTransferStage: event => steps.push(event),
       blobClient: client,
       setSyncProgress: progress => {
         if (progress?.direction === "pull") progressUpdates.push(progress);
@@ -159,14 +163,12 @@ describe("Pull paging", () => {
     });
 
     await service.pullOnce(session);
-    const steps = diagnostics.getSnapshot().text.split("\n")
-      .filter((line) => line.includes("file_transfer_stage"));
-    const ids = new Set(steps.map((line) => line.match(/operationId=(\d+)/)?.[1]));
+    const ids = new Set(steps.map(step => step.operationId));
     expect(ids.size).toBe(2);
     for (const id of ids) {
-      const operation = steps.filter((line) => line.includes(`operationId=${id} `));
-      expect(operation.join("\n")).toContain("sizeBytes=");
-      expect(operation.map((line) => line.match(/stage="(\w+)" status="(\w+)"/)?.slice(1))).toEqual(
+      const operation = steps.filter(step => step.operationId === id);
+      expect(operation.some(step => typeof step.sizeBytes === "number")).toBe(true);
+      expect(operation.map(step => [step.stage, step.status])).toEqual(
         ["download", "decrypt", "verify", "write"].flatMap((stage) => [[stage, "started"], [stage, "completed"]]),
       );
     }

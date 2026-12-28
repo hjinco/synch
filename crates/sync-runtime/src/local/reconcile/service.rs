@@ -1,10 +1,11 @@
 use super::*;
-use crate::execution::coordinator::Watch;
+use crate::execution::{coordinator::Watch, projection::Cast};
 use crate::{
     execution::mutation::{self, Edit, Writer},
     local::{self, events::Events},
 };
 use sync_core::scan::{Absence, Change, Matches, Observed};
+use sync_trace::evidence::{Local, Subject};
 use sync_vault_store::{Pending, ReconcileState, Row, Update, read};
 
 #[derive(Deserialize)]
@@ -65,7 +66,7 @@ pub struct Summary {
     #[serde(skip)]
     pub deferred_reads: bool,
     pub files_queued_for_upsert: usize,
-    pub queued_deletes: Vec<String>,
+    pub queued_deletes: usize,
     #[serde(skip)]
     pub canceled_deletes: Vec<(String, String)>,
 }
@@ -158,7 +159,8 @@ pub(crate) async fn attempt<S: Scan>(
     check: impl Fn() -> Result<(), S::Error>,
     writing: impl Fn(),
 ) -> Result<Summary, S::Error> {
-    let mut exclusions = selection::Exclusions::default();
+    let trace = watch.coordinator().trace();
+    let mut exclusions = selection::Exclusions::new(trace);
     let mut files = observation::list(io, rules, &mut exclusions, &check).await?;
     #[cfg(feature = "test-support")]
     io.phase("loadEntriesMs")?;
@@ -209,6 +211,7 @@ pub(crate) async fn attempt<S: Scan>(
         options.concurrency,
         &check,
         &mut possible_rename,
+        trace,
     )
     .await?;
     let reserved = owners.recover_moves(&entries, &requested, &hashes, possible_rename, &watch);
@@ -332,7 +335,22 @@ impl Snapshot<'_> {
                 reserved: reserved.get(path).copied(),
                 owned: existing.is_some() || current.is_some(),
             };
-            let renamed = match matches.observe(&hash, observed) {
+            let trace = watch.coordinator().trace();
+            let decision = if trace.enabled() {
+                let candidate = matches.has_candidate(&hash);
+                let decision = observed.decide(|| candidate);
+                trace.local(
+                    Subject {
+                        file: existing.or(current).map(|row| row.entry_id.as_str()),
+                        ..Subject::path(path)
+                    },
+                    crate::local::evidence::change(observed, candidate, &decision),
+                );
+                decision
+            } else {
+                matches.observe(&hash, observed)
+            };
+            let renamed = match decision {
                 Change::Ignore => continue,
                 Change::Refresh => {
                     let row = existing.unwrap();
@@ -404,7 +422,17 @@ impl Snapshot<'_> {
         }
         drop(pending);
 
-        missing(io, entries, &owners, &matches, now, changes, summary).await
+        missing(
+            io,
+            entries,
+            &owners,
+            &matches,
+            now,
+            changes,
+            summary,
+            watch.coordinator().trace(),
+        )
+        .await
     }
 }
 
@@ -416,16 +444,33 @@ async fn missing<S: Scan>(
     now: f64,
     changes: &mut Changes,
     summary: &mut Summary,
+    trace: &sync_trace::Scope,
 ) -> Result<(), S::Error> {
     for &i in &owners.missing {
         let e = &entries[i];
         let draft = e.local.as_ref().filter(|l| l.v3.is_some());
-        match matches.absent(
-            i,
-            owners.deleted_moves.contains(&i),
-            server_backed(e.remote.as_ref()),
-            draft.is_some(),
-        ) {
+        let moved = owners.deleted_moves.contains(&i);
+        let published = server_backed(e.remote.as_ref());
+        let reused = matches.reused(i);
+        let possible_rename = matches.possible_rename();
+        let decision = Absence::decide(reused, possible_rename, moved, published, draft.is_some());
+        if trace.enabled() {
+            trace.local(
+                Subject {
+                    path: e.local.as_ref().and_then(|r| r.path.as_deref()),
+                    ..Subject::file(&e.entry_id)
+                },
+                Local::Missing {
+                    reused,
+                    possible_rename,
+                    moved,
+                    published,
+                    draft: draft.is_some(),
+                    result: decision.cast(),
+                },
+            );
+        }
+        match decision {
             Absence::Keep => continue,
             Absence::Delete => {
                 let path = e
@@ -443,7 +488,7 @@ async fn missing<S: Scan>(
                 .await?;
                 update.local.updated_at = now;
                 changes.push(update.into());
-                summary.queued_deletes.push(path.to_owned());
+                summary.queued_deletes += 1;
             }
             Absence::CancelCreate => {
                 let local = draft.unwrap();

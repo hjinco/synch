@@ -30,6 +30,18 @@ impl Replica {
     pub fn state_dir(&self) -> &Path {
         &self.dir
     }
+
+    // This marker is local to a single replica. No directory identity or
+    // cross-replica identifier is stored in a trace or exported to support.
+    pub(crate) fn trace_marker(&self) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let tag = Sha256::new()
+            .chain_update(self.id.as_bytes())
+            .chain_update(self.directory_id.as_bytes())
+            .finalize();
+        self.dir.join(format!("trace.scope-{tag:x}"))
+    }
+
     pub fn open(&self, server: &str, remote: &str) -> Result<Store> {
         let store = Store::open(self, server, remote, false)?;
         // A disconnect can commit between lookup and acquiring the writer lock.
@@ -193,6 +205,15 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn trace_marker_exists(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_file() && m.len() == 0 => Ok(true),
+        Ok(_) => Err(Error::Local("Invalid trace scope marker".into())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(crate) fn check_file(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
         Ok(m) if m.is_file() => Ok(()),
@@ -282,15 +303,59 @@ impl AppData {
         let Some(dir_id) = directory_id(&root, false)? else {
             return Ok(None);
         };
+        self.lookup_id(&dir_id)?
+            .map(|id| self.replica(root, dir_id, id))
+            .transpose()
+    }
+
+    fn lookup_id(&self, dir_id: &str) -> Result<Option<String>> {
         let path = self.registry_path()?;
         if !path.try_exists()? {
             return Ok(None);
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         check_version(&db, 1)?;
-        let id = registered_id(&db, &dir_id)?;
-        id.map(|id| self.replica(root, dir_id, id)).transpose()
+        registered_id(&db, dir_id)
     }
+
+    /// Forget recordings for this physical directory, including previously
+    /// disconnected replicas. A marker grants only deletion, never access
+    /// to a key, a sync store, or another replica's exported history.
+    pub fn clear_traces(&self, path: &Path) -> Result<()> {
+        let root = self.vault_root(path)?;
+        let Some(dir_id) = directory_id(&root, false)? else {
+            return Err(Error::Local("No local replica".into()));
+        };
+        let active = self.lookup_id(&dir_id)?;
+        let vaults = self.0.join("vaults");
+        if !vaults.symlink_metadata()?.is_dir() {
+            return Err(Error::Local("Invalid replica directory".into()));
+        }
+        let mut found = false;
+        for entry in fs::read_dir(vaults)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Ok(replica) = self.replica(root.clone(), dir_id.clone(), name.to_owned()) else {
+                continue;
+            };
+            if name != replica.id.to_string() {
+                continue;
+            }
+            if active.as_deref() == Some(name) || trace_marker_exists(&replica.trace_marker())? {
+                replica.clear_trace()?;
+                found = true;
+            }
+        }
+        if !found {
+            return Err(Error::Local("No local replica or recording".into()));
+        }
+        Ok(())
+    }
+
     /// Initialize a store before publishing its registration. Contending clients
     /// serialize the short registration transaction and reuse the committed ID.
     pub fn connect(&self, path: &Path, server: &str, remote: &str) -> Result<(Replica, Store)> {
@@ -422,6 +487,55 @@ mod tests {
             })
             .unwrap();
         replica.data.credentials().unwrap()
+    }
+
+    #[test]
+    fn clear_includes_retired_recordings_only_for_this_directory() {
+        use crate::trace::Recording;
+        use sync_trace::archive::Archive;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let data = AppData::at(dir.path()).unwrap();
+        let empty = Archive::default().finish().unwrap();
+        let record = |replica: &Replica| {
+            let log = Recording::open(replica, [1, 2, 3]).unwrap();
+            log.startup(sync_trace::Startup::StoreFailed);
+            assert!(log.finish());
+            assert_ne!(replica.export_trace().unwrap(), empty);
+        };
+        let (unrelated, _) = data.connect(other.path(), "server", "a").unwrap();
+        record(&unrelated);
+        let (first, _) = data.connect(root.path(), "server", "a").unwrap();
+        assert!(!first.trace_marker().exists());
+        record(&first);
+        first.disconnect(&save_key(&first, "server", "a")).unwrap();
+        assert!(data.lookup(root.path()).unwrap().is_none());
+        data.clear_traces(root.path()).unwrap();
+        assert_eq!(first.export_trace().unwrap(), empty);
+        let (same, _) = data.connect(root.path(), "server", "a").unwrap();
+        record(&same);
+        same.disconnect(&save_key(&same, "server", "a")).unwrap();
+        let (fresh, _) = data.connect(root.path(), "server", "b").unwrap();
+        assert_ne!(first.id(), fresh.id());
+        assert_eq!(fresh.export_trace().unwrap(), empty);
+        record(&fresh);
+        data.clear_traces(root.path()).unwrap();
+        assert_eq!(first.export_trace().unwrap(), empty);
+        assert_eq!(fresh.export_trace().unwrap(), empty);
+        assert_ne!(unrelated.export_trace().unwrap(), empty);
+        let expected = unrelated.export_trace().unwrap();
+        let forged = data
+            .replica(
+                root.path().into(),
+                first.directory_id.clone(),
+                unrelated.id().to_string(),
+            )
+            .unwrap();
+        fs::create_dir(forged.trace_marker()).unwrap();
+        assert!(data.clear_traces(root.path()).is_err());
+        assert_eq!(unrelated.export_trace().unwrap(), expected);
+        assert_eq!(data.lookup(root.path()).unwrap().unwrap().id(), fresh.id());
     }
 
     #[test]

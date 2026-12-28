@@ -2,7 +2,11 @@
 //! snapshot regardless of the order in which hash workers finish.
 use super::*;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use sync_core::planner::{Planner, push::Read};
+use sync_core::planner::push::Read;
+use sync_trace::{
+    Scope,
+    evidence::{Local, ReadResult, Subject},
+};
 
 pub(super) async fn list<S: Scan>(
     io: &S,
@@ -28,6 +32,10 @@ pub(super) async fn list<S: Scan>(
                 // was disabled. The live policy owns the final decision.
                 if source == FileSource::Vault || rules.included(&file.path)? {
                     files.insert(file);
+                } else {
+                    exclusions
+                        .trace
+                        .local(Subject::path(&file.path), Local::Rule { included: false });
                 }
             }
         }
@@ -46,6 +54,7 @@ pub(super) async fn observe<S: Scan>(
     concurrency: usize,
     check: &impl Fn() -> Result<(), S::Error>,
     possible_rename: &mut bool,
+    trace: &Scope,
 ) -> Result<(Vec<Listed>, Vec<String>, Summary), S::Error> {
     let mut summary = Summary::default();
     let mut requested = vec![];
@@ -62,7 +71,11 @@ pub(super) async fn observe<S: Scan>(
                 .is_some()
                 && !io.recheck_snapshot(&file.path)
         };
-        match Planner::read_source(source, cached, || io.can_hash(&file)) {
+        let subject = Subject {
+            file: existing.map(|row| row.entry_id.as_str()),
+            ..Subject::path(&file.path)
+        };
+        match crate::local::evidence::read(trace, subject, source, cached, || io.can_hash(&file)) {
             Read::Cached => {}
             Read::Hash => requested.push(file),
             Read::Defer { possible_move } => *possible_rename |= possible_move,
@@ -70,7 +83,7 @@ pub(super) async fn observe<S: Scan>(
     }
     #[cfg(feature = "test-support")]
     io.phase("hashingMs")?;
-    let hashes = hashes(io, &requested, concurrency, check).await?;
+    let hashes = hashes(io, &requested, concurrency, check, trace).await?;
     check()?;
     // Keep unstable names in the listing, but out of every hash-based
     // match. Like an unreadable new file, one may hide an offline rename.
@@ -93,6 +106,7 @@ async fn hashes<S: Scan>(
     files: &[Listed],
     limit: usize,
     check: &impl Fn() -> Result<(), S::Error>,
+    trace: &Scope,
 ) -> Result<Vec<Option<String>>, S::Error> {
     let budget = &io.budget();
     let mut results = vec![None; files.len()];
@@ -120,9 +134,30 @@ async fn hashes<S: Scan>(
         };
         // A failed read must not release the snapshot while sibling reads still run.
         match result {
-            Ok(hash) => results[index] = Some(hash),
-            Err(e) if io.defer_hash(&e) => (),
+            Ok(hash) => {
+                trace.local(
+                    Subject::path(&files[index].path),
+                    Local::Hash {
+                        result: ReadResult::Verified,
+                    },
+                );
+                results[index] = Some(hash);
+            }
+            Err(e) if io.defer_hash(&e) => {
+                trace.local(
+                    Subject::path(&files[index].path),
+                    Local::Hash {
+                        result: ReadResult::Deferred,
+                    },
+                );
+            }
             Err(e) => {
+                trace.local(
+                    Subject::path(&files[index].path),
+                    Local::Hash {
+                        result: ReadResult::Failed,
+                    },
+                );
                 failure.get_or_insert(e);
             }
         }

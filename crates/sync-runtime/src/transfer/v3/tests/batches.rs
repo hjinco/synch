@@ -47,6 +47,9 @@ impl Uploads {
     ) -> Result<BatchReply, String> {
         self.commits.borrow_mut().push(items.len());
         let fault = self.commit_fault.take();
+        if fault == Some("outer_quota") {
+            return Err("quota_exceeded".into());
+        }
         let mut results = vec![];
         for (i, item) in items.iter().enumerate() {
             let m = serde_json::to_value(item).unwrap();
@@ -117,6 +120,9 @@ impl Uploads {
             return std::future::pending().await;
         }
         results.reverse();
+        if fault == Some("late") {
+            client.stages().unwrap().invalidate();
+        }
         Ok(BatchReply { results })
     }
 
@@ -594,7 +600,8 @@ fn ambiguous_acknowledgements_keep_only_unconfirmed_upload_commits_and_the_curso
         "stale_wrong_base",
     ] {
         let server = Rc::default();
-        let client = uploader(&server, 3);
+        let mut client = uploader(&server, 3);
+        let trace = client.start_trace();
         server.batch_put.commit_fault.set(Some(fault));
         assert!(
             run_ready(queue(&client).push(vec![], || false)).is_err(),
@@ -615,6 +622,33 @@ fn ambiguous_acknowledgements_keep_only_unconfirmed_upload_commits_and_the_curso
             })
             .count();
         assert_eq!(unconfirmed, if fault == "lost" { 3 } else { 1 }, "{fault}");
+        use sync_trace::evidence::{
+            Detail,
+            push::{Push as Step, Reply as Status},
+        };
+        let snapshot = trace.snapshot();
+        let mut pending = std::collections::HashSet::new();
+        let mut accepted = 0;
+        for (_, e) in crate::analysis::evidence(&snapshot) {
+            match e.detail {
+                Detail::Push(Step::Dispatch { batch: true }) => {
+                    assert!(pending.insert(e.submission.unwrap()))
+                }
+                Detail::Push(Step::Response(reply)) => {
+                    assert!(pending.remove(&e.submission.unwrap()));
+                    if reply == Status::Accepted {
+                        accepted += 1
+                    } else if fault == "lost" {
+                        assert_eq!(reply, Status::Unobserved)
+                    } else {
+                        assert_eq!(reply, Status::Invalid)
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(accepted, 3 - unconfirmed);
+        assert!(pending.is_empty());
         // With the original base still current, only the unconfirmed
         // requests need to be replayed. No second body upload is needed.
         server.page(33, false);
@@ -625,6 +659,62 @@ fn ambiguous_acknowledgements_keep_only_unconfirmed_upload_commits_and_the_curso
         assert_eq!(server.commits.borrow().len(), 3 + unconfirmed);
         assert_eq!(client.0.cursor.get(), 33);
         assert_eq!(client.budget().usage().reserved, 0.);
+    }
+}
+
+#[test]
+fn request_failure_and_late_replies_never_claim_member_decisions() {
+    use sync_trace::evidence::{
+        Detail,
+        push::{Push as Step, Rejection, Reply as Status},
+    };
+    for (fault, expected) in [
+        ("outer_quota", Status::NoMemberResult),
+        ("late", Status::Ignored),
+    ] {
+        let server = Rc::default();
+        let mut client = uploader(&server, 3);
+        let trace = client.start_trace();
+        server.batch_put.commit_fault.set(Some(fault));
+        let result = run_ready(queue(&client).push(vec![], || false));
+        if fault == "outer_quota" {
+            assert!(matches!(
+                result.unwrap().stop_reason,
+                Some(crate::driver::StopReason::StorageQuotaExceeded)
+            ));
+        } else {
+            assert!(result.is_err());
+        }
+        let mut errors = 0;
+        let mut members = std::collections::HashSet::new();
+        for (_, e) in crate::analysis::evidence(&trace.snapshot()) {
+            match e.detail {
+                Detail::Push(Step::Response(status)) => {
+                    assert_eq!(status, expected);
+                    assert!(members.insert(e.submission.unwrap()));
+                }
+                Detail::Push(Step::RequestFailure(Rejection::Quota)) => errors += 1,
+                Detail::Push(Step::Rejected(_) | Step::Acknowledged(_)) => {
+                    panic!("unconfirmed dispatch")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(members.len(), 3);
+        assert_eq!(errors, usize::from(fault == "outer_quota"));
+        for n in 2..5 {
+            assert!(
+                client
+                    .0
+                    .tables
+                    .get(&id(n).to_string())
+                    .unwrap()
+                    .state()
+                    .dirty
+                    .unwrap()
+                    .upload_commit()
+            );
+        }
     }
 }
 
@@ -1026,6 +1116,31 @@ fn a_save_in_the_direct_prefix_of_a_mixed_page_can_pass_a_stalled_upload() {
     let usage = budget.usage();
     assert_eq!((usage.reserved, usage.retained, usage.pending), (0., 0., 0));
     assert_eq!(stages.pipeline_usage(), Default::default());
+}
+
+#[test]
+fn losing_the_store_result_does_not_disprove_a_commit() {
+    use crate::test_support::faults::Point;
+    use sync_trace::evidence::{
+        Detail,
+        push::{Journal, Push as Step},
+    };
+    let server = Rc::default();
+    let mut client = uploader(&server, 1);
+    let trace = client.start_trace();
+    client.0.tables.faults.fail(Point::EntryStored, 1);
+    assert!(run_ready(queue(&client).push(vec![], || false)).is_err());
+    assert!(client.state().dirty.unwrap().upload_commit());
+    assert!(server.commits.borrow().is_empty());
+    let snapshot = trace.snapshot();
+    assert!(
+        crate::analysis::evidence(&snapshot)
+            .any(|(_, e)| matches!(e.detail, Detail::Push(Step::Journal(Journal::Unknown))))
+    );
+    assert!(
+        !crate::analysis::evidence(&snapshot)
+            .any(|(_, e)| matches!(e.detail, Detail::Push(Step::Dispatch { .. })))
+    );
 }
 
 #[test]

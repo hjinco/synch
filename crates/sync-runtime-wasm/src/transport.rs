@@ -45,10 +45,7 @@ pub fn blob_path(vault: &JsString, blob: &JsString) -> Result<String, JsValue> {
 
 #[wasm_bindgen(js_name = blobError, unchecked_return_type = "{ code: string, message: string }")]
 pub fn blob_error(
-    #[wasm_bindgen(
-        unchecked_param_type = "import('../diagnostics/types').SyncDiagnosticFileDirection"
-    )]
-    direction: &str,
+    #[wasm_bindgen(unchecked_param_type = "'upload' | 'download'")] direction: &str,
     status: &str,
     error: Option<String>,
     message: Option<String>,

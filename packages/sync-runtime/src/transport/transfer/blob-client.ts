@@ -1,7 +1,6 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
 import { createApiRequestError, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
-import type { SyncDiagnosticFileDirection } from "../../diagnostics/types";
 import { blobError, blobPath } from "../../wasm/bindings.js";
 
 function successful(status: number) {
@@ -66,7 +65,7 @@ export class SyncBlobClient {
   }
 }
 
-function transferError(direction: SyncDiagnosticFileDirection, response: HttpResponseLike) {
+function transferError(direction: "upload" | "download", response: HttpResponseLike) {
   const { status, arrayBuffer } = response;
   const json = arrayBuffer && arrayBuffer.byteLength > CONTROL_LIMIT ? undefined : response.json;
   const fields = json && typeof json === "object" ? json : null;

@@ -69,6 +69,19 @@ impl StoreWatch {
 }
 
 impl Scheduler {
+    pub(crate) fn set_recording(&self, enabled: bool) {
+        let observer = self.schedule.borrow_mut().engine.recording(enabled);
+        self.timers.set_observer(observer);
+    }
+
+    pub(crate) fn observer(&self) -> sync_trace::Observer {
+        self.schedule.borrow().engine.observer()
+    }
+
+    pub(crate) fn snapshot_trace(&self) -> Option<sync_trace::Trace> {
+        self.schedule.borrow().engine.snapshot_trace()
+    }
+
     pub fn active(&self) -> bool {
         self.schedule.borrow().active()
     }

@@ -43,7 +43,9 @@ fn interrupted_batch_prioritizes_recovery_without_losing_new_notifications() {
     let run = schedule.status().generation;
     schedule.queue(Work::Both);
     assert_eq!(schedule.begin_batch(run), Some(Action::Pull));
-    schedule.engine.requeue(Some(vec!["owner".into()]));
+    schedule
+        .engine
+        .requeue(sync_trace::Requeue::Explicit, Some(vec!["owner".into()]));
     assert_eq!(
         schedule.begin_batch(run),
         Some(Action::Push {
@@ -81,7 +83,7 @@ fn late_completion_cannot_consume_a_restarted_batch() {
     schedule.queue(Work::Pull);
     assert_eq!(schedule.begin_batch(current), Some(Action::Pull));
     assert_eq!(schedule.advance_batch(old, Completed::Pull), None);
-    schedule.engine.requeue(None);
+    schedule.engine.requeue(sync_trace::Requeue::Explicit, None);
     assert_eq!(schedule.begin_batch(current), Some(Action::Pull));
 }
 
@@ -705,6 +707,153 @@ mod driver {
     }
 
     #[test]
+    fn trace_replays_a_real_retry_after_eviction_and_a_late_timer() {
+        use sync_trace::{Divergence, Event as E, Fire, HostEvent};
+        let mut expected = None;
+        for enabled in [false, true] {
+            let h = Host::default();
+            h.live();
+            h.ops.set_recording(enabled);
+            let observer = h.ops.observer();
+            if enabled {
+                for _ in 0..sync_trace::MAX_RECORDS {
+                    observer.observe(HostEvent::Recover { count: 1 });
+                }
+            }
+            h.fail_pull.set(true);
+            h.results.borrow_mut().push_back(PushResult {
+                should_pull_after_push: true,
+                ..Default::default()
+            });
+            h.run();
+            let late = h.ops.timers.tick(Timer::SyncRetry);
+            h.retry_now();
+            assert!(h.ops.timers.accept(late).is_none());
+            h.ops.change_store();
+            let result = (h.calls.take(), h.retries.take(), h.priorities.take());
+            if !enabled {
+                assert!(h.ops.snapshot_trace().is_none());
+                expected = Some(result);
+                continue;
+            }
+            assert_eq!(expected.take(), Some(result));
+            let trace = h.ops.snapshot_trace().unwrap();
+            assert!(trace.dropped > 0);
+            assert!(trace.records.iter().any(|r| matches!(
+                r.event,
+                E::Host(HostEvent::Fire {
+                    outcome: Fire::Superseded,
+                    ..
+                })
+            )));
+            assert_eq!(trace.records.back().unwrap().event, E::ReplaceStore);
+            assert!(crate::driver::replay(&trace).unwrap().decisions > 10);
+            for change_output in [false, true] {
+                let mut damaged = trace.clone();
+                let record = damaged
+                    .records
+                    .iter_mut()
+                    .find(|r| matches!(r.event, E::Retry { .. }))
+                    .unwrap();
+                let seq = record.seq;
+                if change_output {
+                    let E::Retry { plan, .. } = &mut record.event else {
+                        unreachable!()
+                    };
+                    *plan = sync_trace::RetryPlan::Wait;
+                } else {
+                    record.after.control.reconnect += 1;
+                }
+                assert!(
+                    matches!(crate::driver::replay(&damaged), Err(Divergence::Decision { expected, .. }) if expected.seq == seq)
+                );
+            }
+            h.ops.set_recording(false);
+            h.ops.set_recording(true);
+            observer.observe(HostEvent::Recover { count: 42 });
+            assert_eq!(h.ops.snapshot_trace().unwrap().end, 0);
+        }
+    }
+
+    #[test]
+    fn trace_rotates_between_a_pull_and_its_follow_up_push() {
+        let h = Host::default();
+        let run = h.start();
+        h.ops.schedule.borrow_mut().queue(Work::Pull);
+        h.pause.set(true);
+        h.results.borrow_mut().push_back(PushResult::default());
+        let mut work = Box::pin(drain(&h.ops, run, &h));
+        assert!(work.as_mut().now_or_never().is_none());
+        h.ops.set_recording(true);
+        h.pause.set(false);
+        assert_eq!(work.now_or_never(), Some(Ok(())));
+        let trace = h.ops.snapshot_trace().unwrap();
+        assert_eq!(
+            trace.initial.control.issued,
+            Some(sync_trace::TurnWorker::Pull)
+        );
+        let dispatches: Vec<_> = trace
+            .records
+            .iter()
+            .filter_map(|r| match r.event {
+                sync_trace::Event::Host(sync_trace::HostEvent::Dispatch { delivery }) => {
+                    Some(delivery)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dispatches, [2]);
+        crate::driver::replay(&trace).unwrap();
+    }
+
+    #[test]
+    fn trace_preserves_save_equality_and_priority_without_names() {
+        use sync_trace::{Event as E, Input, Requeue};
+        let host = Host::default();
+        host.live();
+        let mut s = host.ops.schedule.borrow_mut();
+        let run = s.status().generation;
+        s.queue(Work::Pull);
+        assert_eq!(s.begin_batch(run), Some(Action::Pull));
+        for i in 0..33 {
+            s.saved(&format!("private-{i}"));
+        }
+        drop(s);
+        host.ops.set_recording(true);
+        let mut s = host.ops.schedule.borrow_mut();
+        s.saved("private-1");
+        s.saved("private-0");
+        s.saved("private-0");
+        assert!(s.pause_for_saves());
+        assert_eq!(s.take_saves().len(), 32);
+        s.engine
+            .requeue(Requeue::Explicit, Some(vec!["secret-owner".into()]));
+        assert!(matches!(s.begin_batch(run), Some(Action::Push { .. })));
+        let delivery = s.engine.issued();
+        s.engine.failed(delivery, Some(Kind::CommitRejected));
+        s.engine.handshake();
+        s.engine
+            .reconnect(run, (Some(0.5), Some(f64::INFINITY)).into());
+        drop(s);
+        let trace = host.ops.snapshot_trace().unwrap();
+        let slots: Vec<_> = trace
+            .records
+            .iter()
+            .filter_map(|r| match r.event {
+                E::Observe {
+                    input: Input::Saved { matching_slot },
+                    ..
+                } => Some(matching_slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slots, [Some(0), None, Some(31)]);
+        let encoded = serde_json::to_string(&trace).unwrap();
+        assert!(!encoded.contains("private") && !encoded.contains("secret-owner"));
+        crate::driver::replay(&trace).unwrap();
+    }
+
+    #[test]
     fn failed_follow_up_pull_retries_only_the_pull() {
         let h = Host::default();
         h.live();
@@ -837,7 +986,7 @@ fn a_paused_pull_resumes_after_one_foreground_push_or_a_failed_attempt() {
         assert!(!s.should_yield_push(run));
         assert_eq!(s.take_saves(), ["saved.md"]);
         if retry {
-            s.engine.requeue(None);
+            s.engine.requeue(sync_trace::Requeue::Explicit, None);
         } else {
             assert_eq!(
                 s.advance_batch(

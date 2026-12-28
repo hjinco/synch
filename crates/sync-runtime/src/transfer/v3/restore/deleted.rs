@@ -290,19 +290,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .map_err(H::invalid)?,
             );
         }
-        let response = self.host.commit_batch(&requests).await;
-        self.check_generation()?;
-        let (mut replies, missing) = match response {
+        if self.coordinator.trace().enabled() {
+            for item in &batch {
+                self.restore_step(&item.record.entry_id, &item.intent, Step::Dispatch);
+            }
+        }
+        let response = self.host.submit(Submission::Batch(&requests)).await;
+        self.check_generation().inspect_err(|_| {
+            if self.coordinator.trace().enabled() {
+                for item in &batch {
+                    self.restore_step(&item.record.entry_id, &item.intent, Step::Ignored);
+                }
+            }
+        })?;
+        let (mut replies, missing, failure) = match response {
             Ok(reply) => (
                 reply.unique_replies(),
                 "Missing or duplicate restore result. Sync to check the file.".to_owned(),
+                Step::Invalid,
             ),
-            Err(error) => (HashMap::new(), message(error)),
+            Err(error) => {
+                let failure = match &error {
+                    SubmitError::InvalidReply(_) => Step::Invalid,
+                    SubmitError::Host(_) => Step::RequestError,
+                };
+                (HashMap::new(), message(error.into_inner()), failure)
+            }
         };
         let mut uncertain = Vec::new();
         for item in batch {
             let id = item.record.entry_id.clone();
             let Some(reply) = replies.remove(&item.intent.mutation.to_string()).flatten() else {
+                self.restore_step(&id, &item.intent, failure);
                 uncertain.push(item);
                 continue;
             };
@@ -331,8 +350,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                             && head.encrypted_metadata == item.intent.wire
                     })
                 }) {
+                    self.restore_step(&id, &item.intent, Step::HeadMatch);
                     accepted.push(revision);
                 } else {
+                    self.restore_step(&id, &item.intent, Step::Unconfirmed);
                     report.failed(id, &missing);
                 }
             }

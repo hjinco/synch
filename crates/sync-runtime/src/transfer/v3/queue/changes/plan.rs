@@ -50,6 +50,7 @@ pub(super) fn plan_change(
     path: &str,
     incoming: &Incoming<'_>,
     config_delete: bool,
+    trace: Option<&sync_trace::Scope>,
 ) -> Result<Plan, &'static str> {
     let base = &state.base;
     if revision::same_revision(base, row)? {
@@ -58,12 +59,15 @@ pub(super) fn plan_change(
     let base_path = base.path.as_deref().unwrap_or(path);
     let journal = journal(state, row);
     let head = if !row.deleted {
-        Head::File {
-            versioned: row.v3.is_some(),
+        if row.v3.is_some() {
+            Head::Versioned
+        } else {
+            Head::Whole
         }
     } else {
         match incoming {
-            Incoming::LegacyDeletion { marked } => Head::LegacyDeletion { marked: *marked },
+            Incoming::LegacyDeletion { marked: true } => Head::MarkedLegacy,
+            Incoming::LegacyDeletion { marked: false } => Head::Legacy,
             Incoming::Deletion => Head::Deletion,
             _ => Head::RecordedDeletion,
         }
@@ -88,7 +92,7 @@ pub(super) fn plan_change(
         displacing: p.displacing(),
     });
     let snapshot = Snapshot {
-        base_revision: base.revision,
+        has_base: base.revision > 0,
         base_deleted: base.deleted,
         base_named: base.path.is_some(),
         legacy_base: base.v3.is_none(),
@@ -104,7 +108,8 @@ pub(super) fn plan_change(
         config_delete,
         editable: config_delete && state.editable_v3(crate::VAULT_KEY_VERSION),
     };
-    Planner::change(snapshot, || {
+    let mut comparison = None;
+    let result = Planner::change(snapshot, || {
         let local = state.local.as_ref().ok_or("Missing local observation")?;
         let strategy = match incoming {
             Incoming::File(remote, _) => {
@@ -123,12 +128,29 @@ pub(super) fn plan_change(
             }
             _ => None,
         };
-        Ok(Comparison {
+        let input = Comparison {
             view: observation::view(state, Some(row))?,
             same_digest: local.hash == row.hash,
             previous_length: pricing::previous_length(local),
             incoming_length: row.v3.as_ref().and_then(|v| v.length),
             merge: strategy,
-        })
-    })
+        };
+        if trace.is_some_and(sync_trace::Scope::enabled) {
+            comparison = Some(crate::transfer::v3::evidence::pull::comparison(&input));
+        }
+        Ok(input)
+    });
+    if let Some(trace) = trace
+        && trace.enabled()
+    {
+        use crate::transfer::v3::evidence::{pull, state_subject};
+        trace.note(state_subject(state), || {
+            sync_trace::evidence::Detail::Pull(pull::change(
+                snapshot,
+                comparison,
+                result.as_ref().ok(),
+            ))
+        });
+    }
+    result
 }

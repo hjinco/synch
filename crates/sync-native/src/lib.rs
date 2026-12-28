@@ -17,3 +17,4 @@ pub mod app_data;
 pub mod credentials;
 pub mod session;
 pub mod socket;
+pub mod trace;

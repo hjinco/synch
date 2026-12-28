@@ -14,7 +14,7 @@ use sync_runtime::{
         self, Change, FileRead, Observer, Outcome,
         dispatch::{Inspection, Kind, Rename, Source},
     },
-    session::events::{EventHost, QueuedEvent, submit},
+    session::events::{EventHost, submit},
     transfer::v3::upload_purpose,
 };
 
@@ -180,9 +180,6 @@ impl EventHost for Run {
                 Ok((store, io, true))
             })
             .await
-    }
-    fn record(&self, _: &QueuedEvent<'_>) -> Result<()> {
-        Ok(())
     }
     fn notify(&self) -> Result<()> {
         self.engine.local_changed(self)

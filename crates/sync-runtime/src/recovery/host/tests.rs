@@ -409,10 +409,20 @@ fn install_remote(host: &Fake) -> Result<bool, Error> {
 }
 
 fn install_at(host: &Fake, path: &str, replace: bool) -> Result<bool, Error> {
-    run(install_async(host, path, replace))
+    run(install_async(
+        host,
+        path,
+        replace,
+        &sync_trace::Scope::default(),
+    ))
 }
 
-async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, Error> {
+async fn install_async(
+    host: &Fake,
+    path: &str,
+    replace: bool,
+    trace: &sync_trace::Scope,
+) -> Result<bool, Error> {
     let bytes = REMOTE.as_bytes().to_vec();
     let ciphertext = host.cipher.encrypt_blob(&bytes, "remote").await.unwrap();
     let remote_hash = sha256(&bytes);
@@ -446,6 +456,7 @@ async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, E
         },
         &content,
         InstallPlan {
+            trace,
             expected: replace.then_some(expected.as_str()),
             pending: None,
             text: path.ends_with(".md"),
@@ -462,7 +473,8 @@ async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, E
 fn an_edit_during_journal_persistence_cancels_the_unwritten_download() {
     let host = Fake::new(&[("note.md", BASE)]);
     host.journal_saved.close();
-    let mut installing = std::pin::pin!(install_async(&host, "note.md", true));
+    let trace = sync_trace::Scope::default();
+    let mut installing = std::pin::pin!(install_async(&host, "note.md", true, &trace));
     assert!(installing.as_mut().now_or_never().is_none());
     assert!(host.journals.borrow().contains_key("note"));
     host.write_bytes("note.md", b"independent edit").unwrap();
@@ -476,7 +488,9 @@ fn an_edit_during_journal_persistence_cancels_the_unwritten_download() {
 fn a_new_file_claimed_during_journaling_is_never_overwritten() {
     let host = Fake::new(&[]);
     host.journal_saved.close();
-    let mut installing = std::pin::pin!(install_async(&host, "photo.png", false));
+    let recorder = sync_trace::Recorder::new(Default::default());
+    let scope = recorder.observer().scope();
+    let mut installing = std::pin::pin!(install_async(&host, "photo.png", false, &scope));
     assert!(installing.as_mut().now_or_never().is_none());
     assert!(host.journals.borrow().contains_key("note"));
     assert!(host.files.borrow().is_empty());
@@ -486,6 +500,25 @@ fn a_new_file_claimed_during_journaling_is_never_overwritten() {
     assert_eq!(host.text("photo.png").as_deref(), Some("local"));
     assert!(host.journals.borrow().is_empty());
     assert!(!host.logged().iter().any(|e| e == "write photo.png"));
+    use sync_trace::evidence::{
+        Detail,
+        legacy::Legacy,
+        pull::{Effect, Method, ResultKind},
+    };
+    let log = recorder.finish();
+    let events: Vec<_> = crate::analysis::evidence(&log)
+        .map(|(_, e)| e.detail)
+        .collect();
+    assert_eq!(
+        events,
+        [
+            Detail::Legacy(Legacy::Journal),
+            Detail::Legacy(Legacy::Journaled(ResultKind::Applied)),
+            Detail::Effect(Effect::Write(Method::Create)),
+            Detail::Effect(Effect::Written(ResultKind::Declined)),
+            Detail::Legacy(Legacy::Cancelled(ResultKind::Applied)),
+        ]
+    );
 }
 
 #[test]

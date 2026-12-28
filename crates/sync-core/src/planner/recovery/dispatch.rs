@@ -76,7 +76,7 @@ pub enum Claim {
 }
 
 impl Planner {
-    pub fn claim(work: Work, retained: impl FnOnce() -> bool) -> Claim {
+    pub fn claim<M>(work: Work<M>, retained: impl FnOnce() -> bool) -> Claim {
         match work {
             // A competing entry owns the name. The upload needs a new
             // destination before publication, even if its body is sealed.

@@ -3,7 +3,7 @@ use super::{ApplicationHost, Event, Source, StopScope, SyncResult, SyncRuntime};
 use crate::{
     SessionStore,
     driver::{StoreWatch, connection::Socket},
-    session::{ScanResult, queue_scan},
+    session::{ScanResult, queue_scan_for},
 };
 use sync_core::planner::control::scan::{Next as AfterScan, Scan, TransferRequest};
 
@@ -14,14 +14,23 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         &self,
         host: &impl ApplicationHost<S>,
         watch: &StoreWatch,
+        source: Source,
     ) -> Result<ScanResult, S::Error> {
         let epoch = self.cycles.epoch.get();
         let io = watch.call(T::changed, || Ok(host.scan_io()))?;
         if !self.cycles.current(epoch) {
             return Err(T::changed());
         }
+        use sync_trace::evidence::Trigger;
+        let trigger = match source {
+            Source::Startup => Trigger::Startup,
+            Source::Manual => Trigger::Manual,
+            Source::Periodic => Trigger::Periodic,
+            Source::SnapshotRetry => Trigger::SnapshotRetry,
+            Source::LocalChange => Trigger::LocalChange,
+        };
         watch
-            .during(T::changed, async || queue_scan(io)?.await)
+            .during(T::changed, async || queue_scan_for(io, trigger)?.await)
             .await
     }
 
@@ -46,7 +55,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             watch.call(T::changed, || host.syncing())?;
             check()?;
         }
-        let scan = self.scan_files(host, &watch).await?;
+        let scan = self.scan_files(host, &watch, source).await?;
         check()?;
         self.session.scheduler.scanned((&scan).into());
         watch.call(T::changed, || {

@@ -10,6 +10,7 @@ pub enum Worker {
     Seal,
     VerifyMetadata,
     ResolveMetadata,
+    ResolveUpload,
 }
 
 /// Consuming a worker result and publishing an edit are distinct events.
@@ -67,6 +68,7 @@ pub enum File {
     AwaitHash,
     VerifyMetadata,
     ReplayMetadata,
+    ReplayUpload,
     Seal,
     ContinueHead,
     DeferHead,

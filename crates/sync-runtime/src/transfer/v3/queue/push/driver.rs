@@ -70,7 +70,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             };
             if paused {
                 edits.retain(|state| {
-                    drain.allows(
+                    let allowed = drain.allows(
                         state
                             .dirty
                             .as_ref()
@@ -83,7 +83,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             .local
                             .as_ref()
                             .is_some_and(|l| l.path.is_some() && l.path == state.base.path),
-                    )
+                    );
+                    if !allowed {
+                        self.blocks.select(state, Eligibility::Paused);
+                    }
+                    allowed
                 });
             }
 
@@ -344,7 +348,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             path,
             result,
         } = item;
-        let event = self.publication_event(&mut owner.waiting, &pending, result)?;
+        let event = self.publication_event(&mut owner.waiting, &pending, result);
+        if self.blocks.coordinator.trace().enabled() || cfg!(feature = "test-support") {
+            use sync_trace::{Publication as Outcome, evidence::push::Push as Report};
+            let outcome = match &event {
+                Ok(Event::Published { deleted, .. }) => Outcome::Published { deleted: *deleted },
+                Ok(Event::Quota) => Outcome::Quota,
+                Ok(Event::Stale(_)) => Outcome::Stale,
+                Ok(Event::Interrupted) => Outcome::Interrupted,
+                Ok(Event::Deferred) => Outcome::Deferred,
+                Ok(Event::Recovered) => Outcome::Recovered,
+                Err(e) => Outcome::failure(H::server_code(e).as_deref()),
+            };
+            self.blocks.push_note(
+                evidence::pending_subject(&pending),
+                Report::Publication(outcome),
+            );
+            #[cfg(feature = "test-support")]
+            if let Ok(id) = pending.entry_id.parse() {
+                self.blocks.host.planned_file(
+                    crate::execution::observation::entry_id(id),
+                    sync_trace::File::Publication(outcome),
+                );
+            }
+        }
+        let event = event?;
         match owner.run.complete(event) {
             Command::Continue => {}
             Command::Stop => return Ok(true),

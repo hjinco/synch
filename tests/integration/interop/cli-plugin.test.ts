@@ -1,4 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "bun:test";
+import { Platform } from "obsidian";
 import { recordPass } from "../../contracts/typescript/coverage";
 import { executeActions, expectScenario, fixtureFiles, sharedScenarios } from "../../contracts/typescript/runner";
 import { expectReplicas } from "../../harness/observations";
@@ -8,6 +11,64 @@ import { catchUp, nativeDevice, observeNative, quiet } from "../../harness/clien
 import { setupPluginVault, verifyPluginRecovery } from "../../harness/clients/plugin-scenario";
 
 describe("native + plugin", () => {
+  it.each(["Desktop", "Mobile"])("replays a lost %s upload reply and the newer edit after a plugin restart", async platform => {
+    const original = { ...Platform };
+    const mobile = platform === "Mobile";
+    Object.assign(Platform, { isMobile: mobile, isDesktop: !mobile, isMobileApp: mobile, isDesktopApp: !mobile });
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      Object.assign(Platform, original);
+    });
+    const { plugin, baseUrl, bearer, remote } = await setupPluginVault([]);
+    const path = "private-recovery.md";
+    const first = "private first edit";
+    const later = "private edit before restart";
+    expect(plugin.diagnostics.recording).toBe(false);
+    expect(plugin.diagnostics.setRecording(true)).toBe(true);
+
+    const { lost } = await plugin.network.controls.loseCommitReply(async () => {
+      await plugin.vault.save(path, Buffer.from(first));
+      // The harness drops the reply before the engine observes the disconnect.
+      await vi.waitFor(() => {
+        expect(plugin.network.controls.awaitingCommitReply).toBe(false);
+        expect(plugin.inFlight()).toBe(false);
+      }, { timeout: 10_000, interval: 10 });
+    });
+    expect(lost).toBe(1);
+    await plugin.stop();
+    // No watcher or manual sync can supply the newer edit during shutdown.
+    await plugin.vault.storage.writeBinary(path, new TextEncoder().encode(later).buffer);
+    const next = await plugin.restart();
+    expect(next.diagnostics.recording).toBe(true);
+    await next.connect();
+    await next.waitForSync(2);
+    const local = await observePlugin(next);
+    await next.stop();
+
+    const native = await cli(baseUrl, bearer, remote.id, false, { shared: true });
+    await quiet(native, "pull", 2);
+    const expected = fixtureFiles([{ path, content: later }]);
+    expectReplicas([local, await observeNative(native)], expected, 2);
+
+    const archive = await next.diagnostics.prepareExport();
+    expect(archive).toMatchObject({ gaps: 0, memoryOnly: false });
+    const bytes = Buffer.from(archive.bytes);
+    for (const secret of [path, first, later, bearer, remote.id, baseUrl]) expect(bytes.includes(secret)).toBe(false);
+    const file = join(native.vault, "..", "restart.synctrace");
+    await writeFile(file, bytes, { flag: "wx" });
+    const output = await native.command(["--api-url", "offline", "trace", "replay", file, "--json"]);
+    const report = JSON.parse(output);
+    expect(report).toMatchObject({ openSessions: [], unsafeOutcome: false, incomplete: false });
+    const segments = report.segments.filter((s: { uploadEvents: { dispatched: number } }) => s.uploadEvents.dispatched);
+    expect(segments).toMatchObject([
+      { platform, scheduler: "matched", upload: { status: "matched" }, uploadEvents: { dispatched: 1, noReply: 1 } },
+      { platform, scheduler: "matched", upload: { status: "matched" }, crossSessionIdentity: "unproven",
+        uploadEvents: { exactEchoes: 1, laterEditQueued: 1, dispatched: 1, accepted: 1 } },
+    ]);
+    expect(segments[0].session).not.toBe(segments[1].session);
+  });
+
   it("converges on one conflict name when CLI and plugin publish independent creates", async () => {
     const { plugin, baseUrl, bearer, remote } = await setupPluginVault([]);
     const native = await cli(baseUrl, bearer, remote.id, false, { shared: true });

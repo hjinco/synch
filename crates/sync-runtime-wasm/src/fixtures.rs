@@ -265,3 +265,44 @@ pub async fn check_prior_plan(index: plan_index::PlanScratch) -> Result<(), JsVa
     prior::check(scan.finish().await?.0, &bytes);
     scratch.close().await
 }
+
+#[wasm_bindgen(js_name=roundTripTraceSegment)]
+pub fn round_trip_trace_segment(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    sync_trace::archive::Segment::decode(bytes)
+        .and_then(|segment| segment.encode())
+        .map_err(|e| Error::new(&e.to_string()).into())
+}
+
+#[wasm_bindgen(js_name=traceEvidence)]
+pub fn trace_evidence(bytes: &[u8]) -> Result<String, JsValue> {
+    let segment = sync_trace::archive::Segment::decode(bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let events: Vec<_> = sync_runtime::analysis::evidence(&segment.trace).collect();
+    serde_json::to_string(&events).map_err(|_| JsValue::from_str("Encoding error"))
+}
+
+#[wasm_bindgen(js_name=replayTrace)]
+pub fn replay_trace(bytes: &[u8]) -> Result<usize, JsValue> {
+    let mut decisions = 0;
+    let mut error = None;
+    sync_trace::archive::visit(bytes, |segment, _| {
+        if segment.manifest.engine != sync_runtime::driver::ENGINE_ID {
+            error = Some(JsValue::from_str("Unsupported engine"));
+            return;
+        }
+        let coverage = sync_runtime::analysis::analyze(&segment, 0, true);
+        for (_, family) in coverage.families() {
+            if family.failure() {
+                error = Some(JsValue::from_str("File replay failed"));
+                return;
+            }
+            decisions += family.decisions;
+        }
+        match sync_runtime::driver::replay(&segment.trace) {
+            Ok(summary) => decisions += summary.decisions,
+            Err(e) => error = Some(JsValue::from_str(&e.to_string())),
+        }
+    })
+    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    error.map_or(Ok(decisions), Err)
+}

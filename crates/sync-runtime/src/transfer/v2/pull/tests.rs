@@ -73,10 +73,14 @@ fn deferred_suffix_delays_rollback_and_reservations_never_override_deletes() {
             claim(2, "deleted"),
         ]
     };
-    for (_, action) in m.plan(claims(), false).unwrap() {
+    for (_, action) in m.plan(claims(), false, None).unwrap() {
         assert_eq!(action.destination(true), Destination::Defer);
     }
-    let actions: Vec<_> = m.plan(claims(), true).unwrap().map(|(_, a)| a).collect();
+    let actions: Vec<_> = m
+        .plan(claims(), true, None)
+        .unwrap()
+        .map(|(_, a)| a)
+        .collect();
     assert_eq!(actions[0].destination(false), Destination::Conflict);
     assert_eq!(actions[1].destination(true), Destination::Rollback);
     assert_eq!(actions[2].destination(true), Destination::Delete);
@@ -93,7 +97,7 @@ fn a_late_reservation_uses_the_managed_path_policy() {
         let mut m = manifest(json!([entry]));
         m.inspect(0, None).unwrap();
         let (_, action) = m
-            .plan(vec![claim(0, "entry")], true)
+            .plan(vec![claim(0, "entry")], true, None)
             .unwrap()
             .next()
             .unwrap();
@@ -107,7 +111,7 @@ fn shared_window_dependencies() {
     let cases: Value = serde_json::from_str(crate::test_support::DECISIONS).unwrap();
     for case in cases["pullWindows"].as_array().unwrap() {
         let input = from_value(case["input"].clone()).unwrap();
-        assert_eq!(json!(plan_pull(&input)), case["expected"]);
+        assert_eq!(json!(plan_pull(&input, None)), case["expected"]);
     }
 }
 

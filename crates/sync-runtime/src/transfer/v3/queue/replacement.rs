@@ -122,11 +122,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     && !writer.exists(path).await?
                     && !self.coordinator.recovery_pending(&row.entry_id))
             };
-            let created = match stage {
-                Replacement::Direct(s) => s.publish(&self.host, path, None, op, journal).await?,
-                Replacement::Manifest(s) => s.publish(&self.host, path, None, op, journal).await?,
-                Replacement::Whole(s) => s.publish(&self.host, path, None, op, journal).await?,
-            };
+            let write = self.writing(
+                intent,
+                path,
+                sync_trace::evidence::pull::Method::Create,
+                None,
+            );
+            let created = write.conditional(match stage {
+                Replacement::Direct(s) => s.publish(&self.host, path, None, op, journal).await,
+                Replacement::Manifest(s) => s.publish(&self.host, path, None, op, journal).await,
+                Replacement::Whole(s) => s.publish(&self.host, path, None, op, journal).await,
+            })?;
             Ok(created && self.verified_install(row, path).await?)
         })
         .await

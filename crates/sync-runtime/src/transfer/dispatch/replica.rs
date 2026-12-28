@@ -78,10 +78,20 @@ pub(in crate::transfer) async fn pull<T: SessionStore, I: Replica<T, Error = T::
     socket: I::Socket,
     watch: &StoreWatch,
 ) -> Result<(), T::Error> {
-    match socket.negotiated()?.protocol {
+    let protocol = socket.negotiated()?.protocol;
+    let scope = attachment.state.trace();
+    let bound;
+    let attachment = if scope.enabled() {
+        bound = super::traced(attachment, scope.clone(), protocol, super::Action::Replica);
+        &bound
+    } else {
+        attachment
+    };
+    let transfer = super::Transfer(attachment.state.trace(), None);
+    transfer.finish(match protocol {
         SyncProtocol::V3 => Box::pin(io.pull_v3(attachment, rules, socket)).await,
         SyncProtocol::V2 => pull_whole(io, attachment, rules, socket, watch).await,
-    }
+    })
 }
 
 async fn pull_whole<T: SessionStore, I: Replica<T, Error = T::Error>>(

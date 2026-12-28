@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
+import { Platform } from "obsidian";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import { t } from "../../i18n";
@@ -7,318 +7,205 @@ import {
   App,
   findLatestButton,
   getNotices,
-  getOpenModals,
   resetObsidianMocks,
+  setLanguage,
 } from "../../test-stubs/obsidian";
-import type { SynchSyncLogs } from "../contracts";
-import {
-  buildExportText,
-  countBufferedRecords,
-  filterSyncLogRecords,
-  formatLogTimestamp,
-  formatRecordDetailsSummary,
-} from "./sync-logs-helpers";
+import type { SynchSyncLogs, SyncLogRow, TraceExport } from "../contracts";
+import { downloadTrace } from "./sync-logs-helpers";
 import { SyncLogsModal } from "./sync-logs-modal";
 
-function makeRecord(overrides: Partial<SyncDiagnosticRecord> = {}): SyncDiagnosticRecord {
+const session = "f196ef1368c7a30d178dbedc570f1180";
+const reply: SyncLogRow = {
+  position: "#49", event: "push.response", context: "F19 S40 unobserved",
+  details: { session, event: { host: { evidence: {
+    file: 19, submission: 40, cause: 46, detail: { push: { response: "unobserved" } },
+  } } } },
+};
+const failure: SyncLogRow = {
+  position: "#53", event: "failed", context: "push connection",
+  details: { session, event: { failed: { kind: "connection", action: { retry: { surface: false } } } } },
+};
+
+function trace(overrides: Partial<TraceExport> = {}): TraceExport {
   return {
-    timestamp: "2026-12-20T14:22:08.000Z",
-    level: "info",
-    event: "file_sync_completed",
-    details: { direction: "upload", operation: "upsert", path: "Notes/Daily.md" },
+    bytes: Uint8Array.of(0, 43, 45, 204), sessions: 2, gaps: 0,
+    startupOnly: false, memoryOnly: false, current: () => true, mayShare: async () => true,
     ...overrides,
   };
 }
 
-function mountRealDomModal(modal: SyncLogsModal): { modalEl: HTMLDivElement; contentEl: HTMLDivElement } {
-  const modalEl = document.createElement("div");
-  const contentEl = document.createElement("div");
-  modalEl.appendChild(contentEl);
-  document.body.appendChild(modalEl);
-  Object.assign(modal, { modalEl, contentEl });
-  return { modalEl, contentEl };
+function openViewer(prepareExport = async () => trace()) {
+  let snapshot: SynchSyncLogs = { records: [reply, failure], generation: 1 };
+  let notify!: () => void;
+  const unsubscribe = vi.fn();
+  const loadHistory = vi.fn(async () => {});
+  const getSnapshot = vi.fn(() => snapshot);
+  const clear = vi.fn(async () => { snapshot = { records: [], generation: 2 }; });
+  const modal = new SyncLogsModal(new App() as never, {
+    recording: false, loadHistory, getSnapshot, prepareExport, clear,
+    subscribe: listener => { notify = listener; return unsubscribe; },
+  }, () => {});
+  const content = document.createElement("div");
+  document.body.appendChild(content);
+  Object.assign(modal, { contentEl: content });
+  modal.open();
+  const input = content.querySelector("input")!;
+  return {
+    modal, content, input, unsubscribe, clear,
+    search(value: string) {
+      input.value = value;
+      input.dispatchEvent(new window.Event("input"));
+    },
+    refresh(records: SyncLogRow[], generation = 1) {
+      snapshot = { records, generation };
+      const reads = getSnapshot.mock.calls.length;
+      for (let i = 0; i < 10; i++) notify();
+      vi.advanceTimersByTime(50);
+      expect(getSnapshot).toHaveBeenCalledTimes(reads + 1);
+      expect(loadHistory).toHaveBeenCalledOnce();
+    },
+  };
 }
 
-describe("sync-logs-helpers", () => {
-  it("filters 1,000 records by filename and severity quickly", () => {
-    const records: SyncDiagnosticRecord[] = [];
-    for (let i = 0; i < 1_000; i += 1) {
-      const isError = i % 25 === 0;
-      const isWarn = !isError && i % 10 === 0;
-      records.push({
-        timestamp: `2026-12-20T14:00:${String(i % 60).padStart(2, "0")}.000Z`,
-        level: isError ? "error" : isWarn ? "warn" : "info",
-        event: isError ? "file_sync_failed" : isWarn ? "retry_scheduled" : "file_sync_completed",
-        details: isError
-          ? { path: `Projects/Q4 Roadmap-${i}.md`, reason: "offline" }
-          : isWarn
-            ? { attempt: 2, delayMs: 5000 }
-            : { path: `Notes/Note-${i}.md` },
-      });
-    }
-
-    const start = performance.now();
-    const errorRoadmap = filterSyncLogRecords(records, "errors", "Roadmap-25");
-    const elapsedMs = performance.now() - start;
-
-    expect(errorRoadmap).toHaveLength(2); // 25 and 250
-    expect(elapsedMs).toBeLessThan(200);
-    expect(filterSyncLogRecords(records, "warnings", "")).toHaveLength(80);
-    expect(filterSyncLogRecords(records, "files", "")).toHaveLength(920);
-  });
-
-  it("formats timestamps, details summary, buffered count, and export text", () => {
-    expect(formatLogTimestamp("2026-12-20T14:22:08.123Z")).toBe("14:22:08");
-
-    const record = makeRecord({
-      level: "error",
-      event: "file_sync_failed",
-      details: { direction: "upload", path: "Projects/Q4 Roadmap.md", reason: "offline" },
-    });
-    expect(formatRecordDetailsSummary(record)).toEqual({
-      path: "Projects/Q4 Roadmap.md",
-      detailsText: "direction=upload · reason=offline",
-    });
-
-    const r1 = makeRecord({ timestamp: "2026-12-20T14:00:01.000Z" });
-    const r2 = makeRecord({ timestamp: "2026-12-20T14:00:02.000Z" });
-    const r3 = makeRecord({ timestamp: "2026-12-20T14:00:03.000Z" });
-    expect(countBufferedRecords([r1], [r1, r2, r3])).toBe(2);
-
-    const snapshot: SynchSyncLogs = {
-      count: 2,
-      text: "Synch sync diagnostics (v0.8.2)\nfull-line-1\nfull-line-2",
-      records: [r1, record],
-    };
-    expect(buildExportText(snapshot, [r1, record], false)).toBe(snapshot.text);
-    const filteredText = buildExportText(snapshot, [record], true);
-    expect(filteredText).toContain("Synch sync diagnostics (v0.8.2)");
-    expect(filteredText).toContain("Filtered: 1 of 2");
-    expect(filteredText).toContain("file_sync_failed");
-    expect(filteredText).toContain("Projects/Q4 Roadmap.md");
-  });
-});
-
 describe("SyncLogsModal", () => {
-  beforeEach(() => {
-    resetObsidianMocks();
-    document.body.innerHTML = "";
-  });
+  beforeEach(resetObsidianMocks);
   afterEach(() => {
     vi.unstubAllGlobals();
     resetObsidianMocks();
     document.body.innerHTML = "";
   });
 
-  it("filters rows by search query and severity/files buttons and renders paths safely as text", () => {
-    const records: SyncDiagnosticRecord[] = [
-      makeRecord({
-        timestamp: "2026-12-20T14:21:35.000Z",
-        level: "info",
-        event: "session_started",
-        details: { pluginVersion: "0.8.2" },
-      }),
-      makeRecord({
-        timestamp: "2026-12-20T14:21:40.000Z",
-        level: "warn",
-        event: "retry_scheduled",
-        details: { attempt: 2, delayMs: 5000 },
-      }),
-      makeRecord({
-        timestamp: "2026-12-20T14:22:08.000Z",
-        level: "error",
-        event: "file_sync_failed",
-        details: {
-          direction: "upload",
-          path: "Projects/<script>alert(1)</script>Roadmap.md",
-          reason: "offline",
-        },
-      }),
-    ];
-
-    const modal = new SyncLogsModal(new App() as never, {
-      getSyncLogs: () => ({ count: records.length, text: "Synch sync diagnostics", records }),
-      clearSyncLogs: () => {},
-      subscribeSyncLogs: () => () => {},
-    });
-    const { contentEl } = mountRealDomModal(modal);
-    modal.open();
-
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(3);
-    expect(contentEl.querySelector(".synch-logs-count")?.textContent).toBe("3 events");
-    // Ensure raw HTML in path is never injected as a DOM element.
-    expect(contentEl.querySelector("script")).toBeNull();
-    expect(contentEl.querySelector(".synch-log-path")?.textContent).toBe(
-      "Projects/<script>alert(1)</script>Roadmap.md",
-    );
-
-    // Search narrows rows and updates visible match count.
-    const searchInput = contentEl.querySelector<HTMLInputElement>(".synch-logs-search-input")!;
-    const clearSearch = contentEl.querySelector<HTMLButtonElement>(".synch-logs-search-clear")!;
-    expect(clearSearch.classList.contains("is-hidden")).toBe(true);
-    searchInput.value = "Roadmap";
-    searchInput.dispatchEvent(new window.Event("input"));
-    expect(clearSearch.classList.contains("is-hidden")).toBe(false);
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
-    expect(contentEl.querySelector(".synch-logs-count")?.textContent).toBe("1 matching of 3");
-
-    // Combining with Warnings filter yields 0 matches and shows empty-filter message.
-    const filterButtons = Array.from(contentEl.querySelectorAll<HTMLButtonElement>(".synch-logs-filter-btn"));
-    const warningsBtn = filterButtons.find((btn) => btn.textContent === t("diagnostics.filterWarnings"))!;
-    const errorsBtn = filterButtons.find((btn) => btn.textContent === t("diagnostics.filterErrors"))!;
-    const filesBtn = filterButtons.find((btn) => btn.textContent === t("diagnostics.filterFiles"))!;
-
-    expect(warningsBtn.getAttribute("aria-pressed")).toBe("false");
-    warningsBtn.click();
-    expect(warningsBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(0);
-    expect(contentEl.querySelector(".synch-logs-no-matches")?.textContent).toBe(t("diagnostics.noMatches"));
-
-    // Clear search and verify Warnings filter shows only warning row.
-    clearSearch.click();
-    expect(document.activeElement).toBe(searchInput);
-    expect(clearSearch.classList.contains("is-hidden")).toBe(true);
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
-    expect(contentEl.querySelector(".synch-log-badge")?.textContent).toBe("WARN");
-
-    // Errors filter shows only error row.
-    errorsBtn.click();
-    expect(warningsBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
-    expect(contentEl.querySelector(".synch-log-badge")?.textContent).toBe("ERROR");
-
-    // Files filter shows only file-related record.
-    filesBtn.click();
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
-    expect(contentEl.querySelector(".synch-log-event")?.textContent).toBe("file_sync_failed");
-
+  it("shows compact English events and searches the collapsed details in a localized UI", () => {
+    setLanguage("ko-KR");
+    const { modal, content, input, search } = openViewer();
+    expect(input.getAttribute("aria-label")).toBe("로그 검색");
+    expect(content.querySelector("pre")).toBeNull();
+    expect(content.textContent).not.toContain(session);
+    expect([...content.querySelector("summary")!.children].map(el => el.textContent))
+      .toEqual(["#49", "push.response", "F19 S40 unobserved"]);
+    search("  f19  ");
+    expect(content.querySelectorAll("details")).toHaveLength(1);
+    const row = content.querySelector("details")!;
+    row.open = true;
+    row.dispatchEvent(new window.Event("toggle"));
+    expect(JSON.parse(row.querySelector("pre")!.textContent!)).toEqual(reply.details);
+    search("retry");
+    expect(content.querySelectorAll("details")).toHaveLength(1);
+    expect(content.textContent).toContain("#53");
+    search("F1");
+    expect(content.textContent).toContain(t("diagnostics.noMatches"));
+    search("");
+    expect(content.querySelectorAll("details")).toHaveLength(2);
     modal.close();
   });
 
-  it("auto-pauses on scroll up, buffers incoming 50ms updates without jumping scroll, and resumes on Jump to latest", () => {
+  it("keeps expanded rows and the reading position as live events arrive and expire", () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
+    const { modal, content, refresh, unsubscribe } = openViewer();
+    const list = content.querySelector<HTMLElement>(".synch-logs-list")!;
+    Object.defineProperty(list, "scrollHeight", { value: 600 });
+    Object.defineProperty(list, "clientHeight", { value: 200 });
+    list.scrollTop = 100;
+    const retained = list.querySelectorAll("details")[1];
+    retained.open = true;
+    refresh([failure, { ...reply, position: "#54" }]);
+    expect(list.firstElementChild).toBe(retained);
+    expect(retained.open).toBe(true);
+    expect(list.lastElementChild?.textContent).toContain("#54");
+    expect(list.scrollTop).toBe(100);
+    refresh([], 2);
+    expect(list.childElementCount).toBe(0);
+    expect(content.textContent).toContain(t("diagnostics.empty"));
+    modal.close();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
 
-    const listeners = new Set<() => void>();
-    const flushUpdates = () => {
-      for (const listener of listeners) listener();
-      vi.advanceTimersByTime(50);
-    };
-    const records: SyncDiagnosticRecord[] = [
-      makeRecord({ timestamp: "2026-12-20T14:21:00.000Z", event: "session_started", details: { pluginVersion: "0.8.2" } }),
-      makeRecord({ timestamp: "2026-12-20T14:21:10.000Z", event: "file_sync_completed", details: { path: "A.md" } }),
-    ];
-
-    const modal = new SyncLogsModal(new App() as never, {
-      getSyncLogs: () => ({ count: records.length, text: "Synch sync diagnostics", records: records.slice() }),
-      clearSyncLogs: () => {},
-      subscribeSyncLogs: (listener) => {
-        listeners.add(listener);
-        return () => { listeners.delete(listener); };
-      },
-    });
-    const { contentEl } = mountRealDomModal(modal);
-    modal.open();
-
-    const listEl = contentEl.querySelector<HTMLElement>(".synch-logs-list")!;
-    Object.defineProperty(listEl, "scrollHeight", { value: 600, configurable: true });
-    Object.defineProperty(listEl, "clientHeight", { value: 200, configurable: true });
-
-    // User scrolls away from bottom.
-    listEl.scrollTop = 100;
-    listEl.dispatchEvent(new window.Event("scroll"));
-
-    const bannerEl = contentEl.querySelector<HTMLElement>(".synch-logs-paused-banner")!;
-    expect(bannerEl.classList.contains("is-hidden")).toBe(false);
-    expect(contentEl.querySelector(".synch-logs-pause-label")?.textContent).toBe(t("diagnostics.resume"));
-
-    // Two new records arrive; scrollTop must not jump and banner must show buffered count.
-    records.push(
-      makeRecord({ timestamp: "2026-12-20T14:22:01.000Z", event: "file_sync_completed", details: { path: "B.md" } }),
-      makeRecord({ timestamp: "2026-12-20T14:22:02.000Z", event: "file_sync_failed", level: "error", details: { path: "C.md", reason: "offline" } }),
-    );
-    flushUpdates();
-
-    expect(listEl.scrollTop).toBe(100);
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(2);
-    expect(bannerEl.textContent).toContain("2 new events buffered");
-
-    // Clicking Jump to latest applies buffered updates and scrolls to bottom.
-    contentEl.querySelector<HTMLButtonElement>(".synch-logs-jump-btn")!.click();
-    expect(bannerEl.classList.contains("is-hidden")).toBe(true);
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(4);
-    expect(listEl.scrollTop).toBe(400);
-
-    const retained = listEl.children[1];
-    records.shift();
-    records.push(makeRecord({ event: "file_sync_completed", details: { path: "D.md" } }));
-    flushUpdates();
-    expect(listEl.children).toHaveLength(4);
-    expect(listEl.firstElementChild).toBe(retained);
-    expect(listEl.lastElementChild?.textContent).toContain("D.md");
-
-    // Clearing a paused log must reset pause before new rows arrive.
-    contentEl.querySelector<HTMLButtonElement>(".synch-logs-pause-btn")!.click();
-    records.length = 0;
-    flushUpdates();
-    expect(contentEl.querySelector(".synch-diagnostics-empty")?.textContent).toBe(t("diagnostics.empty"));
-    records.push(makeRecord());
-    flushUpdates();
-    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
-    expect(contentEl.querySelector(".synch-logs-pause-btn")?.getAttribute("aria-pressed")).toBe("false");
-
+  it("requires confirmation before deleting and removes the preview with the rows", async () => {
+    const { modal, content, clear } = openViewer();
+    await findLatestButton(t("diagnostics.export"))!.click();
+    await findLatestButton(t("diagnostics.clear"))!.click();
+    expect(clear).not.toHaveBeenCalled();
+    await findLatestButton(t("diagnostics.confirmClear"))!.click();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(content.textContent).toContain(t("diagnostics.empty"));
+    expect(content.textContent).not.toContain(t("diagnostics.privacy"));
     modal.close();
   });
 
-  it("exports filtered or full logs as plain text and copies formatted diagnostic text", async () => {
-    const writeText = vi.fn(async () => {});
-    vi.stubGlobal("navigator", { clipboard: { writeText } });
+  it("shares only the selected binary file using the native mobile share sheet", async () => {
+    const share = vi.fn(async (_data: ShareData) => {});
+    vi.stubGlobal("navigator", { share, canShare: () => true });
+    const wasMobile = Platform.isMobile;
+    Platform.isMobile = true;
+    try {
+      const bytes = new Uint8Array([1, 2, 3, 4]);
+      expect(await downloadTrace(bytes.subarray(1, 3), document)).toBe(true);
+      const file = share.mock.calls[0][0].files![0];
+      expect(file.name).toEndWith(".synctrace");
+      expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes.slice(1, 3));
+    } finally {
+      Platform.isMobile = wasMobile;
+    }
+  });
 
-    const createdBlobs: Blob[] = [];
-    const createObjectURL = vi.fn((blob: Blob) => {
-      createdBlobs.push(blob);
-      return "blob:synch-test";
-    });
-    const revokeObjectURL = vi.fn(() => {});
+  it("labels memory-only exports, retries history and blocks stale saves", async () => {
+    const save = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL: save });
+    let memoryOnly = true;
+    const mayShare = vi.fn(async () => false);
+    const { modal, content } = openViewer(async () => trace({ memoryOnly, mayShare }));
+    await findLatestButton(t("diagnostics.export"))!.click();
+    expect(content.textContent).toContain(t("diagnostics.memoryOnly"));
+    expect(content.textContent).not.toContain(t("diagnostics.scope", { sessions: 2 }));
+    memoryOnly = false;
+    await findLatestButton(t("diagnostics.retryHistory"))!.click();
+    expect(content.querySelector(".synch-logs-preview")?.textContent).toBe("All sessions (2) · 4 B · No paths or file contents");
+    await findLatestButton(t("diagnostics.save"))!.click();
+    expect(mayShare).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(getNotices().at(-1)?.message).toBe(t("diagnostics.exportFailed"));
+    modal.close();
+  });
+
+  it("invalidates a pending save and clears the search when another window clears logs", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const save = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL: save });
+    const permission = Promise.withResolvers<boolean>();
+    const { modal, content, input, search, refresh } = openViewer(async () => trace({ mayShare: () => permission.promise }));
+    search("unobserved");
+    await findLatestButton(t("diagnostics.export"))!.click();
+    const pending = findLatestButton(t("diagnostics.save"))!.click();
+    refresh([failure], 2);
+    permission.resolve(true);
+    await pending;
+    expect(save).not.toHaveBeenCalled();
+    expect(input.value).toBe("");
+    expect(content.textContent).not.toContain(t("diagnostics.privacy"));
+    expect(content.textContent).toContain("#53");
+    modal.close();
+  });
+
+  it("previews and saves the entire trace even when no rows match the search", async () => {
+    const createObjectURL = vi.fn((_blob: Blob) => "blob:synch-test");
+    const revokeObjectURL = vi.fn();
     vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
-
-    const records: SyncDiagnosticRecord[] = [
-      makeRecord({ level: "info", event: "session_started", details: { pluginVersion: "0.8.2" } }),
-      makeRecord({ level: "error", event: "file_sync_failed", details: { path: "Notes/Broken.md", reason: "offline" } }),
-    ];
-    const fullText = "Synch sync diagnostics (v0.8.2)\nline-1\nline-2";
-
-    const modal = new SyncLogsModal(new App() as never, {
-      getSyncLogs: () => ({ count: records.length, text: fullText, records }),
-      clearSyncLogs: () => {},
-      subscribeSyncLogs: () => () => {},
-    });
-    const { contentEl } = mountRealDomModal(modal);
-    modal.open();
-
-    // Filter to Errors, then click Export -> should export filtered log.
-    const errorsBtn = Array.from(contentEl.querySelectorAll<HTMLButtonElement>(".synch-logs-filter-btn"))
-      .find((btn) => btn.textContent === t("diagnostics.filterErrors"))!;
-    errorsBtn.click();
-
-    await findLatestButton(t("diagnostics.export"))?.click();
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    const file = trace({ gaps: 1 });
+    const prepare = vi.fn(async () => file);
+    const { modal, content, search } = openViewer(prepare);
+    search("no-match");
+    await findLatestButton(t("diagnostics.export"))!.click();
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(content.textContent).toContain(t("diagnostics.scope", { sessions: 2 }));
+    expect(content.textContent).toContain(t("diagnostics.gaps", { count: 1 }));
+    expect(content.textContent).toContain(t("diagnostics.privacy"));
+    await findLatestButton(t("diagnostics.save"))!.click();
+    expect(createObjectURL).toHaveBeenCalledOnce();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:synch-test");
-    const exportedText = await createdBlobs[0]!.text();
-    expect(exportedText).toContain("Filtered: 1 of 2");
-    expect(exportedText).toContain("Notes/Broken.md");
-    expect(exportedText).not.toContain("session_started");
-    expect(getNotices()).toContainEqual({ message: t("diagnostics.exported"), timeout: undefined });
-
-    // Click Copy logs -> copies formatted diagnostic text.
-    await findLatestButton(t("diagnostics.copy"))?.click();
-    expect(writeText).toHaveBeenCalledWith(fullText);
-    vi.stubGlobal("navigator", {});
-    await findLatestButton(t("diagnostics.copy"))?.click();
-    expect(getNotices().at(-1)?.message).toBe(t("diagnostics.copyFailed"));
-
-    expect(getOpenModals()).toHaveLength(1);
-    await findLatestButton(t("close"))?.click();
-    expect(getOpenModals()).toHaveLength(0);
+    expect(new Uint8Array(await createObjectURL.mock.calls[0][0].arrayBuffer())).toEqual(file.bytes.slice());
+    modal.close();
   });
 });

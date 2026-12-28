@@ -1,5 +1,9 @@
 use super::*;
+use crate::execution::projection::Cast;
+use evidence::pull as log;
 use sync_core::installation::Install;
+use sync_trace::evidence::pull::Method;
+use sync_trace::evidence::pull::{Availability, Check, Outcome, PathCheck, Pull, SourceCheck};
 mod append;
 pub(super) use append::{interrupted_note, verified_append};
 
@@ -118,6 +122,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }))
     }
 
+    pub(super) fn defer_install_error(
+        &self,
+        entry: Option<Id>,
+        error: &H::Error,
+    ) -> Result<bool, H::Error> {
+        if let Some(reason) = H::staging_deferral(error) {
+            self.pull_entry(entry, Pull::Resource(availability(reason)));
+            self.host.installation_deferred(reason)?;
+            return Ok(true);
+        }
+        Ok(self.host.deferred_snapshot(error))
+    }
+
     pub(super) async fn fetch(
         &self,
         remote: &Remote,
@@ -172,15 +189,37 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         read_only: bool,
         base: InstallBase,
     ) -> Result<Installation, H::Error> {
+        let result = self.install_target(remote, target, read_only, base).await;
+        self.pull_row(&target.row, || {
+            Pull::Installation(match &result {
+                Ok(Installation::Applied) => Outcome::Applied,
+                Ok(Installation::Deferred) => Outcome::Deferred,
+                Ok(Installation::Recheck(_)) => Outcome::Recheck,
+                Ok(Installation::Collision(_)) => Outcome::Collision,
+                Err(_) => Outcome::Failed,
+            })
+        });
+        result
+    }
+
+    async fn install_target(
+        &self,
+        remote: &Remote,
+        target: &Target,
+        read_only: bool,
+        base: InstallBase,
+    ) -> Result<Installation, H::Error> {
         let path = &target.path;
         if let Payload::Whole(object) = target.payload
             && !self.host.can_read_whole(object)
         {
-            self.host.installation_deferred(if object.fits_buffer() {
+            let reason = if object.fits_buffer() {
                 InstallDeferral::UnsupportedWrite
             } else {
                 InstallDeferral::BufferUnavailable
-            })?;
+            };
+            self.pull_row(&target.row, || Pull::Resource(availability(reason)));
+            self.host.installation_deferred(reason)?;
             return Ok(Installation::Deferred);
         }
         self.admit(path, Direction::Download).await?;
@@ -203,6 +242,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         let Some(mut cost) = self.install_cost(target, observed.as_ref()).await? else {
+            self.pull_row(&target.row, || Pull::Resource(Availability::Unavailable));
             return Ok(Installation::Deferred);
         };
         // A save after publication may be larger than either version
@@ -214,6 +254,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             && let Some(append) = self.pending_append(journal, &target.row).await?
         {
             let Some(movement) = self.move_cost(append.size) else {
+                self.pull_row(&target.row, || Pull::Resource(Availability::Unavailable));
                 return Ok(Installation::Deferred);
             };
             cost.bytes = cost.bytes.max(movement.bytes);
@@ -228,7 +269,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     snapshot: cost.snapshot,
                 },
             )
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.pull_row(&target.row, || Pull::Resource(Availability::Failed));
+            })?;
+        self.pull_row(&target.row, || Pull::Resource(Availability::Reserved));
         attempt.host.limit_verification(cost.verification_limit);
         attempt
             .grant()?
@@ -272,6 +317,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Keep the path lock and the full reservation while peers prepare.
         let owner = self.ownership(remote.entry_id, &[path]).await?;
         if self.coordinator.recovery_pending(&row.entry_id) {
+            self.pull_row(&row, || Pull::Owner(PathCheck::RecoveryPending));
             return Ok(Installation::Deferred);
         }
         if !read_only
@@ -284,13 +330,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Collision(Box::new(draft.clone())));
         }
         if !owner.exclusive() || owner.state != observed {
+            self.pull_row(&row, || {
+                Pull::Owner(if !owner.exclusive() {
+                    PathCheck::Occupied
+                } else {
+                    PathCheck::Changed
+                })
+            });
             return Ok(Installation::Deferred);
         }
+        self.pull_row(&row, || Pull::Owner(PathCheck::Owned));
         let old = owner.state;
         let install = crate::execution::observation::installation(
             old.as_ref(),
             &row,
             &remote.encrypted_metadata,
+            |base, known, local, result| {
+                let observe = || log::installation(base, known, local, result);
+                if let Some(old) = &old {
+                    self.pull_state(old, observe);
+                } else {
+                    self.pull_row(&row, observe);
+                }
+            },
         )
         .map_err(H::invalid)?;
         #[cfg(feature = "test-support")]
@@ -299,6 +361,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Install::Installed => return Ok(Installation::Applied),
             Install::Acknowledge => {
                 let journal = old.ok_or_else(|| H::invalid("Missing dispatch journal"))?;
+                self.observe_edit(&journal, || sync_trace::evidence::push::Push::ExactEcho);
                 self.acknowledge(journal, row, remote.entry_id, Confirmation::Pull(None))
                     .await?;
                 return Ok(Installation::Applied);
@@ -315,7 +378,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Use the admitted stat even for legacy rows without a stored size.
         let prior_length = previous.map(|_| cost.verification_limit);
         let supported = self.can_install(&row, prior_length);
-        use sync_core::planner::pull::install::{Download, Next};
+        use sync_core::planner::pull::install::{Download, Live, Next};
         let plan = Download {
             replay,
             installed_source: previous.is_some(),
@@ -330,6 +393,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .reader()
                 .is_some_and(|r| r.verifies(target.length()));
         let mut next = plan.inspect(exists, can_verify);
+        self.pull_row(&row, || {
+            log::download(plan, Check::Inspect { exists, can_verify }, next)
+        });
         loop {
             #[cfg(feature = "test-support")]
             self.planned_row(&row.entry_id, next);
@@ -346,16 +412,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     } else {
                         None
                     };
-                    plan.observed(
-                        hash.as_deref(),
-                        row.hash.as_deref(),
-                        previous.and_then(|r| r.hash.as_deref()),
-                    )
+                    let prior = previous.and_then(|r| r.hash.as_deref());
+                    let target = row.hash.as_deref();
+                    let observed = Live::compare(hash.as_deref(), target, prior);
+                    let step = plan.observed(observed);
+                    self.pull_row(&row, || {
+                        log::download(plan, Check::Observed(observed.cast()), step)
+                    });
+                    step
                 }
-                Next::CheckSource => plan.checked(self.host.fits_verification(path).await?),
+                Next::CheckSource => {
+                    let fits = self.host.fits_verification(path).await?;
+                    let step = plan.checked(fits);
+                    self.pull_row(&row, || log::download(plan, Check::Checked { fits }, step));
+                    step
+                }
                 Next::AlreadyInstalled => {
                     self.admit(path, Direction::Download).await?;
                     if self.coordinator.recovery_pending(&row.entry_id) {
+                        self.pull_row(&row, || Pull::Owner(PathCheck::RecoveryPending));
                         return Ok(Installation::Deferred);
                     }
                     self.persist(old, installed(row)).await?;
@@ -392,7 +467,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         };
         drop(guard);
-        let content = self.fetch(remote, path, block).await?;
+        self.pull_row(&row, || Pull::Fetching);
+        let fetched = self.fetch(remote, path, block).await;
+        self.pull_row(&row, || Pull::Fetched {
+            verified: fetched.is_ok(),
+        });
+        let content = fetched?;
         let _slot = self
             .batches
             .as_ref()
@@ -401,9 +481,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Download).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
+            self.pull_row(&row, || Pull::Owner(PathCheck::Changed));
             return Err(H::invalidated(TransferChange::Destination));
         }
         if self.coordinator.recovery_pending(&row.entry_id) {
+            self.pull_row(&row, || Pull::Owner(PathCheck::RecoveryPending));
             return Ok(Installation::Deferred);
         }
         self.publish(path, old, row, prior_length, replay, (content, plain))
@@ -467,9 +549,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 })
                 .await?;
             let Some((current, hash)) = snapshot else {
+                self.pull_row(&row, || Pull::Source(SourceCheck::Unverified));
                 return Ok(Installation::changed(old));
             };
             if replay && row.hash.as_ref() == Some(&hash) {
+                self.pull_row(&row, || Pull::Source(SourceCheck::MatchesTarget));
                 already_installed = true;
             } else if rules::supports_text_replacement(path)
                 && expected.is_some_and(|l| {
@@ -483,15 +567,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let Some(comparison) = self.host.comparison(path, &current)? else {
                     return Ok(Installation::Deferred);
                 };
+                self.pull_row(&row, || Pull::Source(SourceCheck::MatchesPrior));
                 previous = Some(Replacement::<H> {
                     current: self.grant()?.track(current)?,
                     comparison,
                     text: H::decode_replacement(content.bytes())?,
                 });
             } else {
+                self.pull_row(&row, || Pull::Source(SourceCheck::Changed));
                 return Ok(Installation::changed(old));
             }
         } else if expected.is_some() {
+            self.pull_row(&row, || Pull::Source(SourceCheck::Missing));
             return Ok(Installation::Deferred);
         }
         self.admit(path, Direction::Download).await?;
@@ -519,6 +606,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         self.admit(path, Direction::Download).await?;
         if self.coordinator.recovery_pending(&row.entry_id) {
+            self.pull_row(&row, || Pull::Owner(PathCheck::RecoveryPending));
             return Ok(Installation::Deferred);
         }
         let revision = row.revision;
@@ -552,24 +640,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Ok(Publication::Deferred);
             }
             self.check(path, Direction::Download)?;
-            writer
-                .replace_held(
-                    path,
-                    &old.comparison.expected(&*old.current),
-                    &old.text,
-                    hold,
-                )
-                .await?
+            let write = self.writing(intent, path, Method::Replace, None);
+            write.optional(
+                writer
+                    .replace_held(
+                        path,
+                        &old.comparison.expected(&*old.current),
+                        &old.text,
+                        hold,
+                    )
+                    .await,
+            )?
         } else {
             // A direct mobile writer already reads the destination back.
             // Give it the authenticated digest to check there.
             if matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
                 && let Some(hash) = &row.hash
             {
-                if let Some(verified) = writer
-                    .create_verified_held(path, content.bytes(), hash, hold.clone())
-                    .await?
-                {
+                let write = self.writing(intent, path, Method::Create, None);
+                if let Some(verified) = write.optional(
+                    writer
+                        .create_verified_held(path, content.bytes(), hash, hold.clone())
+                        .await,
+                )? {
                     return Ok(if verified {
                         Publication::Verified
                     } else {
@@ -582,9 +675,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     return Ok(Publication::Deferred);
                 }
             }
-            writer
-                .create_held(path, content.bytes(), &self.host.uuid()?.to_string(), hold)
-                .await?
+            let operation = self.host.uuid()?.to_string();
+            let write = self.writing(intent, path, Method::Create, None);
+            write.optional(
+                writer
+                    .create_held(path, content.bytes(), &operation, hold)
+                    .await,
+            )?
         };
         drop(content);
         if result != Some(true) {
@@ -596,5 +693,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Publication::Deferred);
         }
         Ok(Publication::Verified)
+    }
+}
+
+fn availability(reason: InstallDeferral) -> Availability {
+    match reason {
+        InstallDeferral::DiskFull => Availability::DiskPressure,
+        InstallDeferral::UnsupportedWrite => Availability::Unsupported,
+        InstallDeferral::BufferUnavailable => Availability::Unavailable,
     }
 }

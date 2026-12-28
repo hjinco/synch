@@ -30,7 +30,8 @@ fn tombstone() -> (Client, Entry, Version) {
 
 #[test]
 fn restores_tombstone_only_through_authenticated_pull() {
-    let (a, entry, version) = tombstone();
+    let (mut a, entry, version) = tombstone();
+    let trace = a.start_trace();
     let server = &a.0.server;
     let puts = server.puts.get();
     block_on(a.blocks().restore(PATH, &entry, &version)).unwrap();
@@ -45,6 +46,25 @@ fn restores_tombstone_only_through_authenticated_pull() {
     assert_eq!(a.state().base.revision, 4);
     assert!(a.state().base.deleted);
     assert!(!a.writer().files.borrow().contains_key(PATH));
+    use sync_trace::evidence::{
+        Detail,
+        pull::{Pull, Restore},
+    };
+    let steps: Vec<_> = crate::analysis::evidence(&trace.finish())
+        .filter_map(|(_, e)| match e.detail {
+            Detail::Pull(Pull::Restore(step)) => Some((e.submission.unwrap(), step)),
+            _ => None,
+        })
+        .collect();
+    let id = steps[0].0;
+    assert_eq!(
+        steps,
+        [
+            (id, Restore::Journaled),
+            (id, Restore::Dispatch),
+            (id, Restore::Accepted)
+        ]
+    );
 }
 
 #[test]

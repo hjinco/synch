@@ -115,9 +115,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     /// evidence for the new owner without reporting a stale completion.
     pub(super) async fn write_set(&self, writes: Vec<PushWrite>) -> Result<bool, H::Error> {
         self.check_generation()?;
-        let applied = store::run(self.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?;
+        let transaction = evidence::store::Transaction::begin(self.coordinator.trace(), &writes);
+        let result = store::run(self.tables, Op::CommitPush(writes)).await;
+        transaction.finish(result.as_ref().ok().copied());
+        let applied = result.map_err(Into::into)?;
         self.check_generation()?;
         Ok(applied)
     }

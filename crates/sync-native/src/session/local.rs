@@ -322,10 +322,6 @@ impl LocalHost for Run {
     fn scanning(&self, _: bool) -> Result<()> {
         Ok(())
     }
-
-    fn deleted(&self, _: Vec<String>) -> Result<()> {
-        Ok(())
-    }
 }
 
 impl session::ScanHost for Run {

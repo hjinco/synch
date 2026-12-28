@@ -28,6 +28,13 @@ fn accepted_bytes_and_a_later_save_have_different_continuations() {
     tombstone.deleted = true;
     tombstone.hash = None;
     assert_eq!(after_install(id(1), &tombstone, hash), Ok(FollowUp::Create));
+
+    let mut last = row;
+    last.revision = sync_core::MAX_REVISION;
+    assert_eq!(after_install(id(1), &last, hash), Ok(FollowUp::Settled));
+    assert!(after_install(id(1), &last, [0xcd; 32]).is_err());
+    last.revision += 1;
+    assert!(after_install(id(1), &last, hash).is_err());
 }
 
 #[test]

@@ -8,6 +8,7 @@ publish = false
 test-support = []
 
 [dependencies]
+sync-trace = { path = "../sync-trace" }
 sha2 = "0.10"
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -15,7 +16,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sync-content = { path = "../sync-content" }
 sync-core = { path = "../sync-core" }
-sync-diagnostics = { path = "../sync-diagnostics" }
 sync-merge = { path = "../sync-merge" }
 sync-platform = { path = "../sync-platform" }
 sync-scheduler = { path = "../sync-scheduler" }
@@ -26,6 +26,7 @@ sync-vault-io = { path = "../sync-vault-io" }
 sync-vault-store = { path = "../sync-vault-store" }
 
 [dev-dependencies]
+sync-trace = { path = "../sync-trace", features = ["test-support"] }
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 sync-native = { path = "../sync-native" }
 sync-protocol = { path = "../sync-protocol", features = ["test-support"] }

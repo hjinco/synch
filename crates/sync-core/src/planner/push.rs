@@ -3,8 +3,7 @@
 //! an edit inferred from two plaintext digests, even for identical bytes.
 use super::{Planner, state::Image};
 use crate::{
-    Action, Draft, Entry, EntryId, Error, File, Head, Local, Mutation, Policy, Token,
-    publication::Work, scan::Source,
+    Draft, Error, File, Head, Local, MAX_REVISION, Mutation, Token, publication::Work, scan::Source,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,19 +41,19 @@ pub struct Push {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
+pub enum Command<M = Mutation> {
     /// Wait for the next external observation. A scan can legitimately
     /// leave an unreadable file unchanged, so do not schedule one here.
     AwaitHash,
-    Metadata(Metadata),
+    Metadata(Metadata<M>),
     Body,
-    ReplayUpload(Mutation),
+    ReplayUpload(M),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Metadata {
+pub enum Metadata<M = Mutation> {
     Verify,
-    Replay(Mutation),
+    Replay(M),
 }
 
 impl Planner {
@@ -76,7 +75,14 @@ impl Planner {
 
 impl Push {
     pub fn plan(self) -> Result<Command, Error> {
-        match (self.request, self.draft.local) {
+        self.request.plan(self.draft.local)
+    }
+}
+
+impl<M> Work<M> {
+    /// Only presence and verification affect the command.
+    pub fn plan<F>(self, local: Local<F>) -> Result<Command<M>, Error> {
+        match (self, local) {
             (Work::VerifyMetadata | Work::Seal, Local::Unverified) => Ok(Command::AwaitHash),
             (Work::VerifyMetadata, _) => Ok(Command::Metadata(Metadata::Verify)),
             (Work::ReplayUpload(id), _) => Ok(Command::ReplayUpload(id)),
@@ -123,14 +129,14 @@ impl Planner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterMetadata {
+pub enum AfterMetadata<M = Mutation> {
     Dispatch,
-    Replay(Mutation),
+    Replay(M),
     Defer,
 }
 
-impl Metadata {
-    pub fn verified(self, receipt_valid: impl FnOnce() -> bool) -> AfterMetadata {
+impl<M> Metadata<M> {
+    pub fn verified(self, receipt_valid: impl FnOnce() -> bool) -> AfterMetadata<M> {
         match self {
             Self::Verify => AfterMetadata::Dispatch,
             Self::Replay(id) if receipt_valid() => AfterMetadata::Replay(id),
@@ -146,16 +152,27 @@ pub enum FollowUp {
     Create,
 }
 
-impl Planner {
-    /// Both a confirmed installation and an acknowledged upload can leave
-    /// newer local bytes behind. Reconcile against the newly accepted head.
-    pub fn after_install(id: EntryId, head: Head, current: File) -> Result<FollowUp, Error> {
-        let entry = Entry::reconcile(id, head, Some(current), head, Policy::default())?;
-        match entry.checkpoint().attempt {
-            None => Ok(FollowUp::Settled),
-            Some(Action::Seal(_)) => Ok(FollowUp::Edit),
-            Some(Action::Recreate(_)) => Ok(FollowUp::Create),
-            _ => Err(Error::Invariant),
+impl FollowUp {
+    /// A newer save over a tombstone always needs a fresh identity.
+    pub fn decide(deleted: bool, same_content: bool) -> Self {
+        if deleted {
+            Self::Create
+        } else if same_content {
+            Self::Settled
+        } else {
+            Self::Edit
         }
+    }
+}
+
+impl Planner {
+    /// The base and remote are the same accepted head at this boundary.
+    pub fn after_install(head: Head, current: File) -> Result<FollowUp, Error> {
+        head.validate()?;
+        let next = FollowUp::decide(head.deleted(), head.content == Some(current));
+        if next == FollowUp::Edit && head.revision == MAX_REVISION {
+            return Err(Error::Exhausted);
+        }
+        Ok(next)
     }
 }

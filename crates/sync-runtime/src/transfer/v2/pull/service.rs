@@ -74,7 +74,12 @@ impl<I: Listing> PullService<'_, I> {
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), I::Error> {
         self.check_pull()?;
-        self.io.checkpoint(cursor).await
+        crate::execution::effects::checkpoint(
+            self.coordinator.trace(),
+            true,
+            self.io.checkpoint(cursor),
+        )
+        .await
     }
     pub(super) async fn decode(
         &self,

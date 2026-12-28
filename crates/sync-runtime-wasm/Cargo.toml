@@ -11,9 +11,9 @@ crate-type = ["cdylib"]
 test-support = ["sync-runtime/test-support", "dep:base64"]
 
 [dependencies]
+sync-trace = { path = "../sync-trace" }
 base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 sync-content = { path = "../sync-content" }
-sync-diagnostics = { path = "../sync-diagnostics" }
 sync-platform = { path = "../sync-platform" }
 sync-protocol = { path = "../sync-protocol" }
 sync-resources = { path = "../sync-resources" }

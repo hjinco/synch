@@ -94,7 +94,7 @@ fn a_recovery_change_reselects_the_next_batch_without_shifting_missing_rows() {
     .unwrap();
     assert_eq!(result.files_scanned, 2);
     assert_eq!(*v.reads.borrow(), [0, 2]);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     assert_eq!(v.transfers.unwrap().sizes.into_inner(), [3, 2]);
 }
 
@@ -121,7 +121,7 @@ fn a_legacy_delete_await_invalidates_prefetched_transfer_markers() {
     }));
     let result = run(&v);
     assert_eq!(result.files_scanned, 0);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     assert!(v.log.updates.borrow().is_empty());
     assert_eq!(v.transfers.unwrap().sizes.into_inner(), [1, 1]);
 }
@@ -140,6 +140,6 @@ fn consecutive_legacy_deletes_only_read_each_transfer_once() {
     }
     let result = run(&v);
     assert_eq!(result.files_scanned, 0);
-    assert!(result.queued_deletes.is_empty());
+    assert_eq!(result.queued_deletes, 0);
     assert_eq!(v.transfers.unwrap().sizes.into_inner(), [1, 1, 1, 1]);
 }

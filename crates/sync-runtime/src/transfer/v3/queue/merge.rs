@@ -152,7 +152,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if !source_exists && !host.writer().exists(path).await? {
             return Ok(None); // Replay a conflict copy or trash capture.
         }
-        let invalidated = || match plan.observed(Evidence::SourceChanged) {
+        let decide = |event| {
+            let result = plan.observed(event);
+            blocks.pull_state(state, || evidence::pull::merge(replay, event, result));
+            result
+        };
+        let invalidated = || match decide(Evidence::SourceChanged) {
             Decision::Recheck => Some(Action::recheck(Rescan::source(state.clone()))),
             _ => None,
         };
@@ -182,7 +187,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             Err(MergeFailure::Conflict) => Evidence::Overlap,
             Err(MergeFailure::Capacity) => Evidence::Capacity,
         };
-        let dirty = match plan.observed(event) {
+        let dirty = match decide(event) {
             Decision::Preserve => return Ok(None),
             Decision::Defer => return Ok(Some(Action::Defer)),
             Decision::Recheck => return Ok(invalidated()),
@@ -242,8 +247,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         if attempt.coordinator.recovery_pending(&journal.entry_id) {
                             return Ok(false);
                         }
-                        host.move_checked(live, Some(path), &local_hash, target.revision)
-                            .await
+                        attempt
+                            .writing(
+                                &journal,
+                                live,
+                                sync_trace::evidence::pull::Method::Move,
+                                Some(path),
+                            )
+                            .verified(
+                                host.move_checked(live, Some(path), &local_hash, target.revision)
+                                    .await,
+                            )
                     })
                     .await?
             {
@@ -320,14 +334,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 if attempt.coordinator.recovery_pending(&journal.entry_id) {
                     return Ok(None);
                 }
-                host.writer()
-                    .replace_held(
-                        path,
-                        &comparison.expected(&current),
-                        &text,
-                        attempt.grant()?.hold(0)?,
-                    )
-                    .await
+                let write = attempt.writing(
+                    &journal,
+                    path,
+                    sync_trace::evidence::pull::Method::Merge,
+                    None,
+                );
+                write.optional(
+                    host.writer()
+                        .replace_held(
+                            path,
+                            &comparison.expected(&current),
+                            &text,
+                            attempt.grant()?.hold(0)?,
+                        )
+                        .await,
+                )
             })
             .await?
             != Some(true)

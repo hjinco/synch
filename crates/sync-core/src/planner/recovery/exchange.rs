@@ -4,7 +4,7 @@ use crate::{
     namespace::rotation::{self, Position},
     planner::Planner,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -43,9 +43,9 @@ impl Finish {
 impl Planner {
     /// Issue no disk commands if any observed path cannot be explained
     /// by a single interrupted prefix of this journal.
-    pub fn exchange(
-        original: &[&str],
-        disk: &[Option<String>],
+    pub fn exchange<K: Eq, T: PartialEq<K>>(
+        original: &[K],
+        disk: &[Option<T>],
         journaled: bool,
     ) -> Option<Vec<Step>> {
         let (gap, staged) = match rotation::position(original, disk, journaled)? {

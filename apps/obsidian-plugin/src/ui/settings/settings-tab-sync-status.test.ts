@@ -1,5 +1,4 @@
-import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   buttonTexts,
@@ -191,7 +190,7 @@ describe("SynchSettingTab sync status", () => {
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
     expect(getSettingNames().slice(-4)).toEqual([
-      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.groupHeading"), t("diagnostics.header"),
+      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.groupHeading"), t("diagnostics.record"),
     ]);
     expect(buttonTexts().at(-1)).toBe(t("diagnostics.open"));
     const dropdown = getDropdownComponents()[0];
@@ -204,83 +203,12 @@ describe("SynchSettingTab sync status", () => {
     expect(setSyncIntervalMs).toHaveBeenCalledWith(300_000);
   });
 
-  it("opens, copies, and clears the current sync diagnostics from the log setting", async () => {
-    const writeText = vi.fn(async (_text: string) => {});
-    vi.stubGlobal("navigator", { clipboard: { writeText } });
-    vi.useFakeTimers();
-    onTestFinished(() => { vi.useRealTimers(); });
-    let logText = "Synch sync diagnostics\nentry";
-    let logRecords: SyncDiagnosticRecord[] = [
-      {
-        timestamp: "2026-12-20T14:21:35.000Z",
-        level: "info",
-        event: "session_started",
-        details: { pluginVersion: "0.8.2" },
-      },
-    ];
-    const logListeners = new Set<() => void>();
-    const notifyLogChanged = () => { for (const listener of logListeners) listener(); };
-    const clearSyncLogs = vi.fn(() => {
-      logRecords = [];
-      logText = "Synch sync diagnostics";
-      notifyLogChanged();
-    });
-    const getSyncLogs = vi.fn(() => ({
-      count: logRecords.length,
-      text: logText,
-      records: logRecords.slice(),
-    }));
-    openConnectedSettingsTab({
-      getSyncLogs,
-      clearSyncLogs,
-      subscribeSyncLogs: (listener) => {
-        logListeners.add(listener);
-        return () => { logListeners.delete(listener); };
-      },
-    });
-    expect(getSyncLogs).not.toHaveBeenCalled();
-
-    const openButton = findButton(t("diagnostics.open"));
-    await openButton?.click();
-
-    expect(getCreatedElements().map((element) => element.text)).not.toContain(
-      "Warning: Logs include file names and vault-relative folder paths. Review them before sharing. File contents, keys, and tokens are not included.",
-    );
-    logText = "Synch sync diagnostics\nentry\nfile_sync_completed";
-    logRecords = [
-      ...logRecords,
-      {
-        timestamp: "2026-12-20T14:22:08.000Z",
-        level: "info" as const,
-        event: "file_sync_completed",
-        details: { direction: "upload", operation: "upsert", path: "Notes/Today.md" },
-      },
-    ];
-    for (let i = 0; i < 10; i++) notifyLogChanged();
-    expect(getSyncLogs).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(50);
-    expect(getCreatedElements().map((element) => element.text)).toContain("file_sync_completed");
-    expect(getCreatedElements().map((element) => element.text)).toContain("Notes/Today.md");
-    expect(getSyncLogs).toHaveBeenCalledTimes(2);
-    const copyButton = findButton(t("diagnostics.copy"));
-    await copyButton?.click();
-
-    expect(writeText).toHaveBeenCalledWith(logText);
-    expect(getNotices()).toContainEqual({
-      message: t("diagnostics.copied"),
-      timeout: undefined,
-    });
-
-    const clearButton = findButton(t("diagnostics.clear"));
-    await clearButton?.click();
-    expect(clearSyncLogs).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(50);
-    expect(getCreatedElements().map((element) => element.text)).toContain(t("diagnostics.empty"));
-    expect(getNotices()).toContainEqual({
-      message: t("diagnostics.cleared"),
-      timeout: undefined,
-    });
-    vi.unstubAllGlobals();
+  it("opens diagnostics only on request", async () => {
+    const openSyncLogs = vi.fn();
+    openConnectedSettingsTab({ openSyncLogs });
+    expect(openSyncLogs).not.toHaveBeenCalled();
+    await findButton(t("diagnostics.open"))?.click();
+    expect(openSyncLogs).toHaveBeenCalledOnce();
   });
 
   it.each([0, 180_000])("runs a manual sync with sync interval %i ms", async (interval) => {

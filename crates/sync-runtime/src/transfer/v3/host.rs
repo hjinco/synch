@@ -66,9 +66,49 @@ pub trait Network: Platform {
     /// treated as a realtime session instruction.
     fn batch_error(code: String) -> Self::Error;
     fn http(&self) -> &Self::Http;
+    /// Keep invalid envelopes distinct from a failure to obtain a reply.
+    /// Existing adapters with a typed wire decoder can retain that fact
+    /// here without changing the host error returned to the scheduler.
+    async fn submit(
+        &self,
+        request: Submission<'_, '_>,
+    ) -> Result<BatchReply, SubmitError<Self::Error>> {
+        match request {
+            Submission::Single(item) => self.commit(item).await,
+            Submission::Batch(items) => self.commit_batch(items).await,
+        }
+        .map_err(SubmitError::Host)
+    }
+
     async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply, Self::Error>;
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply, Self::Error> {
         self.commit_batch(&[mutation]).await
+    }
+}
+
+pub enum Submission<'a, 'b> {
+    Single(V3Mutation<'a>),
+    Batch(&'b [V3Mutation<'a>]),
+}
+
+impl<'a> Submission<'a, '_> {
+    pub fn items(&self) -> &[V3Mutation<'a>] {
+        match self {
+            Self::Single(item) => std::slice::from_ref(item),
+            Self::Batch(items) => items,
+        }
+    }
+}
+
+pub enum SubmitError<E> {
+    Host(E),
+    InvalidReply(E),
+}
+impl<E> SubmitError<E> {
+    pub fn into_inner(self) -> E {
+        match self {
+            Self::Host(e) | Self::InvalidReply(e) => e,
+        }
     }
 }
 
@@ -296,13 +336,6 @@ pub trait FileTarget: FileSource + Worker {
     }
     fn installation_deferred(&self, _reason: InstallDeferral) -> Result<(), Self::Error> {
         Ok(())
-    }
-    fn defer_install_error(&self, error: &Self::Error) -> Result<bool, Self::Error> {
-        if let Some(reason) = Self::staging_deferral(error) {
-            self.installation_deferred(reason)?;
-            return Ok(true);
-        }
-        Ok(self.deferred_snapshot(error))
     }
     fn buffer_unavailable() -> Self::Error {
         Self::invalid("Download buffer unavailable")

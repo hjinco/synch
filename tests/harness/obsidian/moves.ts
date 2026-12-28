@@ -190,9 +190,9 @@ export function moves({ setup, mobile, baseUrl }: Context) {
       // The post-move scan still sees the former destination size.
       const report = await b.runtime.syncOnce(undefined);
       expect(report.complete).toBe(false);
-      expect(b.device.diagnostics.getSnapshot().text).toContain(
-        'file_snapshot_changed path="destination.md" stage="scan" check="listing"',
-      );
+      expect(b.device.snapshots).toContainEqual(expect.objectContaining({
+        type: "file_snapshot_changed", path: "destination.md", stage: "scan", check: "listing",
+      }));
       expect(b.device.errors).toEqual([]);
       expect(b.device.network.uploads).toHaveLength(first === "rename" ? 1 : 0);
       const commits = b.device.network.sent.map(frame => JSON.parse(frame))

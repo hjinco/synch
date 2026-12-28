@@ -230,7 +230,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                     return Ok(());
                 }
                 let watch = self.session.scheduler.watch_store();
-                let result = self.scan_files(h, &watch).await;
+                let result = self.scan_files(h, &watch, Source::LocalChange).await;
                 if !state.current(job.epoch) {
                     return Ok(());
                 }

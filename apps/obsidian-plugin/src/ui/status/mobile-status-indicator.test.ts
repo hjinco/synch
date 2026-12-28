@@ -57,6 +57,19 @@ describe("SynchMobileStatusIndicator", () => {
     },
   );
 
+  it("keeps recording visible while idle and stops only diagnostics from the menu", async () => {
+    const { item, state } = renderIndicator(createState("up_to_date", 100, {
+      isRecordingSyncLogs: () => true,
+    }));
+    expect(item.classList).toContain("synch-recording");
+    expect(item.classList).not.toContain("synch-mobile-status-indicator-hidden");
+    expect(item.getAttribute("aria-label")).toContain(t("diagnostics.recording"));
+    item.click();
+    await getOpenedMenus()[0]?.items.find(button => button.title === t("diagnostics.stopRecording"))?.click();
+    expect(state.setRecordingSyncLogs).toHaveBeenCalledWith(false);
+    expect(state.setSyncEnabled).not.toHaveBeenCalled();
+  });
+
   it("opens the native status menu when tapped", async () => {
     const { item, plugin, state } = renderIndicator(createState("offline", 0));
     item.click();

@@ -82,6 +82,7 @@ extern "C" {
 }
 
 pub(crate) struct Session {
+    files: crate::transfer::callbacks::FileCallbacks,
     host: Host,
     cipher: crate::crypto::OperationCipher,
     socket: Socket,
@@ -102,6 +103,7 @@ impl Run {
     ) -> (Io, Options) {
         Io::open(
             Session {
+                files: self.files.clone(),
                 host: self.vault.clone().into(),
                 cipher: Default::default(),
                 socket: socket.clone(),
@@ -246,10 +248,11 @@ impl PullPlatform for Session {
         decode(self.host.changed_paths(error)?)
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
-        crate::platform::Primitives::download_log(self.host.as_ref()).event(
+        self.files.event(
+            sync_resources::transfer::Direction::Download,
             file.operation,
             &file.path,
-            sync_diagnostics::files::FileStatus::FileSyncFailed { reason },
+            sync_runtime::transfer::events::FileStatus::FileSyncFailed { reason },
         )
     }
 }

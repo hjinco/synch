@@ -1,7 +1,8 @@
+import { captureTrace, type SnapshotObserver } from "./trace";
 import type { HashedBytes } from "../content/content";
 import {
   checkStat, DeferredSnapshotError, keepBytes, mismatch, overLimit, SnapshotMismatch, withSnapshot,
-  type HashSnapshot, type SnapshotBytes, type SnapshotLog, type SnapshotOptions, type SnapshotRead,
+  type HashSnapshot, type SnapshotBytes, type SnapshotOptions, type SnapshotRead,
 } from "./snapshot";
 import type { ConflictFileWriter } from "./conflict";
 import type { SyncContentRuntime } from "../content/runtime";
@@ -100,11 +101,11 @@ export function hashVaultFile(
 
 export function fileReads(
   vault: Reader, runtime: SyncContentRuntime, writer?: ConflictFileWriter,
-  lookup?: (path: string) => Promise<SyncVaultFile | null>, diagnostics?: SnapshotLog,
+  lookup?: (path: string) => Promise<SyncVaultFile | null>, trace?: SnapshotObserver,
 ) {
   const hash = snapshotHasher(runtime);
   async function snapshot(stage: SnapshotRead["stage"], path: string, limit: number, exact = false, listed?: FileSnapshot) {
-    const result = await readVaultFile(vault, { stage, path, diagnostics }, () => vault.readBytes(path), {
+    const result = await readVaultFile(vault, { stage, path, trace: captureTrace(trace) }, () => vault.readBytes(path), {
       hash, consume: keepBytes, listed, maxBytes: limit, exact,
     });
     return result.bytes;
@@ -132,7 +133,7 @@ export function fileReads(
     readSnapshot: (path: string, limit: number, exact = true) =>
       snapshot(exact ? "upload" : "verify", path, limit, exact),
     readAndHash: (path: string, maxBytes?: number) =>
-      readVaultFile(vault, { stage: "verify", path, diagnostics }, () => vault.readBytes(path), { hash, maxBytes }),
+      readVaultFile(vault, { stage: "verify", path, trace: captureTrace(trace) }, () => vault.readBytes(path), { hash, maxBytes }),
     // Hashing may transfer the buffer to a worker. Rust uses the returned bytes.
     hash,
     copyWriter: writer,

@@ -81,7 +81,7 @@ describe("SynchSettingTab", () => {
       t("server.heading"),
       t("server.mode"),
       t("diagnostics.groupHeading"),
-      t("diagnostics.header"),
+      t("diagnostics.record"),
     ]);
     expect(buttonTexts()).toEqual([
       t("auth.signInOnThisDevice"),
@@ -116,7 +116,7 @@ describe("SynchSettingTab", () => {
       t("network.required"),
       t("account"),
       t("diagnostics.groupHeading"),
-      t("diagnostics.header"),
+      t("diagnostics.record"),
     ]);
     expect(getSettingDescriptions()).toContain(t("network.requiredDesc"));
     expect(buttonTexts()).toEqual([
@@ -174,7 +174,7 @@ describe("SynchSettingTab", () => {
       t("server.mode"),
       t("server.url"),
       t("diagnostics.groupHeading"),
-      t("diagnostics.header"),
+      t("diagnostics.record"),
     ]);
     expect(getSettingDescriptions()).toContain(
       t("network.unreachableDesc", { url: "https://sync.example.com" }),
@@ -741,7 +741,7 @@ describe("SynchSettingTab", () => {
         t("sync.label"),
         t("images"),
         t("sync.frequency"),
-        t("diagnostics.header"),
+        t("diagnostics.record"),
       ]),
     );
   });
