@@ -1,9 +1,8 @@
 import { App } from "obsidian";
-import { beforeEach, describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   findButton,
-  findLatestButton,
   getOpenModals,
   getCreatedElementTexts,
   getCreatedElements,
@@ -11,6 +10,7 @@ import {
   getExtraButtonComponents,
   getSettings,
   getTextComponents,
+  getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
@@ -24,67 +24,116 @@ describe("create vault modal", () => {
 
     const createButton = findButton("Create vault");
     const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [backupToggle] = getToggleComponents();
 
     expect(createButton?.disabled).toBe(true);
 
     await passwordInput?.change("correct horse battery staple");
     await confirmPasswordInput?.change("different horse battery staple");
+    await backupToggle?.change(true);
 
     expect(createButton?.disabled).toBe(true);
   });
 
-  it("disables create while password is too weak", async () => {
+  it("disables create while password is too weak and updates live rule checklist", async () => {
     void openCreateRemoteVaultModal(new App(), "Personal");
 
     const createButton = findButton("Create vault");
     const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [backupToggle] = getToggleComponents();
 
     await passwordInput?.change("vault-password");
     await confirmPasswordInput?.change("vault-password");
+    await backupToggle?.change(true);
 
     expect(createButton?.disabled).toBe(true);
+
+    const rules = getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"));
+    expect(rules).toHaveLength(7);
+    expect(rules.find((el) => el.attributes["data-rule"] === "too_weak")?.attributes["data-passed"]).toBe("false");
+    expect(rules.find((el) => el.attributes["data-rule"] === "min_length")?.attributes["data-passed"]).toBe("true");
+    expect(getCreatedElementTexts()).toContain(t("vault.passwordRecoveryWarning"));
   });
 
-  it("keeps the form open when the backup prompt is cancelled", async () => {
-    const result = openCreateRemoteVaultModal(new App(), "Personal");
-    const [, password, confirmation] = getTextComponents();
-    await password!.change("correct horse battery staple");
-    await confirmation!.change("correct horse battery staple");
+  it("requires inline backup acknowledgment before submitting", async () => {
+    void openCreateRemoteVaultModal(new App(), "Personal");
 
-    const create = findButton(t("vault.create"))!;
-    const pending = create.click();
-    await findLatestButton(t("cancel"))!.click();
-    await pending;
+    const createButton = findButton("Create vault");
+    const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [backupToggle] = getToggleComponents();
 
-    expect(getOpenModals()).toHaveLength(1);
-    expect(create.disabled).toBe(false);
-    await findButton(t("cancel"))!.click();
-    await expect(result).resolves.toBeNull();
+    await passwordInput?.change("correct horse battery staple");
+    await confirmPasswordInput?.change("correct horse battery staple");
+    expect(createButton?.disabled).toBe(true);
+
+    await backupToggle?.change(true);
+    expect(createButton?.disabled).toBe(false);
   });
 
   it.each([
-    ["submits once required fields are valid and passwords match", "click"],
-    ["submits when Enter is pressed in a text field", "Enter"],
+    ["submits once required fields are valid, passwords match, and backup is acknowledged", "click"],
+    ["submits when Enter is pressed in a text field after backup acknowledgment", "Enter"],
   ])("%s", async (_, submit) => {
     const modalResult = openCreateRemoteVaultModal(new App(), "Personal");
 
     const createButton = findButton("Create vault");
     const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [backupToggle] = getToggleComponents();
 
     await passwordInput?.change("correct horse battery staple");
     await confirmPasswordInput?.change("correct horse battery staple");
+    await backupToggle?.change(true);
     if (submit === "Enter") {
       await confirmPasswordInput?.pressKey("Enter");
     } else {
-      void createButton?.click();
-      await Promise.resolve();
+      await createButton?.click();
     }
-
-    expect(getCreatedElementTexts()).toContain(t("vault.backupHint"));
-    await findButton("I backed up, create vault")?.click();
 
     await expect(modalResult).resolves.toEqual({
       name: "Personal",
+      password: "correct horse battery staple",
+      confirmPassword: "correct horse battery staple",
+    });
+  });
+
+  it("keeps the modal open and preserves inputs when onSubmit rejects", async () => {
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Vault name already exists"))
+      .mockResolvedValueOnce(undefined);
+
+    const modalResult = openCreateRemoteVaultModal(new App(), "Personal", [], onSubmit);
+
+    const createButton = findButton("Create vault");
+    const [nameInput, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [backupToggle] = getToggleComponents();
+
+    await nameInput?.change("Team Vault");
+    await passwordInput?.change("correct horse battery staple");
+    await confirmPasswordInput?.change("correct horse battery staple");
+    await backupToggle?.change(true);
+    await createButton?.click();
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(getOpenModals()).toHaveLength(1);
+    expect(
+      getCreatedElements().some(
+        (el) => el.classes.includes("synch-modal-error") && el.text === "Vault name already exists",
+      ),
+    ).toBe(true);
+
+    // Retry without retyping password
+    await nameInput?.change("Team Vault 2");
+    await createButton?.click();
+
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(onSubmit).toHaveBeenLastCalledWith({
+      name: "Team Vault 2",
+      password: "correct horse battery staple",
+      confirmPassword: "correct horse battery staple",
+    });
+    await expect(modalResult).resolves.toEqual({
+      name: "Team Vault 2",
       password: "correct horse battery staple",
       confirmPassword: "correct horse battery staple",
     });
@@ -101,9 +150,11 @@ describe("create vault modal", () => {
     const nameSetting = settings.find((s) => s.nameEl.text === t("vault.name"))!;
     const passwordSetting = settings.find((s) => s.nameEl.text === t("vault.password"))!;
     const confirmSetting = settings.find((s) => s.nameEl.text === t("vault.confirmPassword"))!;
+    const backupSetting = settings.find((s) => s.nameEl.text === t("vault.backupAcknowledge"))!;
 
     const orgDropdown = getDropdownComponents()[0]!;
     const [nameInput, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [backupToggle] = getToggleComponents();
 
     expect(orgDropdown.selectEl.getAttribute("aria-labelledby")).toBe(orgSetting.nameEl.id);
     expect(orgDropdown.selectEl.getAttribute("aria-describedby")).toBeNull();
@@ -118,6 +169,9 @@ describe("create vault modal", () => {
     expect(confirmPasswordInput!.inputEl.getAttribute("aria-labelledby")).toBe(confirmSetting.nameEl.id);
     expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(confirmSetting.descEl.id);
     expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+
+    expect(backupToggle!.toggleEl.getAttribute("aria-labelledby")).toBe(backupSetting.nameEl.id);
+    expect(backupToggle!.toggleEl.getAttribute("aria-describedby")).toBe(backupSetting.descEl.id);
 
     const errorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))!;
     expect(errorEl.attributes.role).toBe("alert");

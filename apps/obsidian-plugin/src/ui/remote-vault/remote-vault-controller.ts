@@ -56,12 +56,14 @@ export class SynchRemoteVaultController {
         this.deps.plugin.app,
         getLocalVaultName(this.deps.plugin.app),
         organizations,
+        async (submitted) => {
+          await this.deps.remoteVaultManager.createRemoteVault(submitted);
+        },
       );
       if (!input) {
         return;
       }
 
-      await this.deps.remoteVaultManager.createRemoteVault(input);
       await this.deps.initializeSyncStoreForActiveRemoteVault();
       await this.deps.ensureAutoSyncState();
     } catch (error) {

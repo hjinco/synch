@@ -1,4 +1,4 @@
-import { App, ConfirmationModal, Setting } from "obsidian";
+import { App, ConfirmationModal, Setting, type ButtonComponent } from "obsidian";
 
 import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
@@ -8,7 +8,11 @@ import {
   type FormErrorRegion,
 } from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
-import { addPasswordRevealToggle } from "./password-field";
+import {
+  addPasswordRevealToggle,
+  createPasswordRecoveryWarning,
+  createPasswordRulesChecklist,
+} from "./password-field";
 import type {
   CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
@@ -26,8 +30,9 @@ export async function openCreateRemoteVaultModal(
   app: App,
   initialVaultName: string,
   organizations: { id: string; name: string }[] = [],
+  onSubmit?: (input: CreateRemoteVaultInput) => Promise<void>,
 ): Promise<CreateRemoteVaultInput | null> {
-  const modal = new CreateRemoteVaultModal(app, initialVaultName, organizations);
+  const modal = new CreateRemoteVaultModal(app, initialVaultName, organizations, onSubmit);
   return await modal.openAndWait();
 }
 
@@ -38,9 +43,15 @@ class CreateRemoteVaultModal extends ConfirmationModal {
   private organizationId: string | undefined;
   private password = "";
   private confirmPassword = "";
+  private backupConfirmed = false;
   private submitting = false;
 
-  constructor(app: App, initialVaultName: string, private readonly organizations: { id: string; name: string }[]) {
+  constructor(
+    app: App,
+    initialVaultName: string,
+    private readonly organizations: { id: string; name: string }[],
+    private readonly onSubmit?: (input: CreateRemoteVaultInput) => Promise<void>,
+  ) {
     super(app);
     this.vaultName = initialVaultName;
     this.organizationId = organizations[0]?.id;
@@ -54,13 +65,19 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     });
   }
 
+  close(): void {
+    if (!this.submitting) {
+      super.close();
+    }
+  }
+
   private buildForm(): void {
     const { contentEl } = this;
     contentEl.addClass("synch-create-vault");
-    let createButton: { setDisabled(value: boolean): unknown } | null = null;
+    let createButton: ButtonComponent | null = null;
     const updateCreateButtonState = (): void => {
       const validationError = this.getValidationError();
-      createButton?.setDisabled(this.submitting || validationError !== null);
+      createButton?.setDisabled(this.submitting || validationError !== null || !this.backupConfirmed);
     };
     let passwordError: FormErrorRegion | null = null;
     const updatePasswordError = (): void => {
@@ -71,28 +88,34 @@ class CreateRemoteVaultModal extends ConfirmationModal {
         return;
       }
 
-      if (this.getValidationError() !== null) {
+      if (this.getValidationError() !== null || !this.backupConfirmed) {
         updatePasswordError();
         updateCreateButtonState();
         return;
       }
 
-      this.submitting = true;
-      updateCreateButtonState();
-      const confirmed = await new ConfirmCreateRemoteVaultBackupModal(this.app).openAndWait();
-      if (!confirmed) {
-        this.submitting = false;
-        updateCreateButtonState();
-        return;
-      }
-
-      this.result = {
+      const input: CreateRemoteVaultInput = {
         name: this.vaultName,
         ...(this.organizationId ? { organizationId: this.organizationId } : {}),
         password: this.password,
         confirmPassword: this.confirmPassword,
       };
-      this.close();
+
+      this.submitting = true;
+      passwordError?.setError(null);
+      updateCreateButtonState();
+      try {
+        if (this.onSubmit) {
+          await this.onSubmit(input);
+        }
+        this.result = input;
+        this.submitting = false;
+        this.close();
+      } catch (error) {
+        this.submitting = false;
+        passwordError?.setError(error instanceof Error ? error.message : String(error));
+        updateCreateButtonState();
+      }
     };
 
     this.setTitle(t("vault.createHeader"));
@@ -124,6 +147,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     });
 
     const passwordControls: HTMLInputElement[] = [];
+    let checklist: ReturnType<typeof createPasswordRulesChecklist> | null = null;
     let passwordInputEl!: HTMLInputElement;
     const passwordSetting = new Setting(contentEl)
       .setName(t("vault.password"))
@@ -136,12 +160,15 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       labelSettingControl(passwordSetting, text.inputEl);
       text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
         this.password = value;
+        checklist?.update(value);
         updatePasswordError();
         updateCreateButtonState();
       });
       submitOnEnter(text.inputEl, submitCreate);
     });
     addPasswordRevealToggle(passwordSetting, passwordInputEl);
+
+    checklist = createPasswordRulesChecklist(contentEl);
 
     let confirmPasswordInputEl!: HTMLInputElement;
     const confirmPasswordSetting = new Setting(contentEl)
@@ -164,6 +191,19 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     });
     addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
 
+    createPasswordRecoveryWarning(contentEl);
+
+    const backupSetting = new Setting(contentEl)
+      .setName(t("vault.backupAcknowledge"))
+      .setDesc(t("vault.backupRisk"));
+    backupSetting.addToggle((toggle) => {
+      labelSettingControl(backupSetting, toggle.toggleEl);
+      toggle.setValue(this.backupConfirmed).onChange((value) => {
+        this.backupConfirmed = value;
+        updateCreateButtonState();
+      });
+    });
+
     passwordError = createFormErrorRegion(contentEl, {
       cls: "synch-modal-error",
       controls: passwordControls,
@@ -174,7 +214,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     this.addButton((button) => {
       button.setButtonText(t("vault.create")).setCta().onClick(async () => {
         await submitCreate();
-        // The form owns closing so cancelling the backup prompt keeps the inputs.
+        // The form owns closing so failed submissions keep entered inputs intact.
         return true;
       });
       createButton = button;
@@ -220,44 +260,6 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     }
 
     return null;
-  }
-}
-
-class ConfirmCreateRemoteVaultBackupModal extends ConfirmationModal {
-  private resolver: ((value: boolean) => void) | null = null;
-  private confirmed = false;
-
-  async openAndWait(): Promise<boolean> {
-    return await new Promise<boolean>((resolve) => {
-      this.resolver = resolve;
-      this.open();
-    });
-  }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    this.setTitle(t("vault.backupHeader"));
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.backupRisk"),
-    });
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.backupHint"),
-    });
-
-    this.addCancelButton(t("cancel"));
-    this.addButton((button) => {
-      button.setButtonText(t("vault.backupConfirm")).setCta().onClick(() => {
-        this.confirmed = true;
-      });
-    });
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-    this.resolver?.(this.confirmed);
-    this.resolver = null;
   }
 }
 

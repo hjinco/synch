@@ -162,7 +162,10 @@ describe("connect vault onboarding", () => {
     request.status = "approved";
     await button(t("vault.checkApproval")).click();
     const [password, confirm] = getTextComponents().slice(-2);
+    expect(getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"))).toHaveLength(7);
     await password?.change("my new password");
+    const updatedRules = getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"));
+    expect(updatedRules.every((el) => el.attributes["data-passed"] === "true")).toBe(true);
     await confirm?.change("my new password");
     await getExtraButtonComponents().at(-1)!.click();
     expect(password?.inputEl.type).toBe("password");

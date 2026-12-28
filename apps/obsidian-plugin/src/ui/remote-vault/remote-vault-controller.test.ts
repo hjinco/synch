@@ -4,6 +4,7 @@ import {
   createMockPlugin,
   findLatestButton,
   getCreatedElementTexts,
+  getCreatedElements,
   getOpenModals,
   getDropdownComponents,
   getTextComponents,
@@ -112,14 +113,40 @@ describe("connection flow wiring", () => {
     await nameInput?.change("Personal");
     await passwordInput?.change("correct horse battery staple");
     await confirmInput?.change("correct horse battery staple");
-    void latestButton(t("vault.create")).click();
-    await nextTask();
-    await latestButton(t("vault.backupConfirm")).click();
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
     await result;
     expect(createRemoteVault).toHaveBeenCalledOnce();
     expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
     expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
     expect(deps.notifyError).not.toHaveBeenCalled();
+  });
+
+  it("keeps create vault modal open with inline error when server creation fails", async () => {
+    const { controller, deps, createRemoteVault } = connectionFixture("owner", []);
+    createRemoteVault.mockRejectedValueOnce(new Error("Vault limit reached"));
+
+    const flowPromise = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+
+    const [nameInput, passwordInput, confirmInput] = getTextComponents().slice(-3);
+    await nameInput?.change("Personal");
+    await passwordInput?.change("correct horse battery staple");
+    await confirmInput?.change("correct horse battery staple");
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
+
+    expect(createRemoteVault).toHaveBeenCalledOnce();
+    expect(getOpenModals()).toHaveLength(1);
+    expect(
+      getCreatedElements().some(
+        (el) => el.classes.includes("synch-modal-error") && el.text === "Vault limit reached",
+      ),
+    ).toBe(true);
+    expect(deps.notifyError).not.toHaveBeenCalled();
+
+    getOpenModals().at(-1)?.close();
+    await flowPromise;
   });
 
   it("blocks invited vaults before asking for a password", async () => {

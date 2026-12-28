@@ -15,6 +15,7 @@ import type { SynchSettingsController } from "./controller";
 import {
   getPluginUpdateRowContent,
   populateAuthenticationSetting,
+  populateChangeVaultPasswordSetting,
   populateDeletedFilesSetting,
   folderRuleItems,
   ignorePatternsItem,
@@ -277,6 +278,15 @@ export function buildSynchSettingDefinitions(
       },
     });
   }
+
+  definitions.push({
+    name: t("vault.changePassword"),
+    desc: t("vault.changePasswordDesc"),
+    aliases: [t("vault.updatePassword")],
+    render: (setting) => {
+      populateChangeVaultPasswordSetting(setting, controller);
+    },
+  });
 
   definitions.push(
     {

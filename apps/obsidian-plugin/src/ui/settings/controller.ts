@@ -64,6 +64,7 @@ export interface SynchSettingsController {
   connectRemoteVaultFromPrompt(): Promise<void>;
   openRemoteVaultManagementPage(): void;
   openVaultSharing(): Promise<void>;
+  changeVaultPassword(): Promise<void>;
   disconnectRemoteVault(): Promise<void>;
   updateApiBaseUrl(value: string): Promise<void>;
   getSyncFileRules(): SyncFileRules;

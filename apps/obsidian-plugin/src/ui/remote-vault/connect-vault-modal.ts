@@ -10,7 +10,10 @@ import { submitOnEnter } from "../keyboard";
 import { LiveRegionAnnouncer } from "../live-region";
 import { focusScreenEntry, isFocusInside } from "../focus";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
-import { addPasswordRevealToggle } from "./password-field";
+import {
+  addPasswordRevealToggle,
+  createPasswordRulesChecklist,
+} from "./password-field";
 
 export function openConnectVaultModal(
   app: App,
@@ -331,6 +334,7 @@ export class ConnectVaultModal extends ConfirmationModal {
       warningIcon.setAttribute("aria-hidden", "true");
       warning.createEl("p", { text: t("vault.nonEmptyPersonalWarning"), cls: "synch-connect-warning-text" });
     }
+    let checklist: ReturnType<typeof createPasswordRulesChecklist> | null = null;
     let passwordInputEl!: HTMLInputElement;
     const passwordRow = this.row("synch-connect-field")
       .setName(t(enrollment ? "sharing.setPassword" : "vault.password"));
@@ -339,11 +343,15 @@ export class ConnectVaultModal extends ConfirmationModal {
       text.inputEl.type = "password";
       text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
       labelSettingControl(passwordRow, text.inputEl);
-      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
+      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
+        password = value;
+        checklist?.update(value);
+      });
       submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
     });
     addPasswordRevealToggle(passwordRow, passwordInputEl);
     if (enrollment) {
+      checklist = createPasswordRulesChecklist(this.bodyEl);
       let confirmInputEl!: HTMLInputElement;
       const confirmRow = this.row("synch-connect-field")
         .setName(t("vault.confirmPassword"));
