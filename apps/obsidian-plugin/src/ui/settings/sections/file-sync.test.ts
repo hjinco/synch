@@ -29,7 +29,7 @@ describe("folder rules in settings", () => {
     {
       prefix: "excluded",
       rule: "excludedFolders",
-      update: "updateExcludedFolders",
+      update: "updateExclusions",
       index: 0,
       available: ["Archive", "Archive/2025", "Notes"],
     },
@@ -84,7 +84,9 @@ describe("folder rules in settings", () => {
       await toggles[2]!.change(true);
       await findLatestButton(t("done"))!.click();
       expect(save).toHaveBeenCalledTimes(1);
-      expect(save).toHaveBeenCalledWith([parent, other].sort((a, b) => a.localeCompare(b)));
+      const edited = [parent, other].sort((a, b) => a.localeCompare(b));
+      if (rule === "excludedFolders") expect(save).toHaveBeenCalledWith(rule, [parent], edited);
+      else expect(save).toHaveBeenCalledWith(edited);
       expect(refresh).not.toHaveBeenCalled();
 
       saved.resolve();
@@ -100,7 +102,8 @@ describe("folder rules in settings", () => {
 
       const click = findButton(t(`${prefix}.remove`))!.click();
       expect(save).toHaveBeenCalledTimes(1);
-      expect(save).toHaveBeenCalledWith([other]);
+      if (rule === "excludedFolders") expect(save).toHaveBeenCalledWith(rule, [parent, other], [other]);
+      else expect(save).toHaveBeenCalledWith([other]);
       expect(refresh).not.toHaveBeenCalled();
 
       saved.resolve();
@@ -111,14 +114,14 @@ describe("folder rules in settings", () => {
 
   it("renders Ignore patterns row and refreshes only after saving updated patterns", async () => {
     const saved = Promise.withResolvers<void>();
-    const updateExcludedPatterns = vi.fn(() => saved.promise);
+    const updateExclusions = vi.fn(() => saved.promise);
     const tab = openConnectedSettingsTab({
       getSyncFileRules: () => ({
         ...DEFAULT_SYNC_FILE_RULES,
         excludedPatterns: ["*.tmp"],
       }),
       listVaultFilePaths: () => ["notes/a.md", "notes/scratch.tmp"],
-      updateExcludedPatterns,
+      updateExclusions,
     });
     const refresh = vi.spyOn(tab, "refresh");
 
@@ -136,8 +139,8 @@ describe("folder rules in settings", () => {
     const textarea = getTextComponents().at(-1)!;
     await textarea.change("*.tmp\n*.bak");
     await findLatestButton(t("done"))!.click();
-    expect(updateExcludedPatterns).toHaveBeenCalledTimes(1);
-    expect(updateExcludedPatterns).toHaveBeenCalledWith(["*.tmp", "*.bak"]);
+    expect(updateExclusions).toHaveBeenCalledTimes(1);
+    expect(updateExclusions).toHaveBeenCalledWith("excludedPatterns", ["*.tmp"], ["*.tmp", "*.bak"]);
     expect(refresh).not.toHaveBeenCalled();
 
     saved.resolve();

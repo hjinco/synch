@@ -103,9 +103,12 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const byPath = new Map<string, SyncVaultFile>();
     const visited = new Set<string>();
     const filterFolders = (paths: readonly string[]) => {
-      // Markdown is always eligible inside a selected folder. Use the same
-      // rules for roots and children, including the managed config directory.
-      const included = this.filterSyncPaths(paths.map(path => `${path}/__synch_probe__.md`));
+      // A glob matching the probe says nothing about the actual files below it.
+      const included = filterSyncPaths(
+        paths.map(path => `${path}/__synch_probe__.md`),
+        { ...this.getSyncFileRules(), excludedPatterns: [] },
+        this.configDir(),
+      );
       for (const [index, path] of paths.entries()) {
         if (visited.has(path)) included[index] = 0;
         else if (included[index]) visited.add(path);

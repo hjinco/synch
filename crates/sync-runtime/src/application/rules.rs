@@ -52,8 +52,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             .await;
         update.enter().await;
         let current = || state.current(epoch) && rules.latest.get() == id;
+        // A later edit supersedes the rescan, but cannot repair a failed
+        // settings write. Report each failed save while the session is active.
+        if let Err(error) = saved {
+            if state.current(epoch) {
+                h.failure(error, "file_rule_update").await?;
+            }
+            return Ok(());
+        }
         let result = async {
-            saved?;
             if !current()
                 || !self.core.scheduler.rules_pending()
                 || !self.can_sync(h, epoch)

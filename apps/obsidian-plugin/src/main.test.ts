@@ -488,135 +488,129 @@ it("opens SyncLogsModal and DeletedFilesModal from Command Palette commands", as
   }
 });
 
-it("registers workspace file-menu actions to toggle folder and file exclusions with notices", async () => {
-  const plugin = createPlugin();
-  let fileMenuHandler: ((menu: { addItem: (cb: (item: unknown) => void) => void }, file: unknown) => void) | null = null;
-  Object.assign(plugin.app, {
-    workspace: {
-      on: (name: string, cb: (...args: unknown[]) => void) => {
-        if (name === "file-menu") {
-          fileMenuHandler = cb as typeof fileMenuHandler;
-        }
-        return {};
-      },
+async function loadFileMenu() {
+  const { plugin } = await loadPlugin({ syncEnabled: false, connected: false });
+  const controller = plugin["controller"]!;
+  type Action = { title: string; click: () => Promise<void> };
+  let handler!: (menu: unknown, file: TFile | TFolder) => void;
+  Object.assign(plugin.app.workspace, {
+    on: (name: string, callback: typeof handler) => {
+      expect(name).toBe("file-menu");
+      handler = callback;
+      return {};
     },
-    vault: { configDir: ".obsidian" },
   });
-
-  const fileRules = {
-    includeImages: true,
-    includeAudio: false,
-    includeVideos: false,
-    includePdf: true,
-    includeOtherFiles: false,
-    excludedFolders: [] as string[],
-    excludedPatterns: [] as string[],
-    includedHiddenFolders: [] as string[],
-  };
-  const updateExcludedFolders = vi.fn(async (paths: string[]) => {
-    fileRules.excludedFolders = paths;
-  });
-  const updateExcludedPatterns = vi.fn(async (patterns: string[]) => {
-    fileRules.excludedPatterns = patterns;
-  });
-
-  plugin["registerFileMenu"]({
-    getSyncFileRules: () => fileRules,
-    updateExcludedFolders,
-    updateExcludedPatterns,
-  } as never);
-
-  expect(fileMenuHandler).not.toBeNull();
-
-  const triggerMenu = async (target: unknown) => {
-    const items: Array<{ title: string; onClick?: () => Promise<void> | void }> = [];
-    fileMenuHandler!(
-      {
-        addItem: (cb) => {
-          const item = {
-            title: "",
-            onClick: undefined as (() => Promise<void> | void) | undefined,
-            setTitle(title: string) {
-              this.title = title;
-              return this;
-            },
-            setIcon() {
-              return this;
-            },
-            onClickFn(fn: () => Promise<void> | void) {
-              this.onClick = fn;
-              return this;
-            },
-          };
-          cb({
-            setTitle: (title: string) => {
-              item.title = title;
-              return {
-                setIcon: () => ({
-                  onClick: (fn: () => Promise<void> | void) => {
-                    item.onClick = fn;
-                  },
-                }),
-              };
-            },
-          });
-          items.push(item);
-        },
+  plugin["registerFileMenu"](controller);
+  function menu(file: TFile | TFolder) {
+    const actions: Action[] = [];
+    handler({
+      addItem(build: (item: unknown) => void) {
+        build({
+          setTitle: (title: string) => ({
+            setIcon: () => ({
+              onClick: (click: Action["click"]) => actions.push({ title, click }),
+            }),
+          }),
+        });
       },
-      target,
-    );
-    return items;
-  };
+    }, file);
+    return actions;
+  }
+  return { plugin, controller, menu };
+}
 
-  // Folder toggle: exclude -> include
-  const folder = new TFolder("Archive");
-  const folderItems = await triggerMenu(folder);
-  expect(folderItems.map((i) => i.title)).toEqual([t("fileMenu.exclude")]);
-  await folderItems[0]!.onClick?.();
-  expect(updateExcludedFolders).toHaveBeenCalledWith(["Archive"]);
-  expect(getNotices().at(-1)?.message).toBe(
-    t("fileMenu.excludedNotice", { path: "Archive" }),
-  );
+it("offers only effective exclusions and keeps root file rules anchored", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const folder = new TFolder("Archive");
+    expect(menu(folder)[0]?.title).toBe(t("fileMenu.exclude"));
+    await menu(folder)[0]!.click();
+    expect(controller.getSyncFileRules().excludedFolders).toEqual(["Archive"]);
+    expect(getNotices().at(-1)?.message).toBe(t("fileMenu.excludedNotice", { path: "Archive" }));
+    expect(menu(new TFolder("Archive/2025"))).toEqual([]);
+    expect(menu(new TFolder(".git"))).toEqual([]);
+    expect(menu(folder)[0]?.title).toBe(t("fileMenu.include"));
+    await menu(folder)[0]!.click();
+    expect(controller.getSyncFileRules().excludedFolders).toEqual([]);
+    expect(getNotices().at(-1)?.message).toBe(t("fileMenu.includedNotice", { path: "Archive" }));
 
-  // Nested folder covered by excluded parent gets no misleading menu item
-  const nestedFolder = new TFolder("Archive/2025");
-  expect(await triggerMenu(nestedFolder)).toEqual([]);
+    const file = new TFile("notes/scratch.md");
+    expect(menu(file)[0]?.title).toBe(t("fileMenu.exclude"));
+    await menu(file)[0]!.click();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual(["notes/scratch.md"]);
+    expect(menu(file)[0]?.title).toBe(t("fileMenu.include"));
+    await menu(file)[0]!.click();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual([]);
+    await menu(new TFile("scratch.md"))[0]!.click();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual(["/scratch.md"]);
+    expect(menu(file)[0]?.title).toBe(t("fileMenu.exclude"));
+    await controller.updateExclusions("excludedPatterns", ["/scratch.md"], ["*.md"]);
+    expect(menu(file)).toEqual([]);
+  } finally {
+    plugin.onunload();
+  }
+});
 
-  // Reserved folder gets no menu item
-  const reservedFolder = new TFolder(".git");
-  expect(await triggerMenu(reservedFolder)).toEqual([]);
+it("keeps concurrent file and folder menu changes across saves", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const targets = [new TFile("a.md"), new TFile("b.md"), new TFolder("A"), new TFolder("B")];
+    await Promise.all(targets.map(target => menu(target)[0]!.click()));
+    expect(controller.getSyncFileRules()).toMatchObject({
+      excludedPatterns: ["/a.md", "/b.md"], excludedFolders: ["A", "B"],
+    });
+    await Promise.all(targets.map(target => menu(target)[0]!.click()));
+    expect(controller.getSyncFileRules()).toMatchObject({ excludedPatterns: [], excludedFolders: [] });
+  } finally {
+    plugin.onunload();
+  }
+});
 
-  // Re-trigger on excluded folder offers Include
-  const includeFolderItems = await triggerMenu(folder);
-  expect(includeFolderItems.map((i) => i.title)).toEqual([t("fileMenu.include")]);
-  await includeFolderItems[0]!.onClick?.();
-  expect(updateExcludedFolders).toHaveBeenLastCalledWith([]);
-  expect(getNotices().at(-1)?.message).toBe(
-    t("fileMenu.includedNotice", { path: "Archive" }),
-  );
+it("does not confirm a menu exclusion when the settings write fails", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const save = vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+    const file = new TFile("private.md");
+    await menu(file)[0]!.click();
+    expect(save).toHaveBeenCalled();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual([]);
+    const success = t("fileMenu.excludedNotice", { path: file.path });
+    expect(getNotices().map(n => n.message)).not.toContain(success);
+    await menu(file)[0]!.click();
+    expect(getNotices().at(-1)?.message).toBe(success);
+  } finally {
+    plugin.onunload();
+  }
+});
 
-  // File toggle: exclude exact path -> include
-  const file = new TFile("notes/scratch.md");
-  const fileItems = await triggerMenu(file);
-  expect(fileItems.map((i) => i.title)).toEqual([t("fileMenu.exclude")]);
-  await fileItems[0]!.onClick?.();
-  expect(updateExcludedPatterns).toHaveBeenCalledWith(["notes/scratch.md"]);
-  expect(getNotices().at(-1)?.message).toBe(
-    t("fileMenu.excludedNotice", { path: "notes/scratch.md" }),
-  );
+it("preserves menu changes while saving an older settings view", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const key = "excludedPatterns";
+    await controller.updateExclusions(key, [], ["/old.md"]);
+    const initial = controller.getSyncFileRules()[key];
+    await Promise.all([
+      menu(new TFile("old.md"))[0]!.click(),
+      menu(new TFile("private.md"))[0]!.click(),
+      controller.updateExclusions(key, initial, [...initial, "*.tmp"]),
+    ]);
+    expect(controller.getSyncFileRules()[key]).toEqual(["*.tmp", "/private.md"]);
+  } finally {
+    plugin.onunload();
+  }
+});
 
-  const includeFileItems = await triggerMenu(file);
-  expect(includeFileItems.map((i) => i.title)).toEqual([t("fileMenu.include")]);
-  await includeFileItems[0]!.onClick?.();
-  expect(updateExcludedPatterns).toHaveBeenLastCalledWith([]);
-
-  // A root file pattern must not exclude same-named nested files.
-  const rootFileItems = await triggerMenu(new TFile("scratch.md"));
-  await rootFileItems[0]!.onClick?.();
-  expect(updateExcludedPatterns).toHaveBeenLastCalledWith(["/scratch.md"]);
-  expect((await triggerMenu(new TFile("notes/scratch.md")))[0]?.title).toBe(t("fileMenu.exclude"));
-
-  // Broader rules cannot be undone by this specific-file action.
-  fileRules.excludedPatterns = ["*.md"];
-  expect(await triggerMenu(file)).toEqual([]);
+it("reports an earlier failed exclusion even when the next one saves", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+    await Promise.all(["a.md", "b.md"].map(path => menu(new TFile(path))[0]!.click()));
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual(["/b.md"]);
+    const messages = getNotices().map(n => n.message);
+    expect(messages).toContain(t("fileMenu.excludedNotice", { path: "b.md" }));
+    expect(messages).not.toContain(t("fileMenu.excludedNotice", { path: "a.md" }));
+    expect(messages.filter(message => typeof message === "string" && message.includes("disk full"))).toHaveLength(1);
+  } finally {
+    plugin.onunload();
+  }
 });

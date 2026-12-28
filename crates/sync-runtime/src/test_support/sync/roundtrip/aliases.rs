@@ -79,36 +79,41 @@ const NOTE: &str = "archive/note.md";
 
 #[test]
 fn scan_and_delayed_watcher_use_the_stored_folder_spelling() {
-    for excluded in [false, true] {
-        async {
-            let (a, _) = pair();
-            a.select(DeviceRules::WithoutFolder("Archive"));
-            if excluded {
-                a.disk().spellings.map("archive", "Archive");
+    for rule in [
+        DeviceRules::WithoutFolder("Archive"),
+        DeviceRules::WithoutPattern("Archive/*.md"),
+    ] {
+        for excluded in [false, true] {
+            async {
+                let (a, _) = pair();
+                a.select(rule.clone());
+                if excluded {
+                    a.disk().spellings.map("archive", "Archive");
+                }
+                // An excluded storage spelling must be filtered before opening the file.
+                if excluded {
+                    a.disk().gates.scan_read.close();
+                }
+                a.edit(NOTE, "private").await;
+                a.disk().gates.scan_read.open();
+                assert_eq!(
+                    a.vault.mutations().await.unwrap().len(),
+                    usize::from(!excluded)
+                );
+                if excluded {
+                    a.notify(NOTE, Change::Modify).await;
+                    assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+                    a.push().await.unwrap();
+                    assert_eq!(a.upload_reads.get(), 0);
+                    assert_eq!(a.remote.cursor.get(), 0);
+                    a.scan().await.unwrap();
+                    assert!(a.vault.mutations().await.unwrap().is_empty());
+                    assert_eq!(a.disk().text(NOTE).as_deref(), Some("private"));
+                }
             }
-            // An excluded storage spelling must be filtered before opening the file.
-            if excluded {
-                a.disk().gates.scan_read.close();
-            }
-            a.edit(NOTE, "private").await;
-            a.disk().gates.scan_read.open();
-            assert_eq!(
-                a.vault.mutations().await.unwrap().len(),
-                usize::from(!excluded)
-            );
-            if excluded {
-                a.notify(NOTE, Change::Modify).await;
-                assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
-                a.push().await.unwrap();
-                assert_eq!(a.upload_reads.get(), 0);
-                assert_eq!(a.remote.cursor.get(), 0);
-                a.scan().await.unwrap();
-                assert!(a.vault.mutations().await.unwrap().is_empty());
-                assert_eq!(a.disk().text(NOTE).as_deref(), Some("private"));
-            }
+            .now_or_never()
+            .unwrap()
         }
-        .now_or_never()
-        .unwrap()
     }
 }
 
@@ -140,35 +145,40 @@ fn missing_children_of_an_excluded_alias_are_protected_in_both_directions() {
 
 #[test]
 fn an_excluded_remote_delete_replays_after_rule_or_directory_change_without_a_new_cursor() {
-    for change_rules in [false, true] {
-        async {
-            let (a, b) = pair();
-            a.publish(NOTE, "original").await;
-            b.pull(PullMode::Scheduled).await.unwrap();
-            let id = b.entry_id(NOTE).await;
-            b.disk().spellings.map("archive", "Archive");
-            b.select(DeviceRules::WithoutFolder("Archive"));
-            b.scan().await.unwrap();
-            a.remove(NOTE).await;
-            a.push().await.unwrap();
-            b.pull(PullMode::Scheduled).await.unwrap();
-            assert_eq!(b.cursor(), 2);
-            assert_eq!(b.disk().text(NOTE).as_deref(), Some("original"));
-            assert_eq!(b.vault.selection.markers.borrow()[0].revision, 2);
-            if change_rules {
-                b.select(DeviceRules::RegularFiles)
-            } else {
-                b.disk().spellings.alias.take();
+    for rule in [
+        DeviceRules::WithoutFolder("Archive"),
+        DeviceRules::WithoutPattern("Archive/**"),
+    ] {
+        for change_rules in [false, true] {
+            async {
+                let (a, b) = pair();
+                a.publish(NOTE, "original").await;
+                b.pull(PullMode::Scheduled).await.unwrap();
+                let id = b.entry_id(NOTE).await;
+                b.disk().spellings.map("archive", "Archive");
+                b.select(rule.clone());
+                b.scan().await.unwrap();
+                a.remove(NOTE).await;
+                a.push().await.unwrap();
+                b.pull(PullMode::Scheduled).await.unwrap();
+                assert_eq!(b.cursor(), 2);
+                assert_eq!(b.disk().text(NOTE).as_deref(), Some("original"));
+                assert_eq!(b.vault.selection.markers.borrow()[0].revision, 2);
+                if change_rules {
+                    b.select(DeviceRules::RegularFiles)
+                } else {
+                    b.disk().spellings.alias.take();
+                }
+                b.pull(PullMode::Scheduled).await.unwrap();
+                assert_eq!(b.cursor(), 2);
+                assert!(b.vault.selection.markers.borrow().is_empty());
+                assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
+                assert_eq!(b.disk().state(&id)["remote"]["deleted"], true);
+                assert_eq!(b.disk().text(NOTE), None);
             }
-            b.pull(PullMode::Scheduled).await.unwrap();
-            assert_eq!(b.cursor(), 2);
-            assert!(b.vault.selection.markers.borrow().is_empty());
-            assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
-            assert_eq!(b.disk().state(&id)["remote"]["deleted"], true);
-            assert_eq!(b.disk().text(NOTE), None);
+            .now_or_never()
+            .unwrap()
         }
-        .now_or_never()
-        .unwrap()
     }
 }
 
@@ -334,26 +344,31 @@ fn a_rule_change_while_resolving_the_folder_uses_the_latest_selection() {
 
 #[test]
 fn a_decomposed_folder_is_excluded_only_when_storage_confirms_the_alias() {
-    const FOLDER: &str = "cafe\u{301}";
-    const PATH: &str = "cafe\u{301}/note.md";
-    async {
-        let (a, b) = pair();
-        a.publish(PATH, "remote").await;
-        b.select(DeviceRules::WithoutFolder("Café"));
-        b.disk().spellings.map(FOLDER, "Café");
-        b.pull(PullMode::Scheduled).await.unwrap();
-        assert!(b.vault.trace.downloads.borrow().is_empty());
-        assert_eq!(b.vault.selection.markers.borrow()[0].revision, 1);
+    for rule in [
+        DeviceRules::WithoutFolder("Café"),
+        DeviceRules::WithoutPattern("Caf?/note.md"),
+    ] {
+        const FOLDER: &str = "cafe\u{301}";
+        const PATH: &str = "cafe\u{301}/note.md";
+        async {
+            let (a, b) = pair();
+            a.publish(PATH, "remote").await;
+            b.select(rule.clone());
+            b.disk().spellings.map(FOLDER, "Café");
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert!(b.vault.trace.downloads.borrow().is_empty());
+            assert_eq!(b.vault.selection.markers.borrow()[0].revision, 1);
 
-        // A distinct directory with the same key is eligible under its original name.
-        b.disk().spellings.alias.take();
-        b.pull(PullMode::Scheduled).await.unwrap();
-        assert!(b.vault.selection.markers.borrow().is_empty());
-        assert_eq!(b.disk().text(PATH).as_deref(), Some("remote"));
-        assert_eq!(b.disk().text("Café/note.md"), None);
+            // A distinct directory with the same key is eligible under its original name.
+            b.disk().spellings.alias.take();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert!(b.vault.selection.markers.borrow().is_empty());
+            assert_eq!(b.disk().text(PATH).as_deref(), Some("remote"));
+            assert_eq!(b.disk().text("Café/note.md"), None);
+        }
+        .now_or_never()
+        .unwrap()
     }
-    .now_or_never()
-    .unwrap()
 }
 
 #[test]

@@ -151,7 +151,7 @@ export const ja = {
     "fileMenu.exclude": "Synchから除外",
     "fileMenu.excludedNotice": ({ path }: { path: string }) => `このデバイスで "${path}" をSynchから除外しました。`,
     "fileMenu.include": "Synchに含める",
-    "fileMenu.includedNotice": ({ path }: { path: string }) => `このデバイスで "${path}" をSynchに含めました。`,
+    "fileMenu.includedNotice": ({ path }: { path: string }) => `このデバイスで「${path}」の Synch 除外設定を解除しました。他のルールは引き続き適用されます。`,
     "fileSync.audioDesc": "このデバイスでオーディオ添付ファイルを同期します。",
     "fileSync.header": "ファイル同期",
     "fileSync.hint": "このデバイスでアップロードおよびダウンロードするファイルを選択します。ファイルを除外しても、デバイスとサーバーにある既存のコピーは保持されます。",

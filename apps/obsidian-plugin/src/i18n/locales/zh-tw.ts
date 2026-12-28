@@ -151,7 +151,7 @@ export const zhTw = {
     "fileMenu.exclude": "從 Synch 中排除",
     "fileMenu.excludedNotice": ({ path }: { path: string }) => `已在此裝置上將「${path}」從 Synch 中排除。`,
     "fileMenu.include": "包含到 Synch 中",
-    "fileMenu.includedNotice": ({ path }: { path: string }) => `已在此裝置上將「${path}」包含到 Synch 中。`,
+    "fileMenu.includedNotice": ({ path }: { path: string }) => `已在此裝置上移除「${path}」的 Synch 排除規則。其他規則仍然適用。`,
     "fileSync.audioDesc": "在此裝置上同步音訊附件。",
     "fileSync.header": "檔案同步",
     "fileSync.hint": "選擇此裝置要上傳與下載的檔案。排除檔案後，此裝置與伺服器上既有的副本都會保留。",

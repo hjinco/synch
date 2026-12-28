@@ -151,7 +151,7 @@ export const zhCn = {
     "fileMenu.exclude": "从 Synch 中排除",
     "fileMenu.excludedNotice": ({ path }: { path: string }) => `已在此设备上将“${path}”从 Synch 中排除。`,
     "fileMenu.include": "包含到 Synch 中",
-    "fileMenu.includedNotice": ({ path }: { path: string }) => `已在此设备上将“${path}”包含到 Synch 中。`,
+    "fileMenu.includedNotice": ({ path }: { path: string }) => `已在此设备上移除“${path}”的 Synch 排除规则。其他规则仍然适用。`,
     "fileSync.audioDesc": "在此设备上同步音频附件。",
     "fileSync.header": "文件同步",
     "fileSync.hint": "选择此设备上传和下载的文件。排除文件后，此设备和服务器上已有的副本会保留。",

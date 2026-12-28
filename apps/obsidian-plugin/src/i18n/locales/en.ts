@@ -152,7 +152,7 @@ export const en = {
     "fileMenu.exclude": "Exclude from Synch",
     "fileMenu.excludedNotice": ({ path }: { path: string }) => `Excluded "${path}" from Synch on this device.`,
     "fileMenu.include": "Include in Synch",
-    "fileMenu.includedNotice": ({ path }: { path: string }) => `Included "${path}" in Synch on this device.`,
+    "fileMenu.includedNotice": ({ path }: { path: string }) => `Removed the Synch exclusion for "${path}" on this device. Other rules still apply.`,
     "fileSync.audioDesc": "Sync audio attachments on this device.",
     "fileSync.header": "File sync",
     "fileSync.hint": "Choose which files this device uploads and downloads. Excluding a file keeps existing copies on this device and on the server.",

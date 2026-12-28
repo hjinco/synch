@@ -225,60 +225,31 @@ export default class SynchPlugin extends Plugin {
 
         const fileRules = controller.getSyncFileRules();
 
-        if (file instanceof TFolder) {
-          if (hasHiddenPathSegment(normalizedPath)) {
-            return;
-          }
-          const isDirectlyExcluded = fileRules.excludedFolders.includes(normalizedPath);
-          if (!isDirectlyExcluded && findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null) {
-            return;
-          }
-          menu.addItem((item) => {
-            item
-              .setTitle(isDirectlyExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
-              .setIcon(isDirectlyExcluded ? "check-circle" : "eye-off")
-              .onClick(async () => {
-                const current = controller.getSyncFileRules().excludedFolders;
-                const next = isDirectlyExcluded
-                  ? current.filter((folder) => folder !== normalizedPath)
-                  : [...current, normalizedPath];
-                await controller.updateExcludedFolders(next);
-                new Notice(
-                  isDirectlyExcluded
-                    ? t("fileMenu.includedNotice", { path: normalizedPath })
-                    : t("fileMenu.excludedNotice", { path: normalizedPath }),
-                );
-                this.refreshUi();
-              });
-          });
-          return;
-        }
+        const addAction = (key: "excludedFolders" | "excludedPatterns", value: string) => {
+          const exclude = !fileRules[key].includes(value);
+          menu.addItem(item => item
+            .setTitle(exclude ? t("fileMenu.exclude") : t("fileMenu.include"))
+            .setIcon(exclude ? "eye-off" : "check-circle")
+            .onClick(async () => {
+              if (!await controller.setMenuExclusion(key, value, exclude)) return;
+              new Notice(exclude
+                ? t("fileMenu.excludedNotice", { path: normalizedPath })
+                : t("fileMenu.includedNotice", { path: normalizedPath }));
+              this.refreshUi();
+            }));
+        };
 
-        if (file instanceof TFile) {
+        if (file instanceof TFolder) {
+          if (hasHiddenPathSegment(normalizedPath) ||
+              findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null) return;
+          addAction("excludedFolders", normalizedPath);
+        } else if (file instanceof TFile) {
           const pattern = normalizedPath.includes("/") ? normalizedPath : `/${normalizedPath}`;
           if (validateGlobPattern(pattern) !== null) return;
-          const isExcluded = fileRules.excludedPatterns.includes(pattern);
-          const otherPatterns = fileRules.excludedPatterns.filter((value) => value !== pattern);
           // Removing this one rule must actually make the file eligible.
-          if (!isSyncableVaultPath(normalizedPath, { ...fileRules, excludedPatterns: otherPatterns }, configDir)) return;
-          menu.addItem((item) => {
-            item
-              .setTitle(isExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
-              .setIcon(isExcluded ? "check-circle" : "eye-off")
-              .onClick(async () => {
-                const current = controller.getSyncFileRules().excludedPatterns;
-                const next = isExcluded
-                  ? current.filter((value) => value !== pattern)
-                  : [...new Set([...current, pattern])];
-                await controller.updateExcludedPatterns(next);
-                new Notice(
-                  isExcluded
-                    ? t("fileMenu.includedNotice", { path: normalizedPath })
-                    : t("fileMenu.excludedNotice", { path: normalizedPath }),
-                );
-                this.refreshUi();
-              });
-          });
+          const excludedPatterns = fileRules.excludedPatterns.filter(value => value !== pattern);
+          if (!isSyncableVaultPath(normalizedPath, { ...fileRules, excludedPatterns }, configDir)) return;
+          addAction("excludedPatterns", pattern);
         }
       }),
     );

@@ -145,7 +145,7 @@ export const ko = {
     "fileMenu.exclude": "Synch에서 제외",
     "fileMenu.excludedNotice": ({ path }: { path: string }) => `이 기기에서 "${path}"을(를) Synch에서 제외했습니다.`,
     "fileMenu.include": "Synch에 포함",
-    "fileMenu.includedNotice": ({ path }: { path: string }) => `이 기기에서 "${path}"을(를) Synch에 포함했습니다.`,
+    "fileMenu.includedNotice": ({ path }: { path: string }) => `이 기기에서 "${path}"의 Synch 제외 설정을 해제했습니다. 다른 규칙은 계속 적용됩니다.`,
     "fileSync.audioDesc": "이 기기에서 오디오 첨부 파일을 동기화합니다.",
     "fileSync.header": "파일 동기화",
     "fileSync.hint": "이 기기에서 업로드하고 다운로드할 파일을 선택합니다. 파일을 제외해도 기기와 서버에 있는 사본은 유지됩니다.",

@@ -409,12 +409,12 @@ function buildFileSyncItems(
       prefix: "excluded",
       folders: fileRules.excludedFolders,
       load: () => controller.listSelectableExcludedFolderPaths(),
-      update: paths => controller.updateExcludedFolders(paths),
+      update: paths => controller.updateExclusions("excludedFolders", fileRules.excludedFolders, paths),
     }),
     ignorePatternsItem(host.app, requestRefresh, {
       patterns: fileRules.excludedPatterns,
       loadVaultFilePaths: () => controller.listVaultFilePaths(),
-      update: patterns => controller.updateExcludedPatterns(patterns),
+      update: patterns => controller.updateExclusions("excludedPatterns", fileRules.excludedPatterns, patterns),
     }),
     ...folderRuleItems(host.app, requestRefresh, {
       prefix: "hiddenFolders",

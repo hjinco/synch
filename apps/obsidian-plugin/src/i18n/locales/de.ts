@@ -158,7 +158,7 @@ export const de = {
     "fileMenu.exclude": "Von Synch ausschließen",
     "fileMenu.excludedNotice": ({ path }: { path: string }) => `„${path}“ wurde auf diesem Gerät von Synch ausgeschlossen.`,
     "fileMenu.include": "In Synch einbeziehen",
-    "fileMenu.includedNotice": ({ path }: { path: string }) => `„${path}“ wurde auf diesem Gerät in Synch einbezogen.`,
+    "fileMenu.includedNotice": ({ path }: { path: string }) => `Der Synch-Ausschluss für „${path}“ wurde auf diesem Gerät entfernt. Andere Regeln gelten weiterhin.`,
     "fileSync.audioDesc": "Audioanhänge auf diesem Gerät synchronisieren.",
     "fileSync.header": "Dateisynchronisierung",
     "fileSync.hint": "Wählen Sie aus, welche Dateien dieses Gerät hoch- und herunterlädt. Beim Ausschließen einer Datei bleiben vorhandene Kopien auf diesem Gerät und auf dem Server erhalten.",
