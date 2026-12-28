@@ -1,3 +1,4 @@
+//! List, preview and restore retained revisions on the history connection.
 mod transport;
 pub use transport::Transport;
 mod pagination;
@@ -6,15 +7,12 @@ mod preview;
 pub use preview::*;
 mod restore;
 mod service;
-use crate::{
-    Operation,
-    mutation::Context,
-    realtime::{Request, SyncProtocol},
-};
 pub use restore::*;
 use serde::{Deserialize, Serialize};
 pub use service::*;
 use sync_content::v3::{EncryptedRevision, Id, Revision};
+use sync_content::{Context, Operation};
+use sync_protocol::realtime::{Request, SyncProtocol};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,8 +59,11 @@ impl Version {
         }
     }
 
-    pub fn retained(&self, entry_id: Id) -> Result<crate::transport::v3::Remote, &'static str> {
-        Ok(crate::transport::v3::Remote {
+    pub fn retained(
+        &self,
+        entry_id: Id,
+    ) -> Result<sync_protocol::transport::v3::Remote, &'static str> {
+        Ok(sync_protocol::transport::v3::Remote {
             entry_id,
             revision: self.source_revision,
             deleted: self.op != Operation::Upsert,
@@ -109,15 +110,15 @@ pub struct Page {
 /// Capture once, before queuing local work. Reattaching the same store also
 /// invalidates a request. A failed host call keeps its original error.
 pub struct History<E> {
-    store: crate::scheduler::StoreWatch,
+    store: crate::driver::StoreWatch,
     invalid: fn(&str) -> E,
 }
 impl<E> History<E> {
-    pub(crate) fn new(store: crate::scheduler::StoreWatch, invalid: fn(&str) -> E) -> Self {
+    pub(crate) fn new(store: crate::driver::StoreWatch, invalid: fn(&str) -> E) -> Self {
         Self { store, invalid }
     }
     fn changed(&self) -> E {
-        (self.invalid)(crate::scheduler::SESSION_STORE_CHANGED)
+        (self.invalid)(crate::driver::SESSION_STORE_CHANGED)
     }
     fn check(&self) -> Result<(), E> {
         self.store.check(|| self.changed())

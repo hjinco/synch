@@ -6,12 +6,11 @@ use std::rc::Rc;
 use crate::crypto_host::error;
 pub(crate) use crate::crypto_host::{CryptoHost, JsBytes};
 use js_sys::Uint8Array;
-use sync_runtime::{
+use sync_content::{
+    Context, Metadata,
     crypto::{self, Cipher},
-    mutation::Context,
-    mutation::Metadata,
-    push::ports::{MetadataContext, MetadataReader},
 };
+use sync_runtime::transfer::v2::push::{MetadataContext, MetadataReader};
 use wasm_bindgen::prelude::*;
 
 /// One vault key. Derived keys stay in the host and are cached per format.

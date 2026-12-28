@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
+import type { ConflictNotice } from "@synch/sync-runtime";
 import { t } from "../i18n";
 import { getNotices, resetObsidianMocks } from "../test-stubs/obsidian";
 import { createTestPlugin } from "../test-support/test-plugin";
@@ -8,12 +9,7 @@ import { SynchPluginController } from "./plugin-controller";
 
 type SyncControllerNoticeAccess = {
   syncController: {
-    notifySyncConflict(event: {
-      op: "upsert" | "delete";
-      reason?: "local_pending_mutation" | "remote_path_collision";
-      originalPath: string;
-      conflictPath: string | null;
-    }): void;
+    notifySyncConflict(event: ConflictNotice): void;
   };
 };
 

@@ -2,10 +2,10 @@
 //! how to install and replay them against the same files and entry tables.
 use super::*;
 use crate::{
-    crypto::Cipher,
     recovery::{PathKind, host},
     test_support::TestCrypto,
 };
+use sync_content::crypto::Cipher;
 use sync_vault_io::VaultContent;
 
 pub(crate) struct JournalContext<'a> {
@@ -37,7 +37,7 @@ impl Disk {
 impl Vault {
     pub(super) async fn replay(
         &self,
-        state: &crate::coordinator::Coordinator,
+        state: &crate::execution::coordinator::Coordinator,
         check: Check<'_, String>,
     ) -> Result<()> {
         if self.disk.identity.is_some() {
@@ -131,7 +131,7 @@ impl host::FileIo for encrypted::Host<JournalContext<'_>> {
     fn is_changed(&self, error: &String) -> bool {
         error == "stale"
     }
-    fn local_time(&self, _: f64) -> Result<crate::rules::LocalTime> {
+    fn local_time(&self, _: f64) -> Result<sync_rules::LocalTime> {
         Ok(TEST_TIME)
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>> {
@@ -219,10 +219,10 @@ impl host::FileIo for encrypted::Host<JournalContext<'_>> {
         )
     }
     fn uuid(&self) -> Result<String> {
-        crate::mutation::Writer::uuid(&self.context.disk)
+        crate::execution::mutation::Writer::uuid(&self.context.disk)
     }
     fn now(&self) -> f64 {
-        crate::mutation::Writer::now(&self.context.disk)
+        crate::execution::mutation::Writer::now(&self.context.disk)
     }
 }
 

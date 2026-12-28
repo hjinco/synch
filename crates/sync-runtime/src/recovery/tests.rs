@@ -28,7 +28,7 @@ struct Local {
 #[serde(rename_all = "camelCase")]
 struct Pending {
     mutation_id: String,
-    op: crate::Operation,
+    op: sync_content::Operation,
     base_revision: u64,
     base_blob_id: Option<String>,
     hash: Option<String>,
@@ -66,7 +66,7 @@ impl From<Fixture> for EntryState {
             remote_blob_id: value.remote_blob_id,
             pending: value.pending.map(|p| sync_core::journal::Pending {
                 mutation_id: p.mutation_id,
-                upsert: p.op == crate::Operation::Upsert,
+                upsert: p.op == sync_content::Operation::Upsert,
                 base_revision: p.base_revision,
                 base_blob_id: p.base_blob_id,
                 hash: p.hash,

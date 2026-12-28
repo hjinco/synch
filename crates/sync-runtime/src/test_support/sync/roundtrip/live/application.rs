@@ -1,5 +1,6 @@
 use super::*;
-use crate::application::{ApplicationHost, Event};
+use crate::runtime::StopScope;
+use crate::runtime::{ApplicationHost, Event};
 
 impl ApplicationHost<Rc<replica::Server>> for Device {
     fn register_events(&self) -> Result<()> {
@@ -30,7 +31,7 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
         self.live.callback("syncing");
         Ok(())
     }
-    fn scan_io(&self) -> impl crate::operations::ScanHost<Error = String> + '_ {
+    fn scan_io(&self) -> impl crate::session::ScanHost<Error = String> + '_ {
         self.live.callback("scan_io");
         self
     }
@@ -72,7 +73,7 @@ fn one_shot_does_not_transfer_after_stop_or_report_pending_work_as_complete() {
         let (a, _) = pair();
         let result = a
             .engine
-            .sync_once(&a, |_| a.engine.stop(&a, true))
+            .sync_once(&a, |_| a.engine.stop(&a, StopScope::All))
             .await
             .unwrap();
         assert!(!result.complete);
@@ -110,11 +111,11 @@ fn scan_status_callback_cannot_redirect_a_reserved_scan_to_a_reopened_store() {
                 engine.set_store(store, Default::default());
             }),
         }));
-        let first = operations::queue_scan(&a).unwrap();
+        let first = session::queue_scan(&a).unwrap();
         assert_eq!(first.await.err().as_deref(), Some("store changed"));
         assert_eq!(scans(&a), 0);
         assert!(a.vault.mutations().await.unwrap().is_empty());
-        let retry = operations::queue_scan(&a).unwrap().await.unwrap();
+        let retry = session::queue_scan(&a).unwrap().await.unwrap();
         assert_eq!(retry.files_queued_for_upsert, 1);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
     });
@@ -147,7 +148,7 @@ fn sync_report_callback_cannot_redirect_a_manual_scan_or_publish_its_stale_resul
                 .await;
             assert_eq!(
                 result.err().as_deref(),
-                Some(crate::scheduler::SESSION_STORE_CHANGED)
+                Some(crate::driver::SESSION_STORE_CHANGED)
             );
             assert_eq!(scans(&a), expected_scans);
             assert_eq!(a.vault.mutations().await.unwrap().len(), expected_scans);
@@ -179,7 +180,7 @@ fn watcher_and_poll_cannot_queue_work_for_a_store_replaced_while_opening_scan_io
             }));
 
             if polling {
-                let tick = a.engine.core.scheduler.timers.tick(Timer::Poll);
+                let tick = a.engine.session.scheduler.timers.tick(Timer::Poll);
                 a.engine.tick(&a, tick).await.unwrap();
             } else {
                 a.engine.request_reconcile(&a).await.unwrap();
@@ -330,7 +331,7 @@ fn watcher_merges_followups_and_stop_discards_the_queue() {
             let mut last = Box::pin(a.engine.request_reconcile(&a));
             assert!(last.as_mut().now_or_never().is_none());
             if stop {
-                a.engine.stop(&a, true).unwrap();
+                a.engine.stop(&a, StopScope::All).unwrap();
             }
             let mut drained = Box::pin(a.engine.wait_rescans());
             assert!(drained.as_mut().now_or_never().is_none());
@@ -373,7 +374,7 @@ fn stopped_startup_cannot_open_a_connection() {
         a.live.scanning.close();
         let mut first = Box::pin(a.engine.start_auto_sync(&a));
         assert!(first.as_mut().now_or_never().is_none());
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         a.live.scanning.open();
         first.await.unwrap();
         assert_eq!(a.live.opens.get(), 0);
@@ -387,7 +388,7 @@ fn snapshot_retries_coalesce_paths_and_stop_after_four_failed_passes() {
     crate::test_support::run_ready(async {
         let a = Rc::new(pair().0);
         a.engine.start_auto_sync(&*a).await.unwrap();
-        let timers = &a.engine.core.scheduler.timers;
+        let timers = &a.engine.session.scheduler.timers;
         let defer = |device: &Device, path: &str| {
             device
                 .engine
@@ -422,7 +423,7 @@ fn snapshot_retries_wait_for_admission_and_restore_a_cancelled_scan() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.engine.start_auto_sync(&a).await.unwrap();
-        let timers = &a.engine.core.scheduler.timers;
+        let timers = &a.engine.session.scheduler.timers;
         let retry = || a.engine.tick(&a, timers.tick(Timer::SnapshotRetry));
         a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
         a.live.deferred.set(true);
@@ -444,7 +445,7 @@ fn snapshot_retries_cannot_cross_a_stop_store_change_or_periodic_switch() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.engine.start_auto_sync(&a).await.unwrap();
-        let timers = &a.engine.core.scheduler.timers;
+        let timers = &a.engine.session.scheduler.timers;
         let schedule = || {
             a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
             timers.tick(Timer::SnapshotRetry)
@@ -458,7 +459,7 @@ fn snapshot_retries_cannot_cross_a_stop_store_change_or_periodic_switch() {
         };
 
         let late = schedule();
-        a.engine.stop_auto_sync(&a, true).unwrap();
+        a.engine.stop_auto_sync(&a, StopScope::All).unwrap();
         a.engine.start_auto_sync(&a).await.unwrap();
         ignored(late).await;
 
@@ -488,17 +489,17 @@ fn periodic_timer_is_rearmed_after_completion_and_ignored_after_switch() {
         let (a, _) = pair();
         a.live.interval.set(500.);
         a.engine.start_auto_sync(&a).await.unwrap();
-        let tick = a.engine.core.scheduler.timers.tick(Timer::Periodic);
+        let tick = a.engine.session.scheduler.timers.tick(Timer::Periodic);
         a.engine.tick(&a, tick.clone()).await.unwrap();
         assert_eq!(scans(&a), 2);
         a.engine.tick(&a, tick).await.unwrap();
         assert_eq!(scans(&a), 2);
-        let pending = a.engine.core.scheduler.timers.tick(Timer::Periodic);
+        let pending = a.engine.session.scheduler.timers.tick(Timer::Periodic);
         a.live.interval.set(0.);
         a.engine.start_auto_sync(&a).await.unwrap();
         a.engine.tick(&a, pending).await.unwrap();
         assert_eq!(scans(&a), 3);
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::Periodic));
         assert_eq!(a.live.opens.get(), 1);
     }
     .now_or_never()
@@ -521,7 +522,7 @@ fn switching_to_realtime_waits_for_the_running_periodic_scan() {
         periodic.await.unwrap();
         realtime.await.unwrap();
         assert_eq!(scans(&a), 2);
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::Periodic));
     }
     .now_or_never()
     .unwrap()
@@ -535,7 +536,7 @@ fn replacement_periodic_session_waits_without_reusing_the_old_scan() {
         a.live.scanning.close();
         let mut old = Box::pin(a.engine.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         let mut next = Box::pin(a.engine.sync_now(&a));
         assert!(next.as_mut().now_or_never().is_none());
         a.live.scanning.open();
@@ -543,7 +544,7 @@ fn replacement_periodic_session_waits_without_reusing_the_old_scan() {
         assert_eq!(a.live.opens.get(), 0);
         next.await.unwrap();
         assert_eq!(scans(&a), 2);
-        assert!(a.engine.core.scheduler.timers.armed(Timer::Periodic));
+        assert!(a.engine.session.scheduler.timers.armed(Timer::Periodic));
     }
     .now_or_never()
     .unwrap()
@@ -561,8 +562,8 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
             Ok(true)
         }));
         assert!(first.as_mut().now_or_never().is_none());
-        assert!(scheduler::Schedule::deferred(
-            &a.engine.core.scheduler.schedule,
+        assert!(driver::Schedule::deferred(
+            &a.engine.session.scheduler.schedule,
             &a
         ));
         let mut second = Box::pin(a.engine.update_device_file_rules(&a, async {
@@ -579,8 +580,8 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
         second.await.unwrap();
         noop.await.unwrap();
         assert_eq!(scans(&a), 1);
-        assert!(!scheduler::Schedule::deferred(
-            &a.engine.core.scheduler.schedule,
+        assert!(!driver::Schedule::deferred(
+            &a.engine.session.scheduler.schedule,
             &a
         ));
         manual.await.unwrap();
@@ -602,8 +603,8 @@ fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
                 })
                 .await
                 .unwrap();
-            assert!(!scheduler::Schedule::deferred(
-                &a.engine.core.scheduler.schedule,
+            assert!(!driver::Schedule::deferred(
+                &a.engine.session.scheduler.schedule,
                 &a
             ));
             assert_eq!(scans(&a), 0);
@@ -620,12 +621,12 @@ fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
     async {
         let (a, _) = pair();
         let engine = a.engine.clone();
-        let write = engine.core.scheduler.local.reserve();
+        let write = engine.session.scheduler.local.reserve();
         let calls = RefCell::new(Vec::new());
         let mut disposal = Box::pin(engine.clone().dispose(
             a,
-            crate::transfer::Driver::new(executor.tasks(|| "closed", |_| false)),
-            false,
+            sync_resources::transfer::Driver::new(executor.tasks(|| "closed", |_| false)),
+            crate::runtime::DrainMode::Skip,
             async |_| {
                 assert!(engine.store().is_none());
                 calls.borrow_mut().push("close");
@@ -659,10 +660,10 @@ fn cancelled_periodic_work_rejects_joiners_and_restores_the_timer() {
         assert!(joined.as_mut().now_or_never().is_none());
         drop(owner);
         assert_eq!(joined.await.unwrap_err(), "Sync request was cancelled.");
-        assert!(a.engine.core.scheduler.timers.armed(Timer::Periodic));
+        assert!(a.engine.session.scheduler.timers.armed(Timer::Periodic));
         a.live.scanning.open();
         a.engine
-            .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Periodic))
+            .tick(&a, a.engine.session.scheduler.timers.tick(Timer::Periodic))
             .await
             .unwrap();
         assert_eq!(scans(&a), 2);
@@ -680,13 +681,13 @@ fn dropping_a_rule_save_does_not_leave_realtime_transfers_deferred() {
             std::future::pending().await
         }));
         assert!(save.as_mut().now_or_never().is_none());
-        assert!(scheduler::Schedule::deferred(
-            &a.engine.core.scheduler.schedule,
+        assert!(driver::Schedule::deferred(
+            &a.engine.session.scheduler.schedule,
             &a
         ));
         drop(save);
-        assert!(!scheduler::Schedule::deferred(
-            &a.engine.core.scheduler.schedule,
+        assert!(!driver::Schedule::deferred(
+            &a.engine.session.scheduler.schedule,
             &a
         ));
     }
@@ -747,17 +748,17 @@ fn stopped_periodic_timer_cannot_transfer_a_later_edit() {
         a.engine.start_auto_sync(&a).await.unwrap();
         a.disk().put(PATH, "first");
         a.engine
-            .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Periodic))
+            .tick(&a, a.engine.session.scheduler.timers.tick(Timer::Periodic))
             .await
             .unwrap();
         assert_eq!(a.live.opens.get(), 1);
-        let late = a.engine.core.scheduler.timers.tick(Timer::Periodic);
-        a.engine.stop_auto_sync(&a, true).unwrap();
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
+        let late = a.engine.session.scheduler.timers.tick(Timer::Periodic);
+        a.engine.stop_auto_sync(&a, StopScope::All).unwrap();
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::Periodic));
         a.disk().put(PATH, "second");
         a.engine.tick(&a, late).await.unwrap();
         assert_eq!(scans(&a), 2);
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::Periodic));
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("first"));
     }
@@ -836,10 +837,10 @@ fn one_shot_pull_commits_each_page_and_resumes_after_a_failed_write() {
     .unwrap()
 }
 
-impl crate::application::CommandHost<Rc<replica::Server>> for Device {
+impl crate::command::CommandHost<Rc<replica::Server>> for Device {
     type Executor = sync_native::LocalTasks<String>;
 
-    fn transfers(&self) -> crate::transfer::Driver<Self::Executor> {
+    fn transfers(&self) -> sync_resources::transfer::Driver<Self::Executor> {
         self.session.transfers.clone()
     }
 
@@ -860,12 +861,12 @@ impl crate::application::CommandHost<Rc<replica::Server>> for Device {
     }
 }
 
-fn command(mut device: Device) -> Result<crate::application::SyncResult> {
+fn command(mut device: Device) -> Result<crate::runtime::SyncResult> {
     let mut executor = std::mem::take(&mut device.executor);
     let engine = device.engine.clone();
     let events = device.vault.trace.command_events.clone();
     let transfers = device.session.transfers.clone();
-    let result = executor.run(crate::application::sync_once(device, |_| Ok(())));
+    let result = executor.run(crate::command::sync_once(device, |_| Ok(())));
     assert_eq!(*events.borrow(), ["close", "release"]);
     assert!(engine.store().is_none());
     assert!(engine.links.session().is_none());
@@ -975,7 +976,7 @@ fn a_failed_listing_retains_the_snapshot_budget_even_if_the_error_reporter_fails
         for fail_report in [false, true] {
             let (a, _) = pair();
             a.engine.start_auto_sync(&a).await.unwrap();
-            let timers = &a.engine.core.scheduler.timers;
+            let timers = &a.engine.session.scheduler.timers;
             a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
             a.live.fail_scan.set(true);
             a.live.fail_report.set(fail_report);
@@ -1005,7 +1006,7 @@ fn manual_completion_waits_for_an_admitted_watcher_before_the_debounce_is_armed(
         a.disk().gates.event_read.close();
         let mut edit = Box::pin(a.queue_event("later.md", Change::Create));
         assert!(edit.as_mut().now_or_never().is_none());
-        let scheduler = &a.engine.core.scheduler;
+        let scheduler = &a.engine.session.scheduler;
         assert!(!scheduler.timers.armed(Timer::Push));
         a.commit_reply().open();
         assert!(sync.as_mut().now_or_never().is_none());
@@ -1042,7 +1043,7 @@ fn scan_callbacks_cannot_publish_into_a_restarted_session_on_the_same_store() {
             let (device, _) = pair();
             let a = Rc::new(device);
             let restart = a.during_callback(on, async |a| {
-                a.engine.stop(&*a, true).unwrap();
+                a.engine.stop(&*a, StopScope::All).unwrap();
                 a.engine.start(&*a).await.unwrap()
             });
             let result = a
@@ -1051,7 +1052,7 @@ fn scan_callbacks_cannot_publish_into_a_restarted_session_on_the_same_store() {
                 .await;
             assert_eq!(
                 result.err().as_deref(),
-                Some(crate::scheduler::SESSION_STORE_CHANGED)
+                Some(crate::driver::SESSION_STORE_CHANGED)
             );
             assert!(restart.await);
             assert!(a.engine.links.session().is_some());
@@ -1104,7 +1105,7 @@ fn resuming_a_replaced_store_does_not_consume_the_first_reconnect_delay() {
         a.engine.resume_auto_sync(&a).await.unwrap();
         assert_eq!(a.live.opens.get(), 2);
         assert_eq!(a.live.errors.take(), ["offline"]);
-        let timers = &a.engine.core.scheduler.timers;
+        let timers = &a.engine.session.scheduler.timers;
         assert_eq!(timers.delay(Timer::Reconnect), Some(500.));
         a.live.offline.set(false);
         a.engine.resume_auto_sync(&a).await.unwrap();
@@ -1144,7 +1145,7 @@ fn automatic_scans_queue_edits_without_repeating_a_failed_handshake() {
                     .iter()
                     .any(|event| event == "sync_completed")
             );
-            let timers = &a.engine.core.scheduler.timers;
+            let timers = &a.engine.session.scheduler.timers;
             assert_eq!(timers.delay(Timer::Reconnect), Some(500.));
             assert_eq!(timers.armed(Timer::Periodic), periodic);
             a.live.offline.set(false);
@@ -1175,7 +1176,7 @@ fn a_manual_request_joining_an_automatic_scan_can_reconnect_immediately() {
             }
             a.live.offline.set(true);
             a.engine.start_auto_sync(&a).await.unwrap();
-            let timers = &a.engine.core.scheduler.timers;
+            let timers = &a.engine.session.scheduler.timers;
             assert_eq!(a.live.opens.get(), 1);
             assert!(timers.armed(Timer::Reconnect));
             a.live.offline.set(false);
@@ -1206,7 +1207,7 @@ fn an_automatic_snapshot_retry_keeps_a_reconnect_armed_during_the_scan() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.engine.start_auto_sync(&a).await.unwrap();
-        let scheduler = &a.engine.core.scheduler;
+        let scheduler = &a.engine.session.scheduler;
         a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
         a.live.scanning.close();
         let mut retry = Box::pin(

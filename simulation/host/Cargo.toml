@@ -19,6 +19,9 @@ serde_json = "1"
 sha2 = "0.10"
 sync-content = { path = "../../crates/sync-content" }
 sync-platform = { path = "../../crates/sync-platform", features = ["native-crypto"] }
+sync-protocol = { path = "../../crates/sync-protocol" }
+sync-resources = { path = "../../crates/sync-resources" }
+sync-rules = { path = "../../crates/sync-rules" }
 sync-runtime = { path = "../../crates/sync-runtime", features = ["test-support"] }
 sync-vault-io = { path = "../../crates/sync-vault-io" }
 sync-vault-store = { path = "../../crates/sync-vault-store", features = ["test-support"] }

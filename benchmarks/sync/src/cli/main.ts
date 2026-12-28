@@ -200,16 +200,20 @@ export async function runReport(report: Report, output: string, template?: strin
 export function nativeBuildArgs(checkout: string) {
   const args = ["--release", "--locked", "--target-dir", join(checkout, "target"),
     "-p", "sync-native", "--example", "sync-benchmark-worker"];
-  // Older comparison checkouts do not have the local policy API.
+
+  // Only the pinned worker adapts to the API available in each checkout.
+  const cfg: string[] = [];
+  if (existsSync(join(checkout, "crates/sync-runtime/src/operations.rs"))) {
+    cfg.push("--check-cfg=cfg(synch_legacy_runtime)", "--cfg=synch_legacy_runtime");
+  }
   const memory = join(checkout, "crates/sync-resources/src/memory");
   if (existsSync(join(memory, "tuning.rs"))) {
-    const legacyProfile = !existsSync(join(memory, "profile.rs"));
-    return ["rustc", ...args, "--", "--check-cfg=cfg(synch_local_tuning)", "--cfg=synch_local_tuning",
-      "--check-cfg=cfg(synch_legacy_profile)", ...(legacyProfile ? ["--cfg=synch_legacy_profile"] : [])];
+    cfg.push("--check-cfg=cfg(synch_local_tuning)", "--cfg=synch_local_tuning", "--check-cfg=cfg(synch_legacy_profile)");
+    if (!existsSync(join(memory, "profile.rs"))) cfg.push("--cfg=synch_legacy_profile");
+  } else if (!existsSync(join(checkout, "crates/sync-vault-store/Cargo.toml"))) {
+    cfg.push("--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store");
   }
-  if (existsSync(join(checkout, "crates/sync-vault-store/Cargo.toml"))) return ["build", ...args];
-  // Select the old import only for the worker. Both checkouts must hash the same definition.
-  return ["rustc", ...args, "--", "--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store"];
+  return cfg.length ? ["rustc", ...args, "--", ...cfg] : ["build", ...args];
 }
 
 export function parseCommand(args: string[], compare = false) {

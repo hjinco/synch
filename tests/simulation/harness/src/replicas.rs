@@ -15,7 +15,7 @@ impl World {
         Self::with_rules(
             2,
             |ready| ready[0],
-            sync_runtime::rules::FileRules {
+            sync_rules::FileRules {
                 include_other_files: true,
                 ..Default::default()
             },
@@ -76,7 +76,7 @@ impl World {
             || row.base_deleted != path.is_none()
             || row.base_path != row.remote_path
             || row.base_hash != row.remote_hash
-            || row.dirty
+            || row.is_dirty()
             || row.has_pending()
             || row.local_path_key.as_deref() != path
             || path.is_some_and(|p| row.base_path.as_deref() != Some(p))

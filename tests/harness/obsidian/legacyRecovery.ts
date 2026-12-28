@@ -97,7 +97,7 @@ export function legacyRecovery({ setup, baseUrl }: Context) {
       const a = await setup(undefined, old);
       if (kind === "edit") {
         expect(await a.runtime.listBlockedSyncFiles()).toEqual([]);
-        await a.runtime.startScheduledSync();
+        await a.runtime.startAutoSync();
         await expect.poll(() => a.store.getCursor(), { timeout: 5000 }).toBe(2);
         await a.device.disconnect();
       }
@@ -142,7 +142,7 @@ export function legacyRecovery({ setup, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(1);
     await peer.runtime.reconcileOnce();
     expect(await peer.store.readEntries(["all"])).toMatchObject([[{
-      pendingOp: "upsert", pendingBaseRevision: 1, pendingBaseHash: hash(original),
+      pendingOp: "upsert", baseRevision: 1, baseHash: hash(original),
       localHash: hash(saved), remoteRevision: 1,
     }]]);
   });

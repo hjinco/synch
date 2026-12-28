@@ -2,7 +2,7 @@ use super::*;
 pub(super) mod legacy;
 mod space;
 use crate::store::PlanIndex;
-use blocks::Host;
+
 use std::{
     fs::File,
     io::{self, Seek, Write},

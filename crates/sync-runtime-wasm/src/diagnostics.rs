@@ -3,8 +3,8 @@
 
 pub(crate) mod files;
 use js_sys::{Array, Error, Object, Reflect};
-use sync_runtime::application::activity;
-use sync_runtime::diagnostics::{self, Detail, ErrorParts, Level, Record};
+use sync_diagnostics::{Detail, ErrorParts, Level, Record};
+use sync_runtime::runtime::activity;
 use wasm_bindgen::{JsCast, prelude::*};
 
 fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
@@ -35,7 +35,7 @@ impl Sink {
 }
 
 fn event_record(value: &serde_json::Value, timestamp: &str) -> Result<Record, JsValue> {
-    diagnostics::event(value, timestamp)
+    sync_diagnostics::event(value, timestamp)
         .ok_or_else(|| Error::new("Unknown diagnostic event").into())
 }
 
@@ -121,7 +121,7 @@ pub fn format_error(
         status,
         message,
     };
-    to_js(&diagnostics::error(
+    to_js(&sync_diagnostics::error(
         phase,
         classification.as_deref(),
         parts,
@@ -141,23 +141,23 @@ pub fn format_text(
         .iter()
         .map(|row| from_js(&row))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(diagnostics::text(version, &records))
+    Ok(sync_diagnostics::text(version, &records))
 }
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method, catch, js_name=countSyncProgress)]
-    async fn counts(this: &crate::operations::Store) -> Result<JsValue, JsValue>;
+    async fn counts(this: &crate::store::Store) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=setSyncProgress)]
     fn publish_progress(this: &crate::app::App, progress: &JsValue) -> Result<(), JsValue>;
 }
 
-impl activity::Host<crate::operations::Store> for crate::app::App {
+impl activity::Host<crate::store::Store> for crate::app::App {
     type Error = JsValue;
 
     async fn counts(
         &self,
-        store: &crate::operations::Store,
+        store: &crate::store::Store,
     ) -> Result<sync_vault_store::Progress, JsValue> {
         crate::local::decode(store.counts().await?)
     }

@@ -2,7 +2,7 @@
 use crate::crypto_host::{CryptoHost, JsBytes, error};
 use crate::plan_index;
 use js_sys::{Error, Object, Reflect, Uint8Array};
-use sync_runtime::{Operation, crypto::Cipher, mutation::Context, mutation::Metadata};
+use sync_content::{Context, Metadata, Operation, crypto::Cipher};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -231,7 +231,7 @@ pub async fn check_prior_plan(index: plan_index::PlanScratch) -> Result<(), JsVa
         Id, Page,
         plan::{Host, PlannedPage, Previous, Scan},
     };
-    use sync_runtime::application::blocks::manifest::Scratch;
+    use sync_runtime::transfer::v3::manifest::Scratch;
 
     struct Planner<'a>(&'a plan_index::Spill, usize);
     impl Host for Planner<'_> {

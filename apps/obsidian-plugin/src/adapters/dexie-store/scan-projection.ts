@@ -43,7 +43,7 @@ function groups(rows: EntryRecord[]): EntryRecord[][] {
   let exceptions = 0;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    const exception = row.dirty || row.pendingMutationId != null || !row.localKnown || !row.remoteKnown ||
+    const exception = row.pendingStatus != null || row.pendingMutationId != null || !row.localKnown || !row.remoteKnown ||
       row.localDeleted || row.remoteDeleted || row.localPath !== row.remotePath ||
       row.localHash !== row.remoteHash || row.localBlobId !== row.remoteBlobId;
     if (exception && ++exceptions > MAX_EXCEPTIONS) return [rows];

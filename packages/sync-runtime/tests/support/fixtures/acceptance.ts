@@ -63,18 +63,18 @@ export async function pushWithConcurrentEdit(
       fileReader: { readBytes: async () => bytes },
       onFileSyncCompleted: () => {
         completed++;
-        loop.stopAutoSync();
+        loop.stopTransfers();
       },
     },
   });
   try {
-    await loop.startAutoSync();
+    await loop.startTransfers();
     await pushNow(loop);
     if (errors.length) throw errors[0];
     if (completed !== 1) throw new Error("Expected one accepted mutation");
     return { hash, before };
   } finally {
-    loop.stopAutoSync();
+    loop.stopTransfers();
     await contentRuntime.dispose();
   }
 }

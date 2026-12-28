@@ -9,6 +9,7 @@ pub use clock::{
 };
 pub use device::Device;
 pub use remote::RemoteKind;
+pub use session::Request;
 pub use simulation::Simulation;
 pub mod admission;
 mod baseline;
@@ -50,7 +51,7 @@ pub struct Config {
     #[serde(rename = "memoryMiB")]
     pub memory_mib: u64,
     #[serde(skip)]
-    pub file_rules: sync_runtime::rules::FileRules,
+    pub file_rules: sync_rules::FileRules,
 }
 
 impl Config {

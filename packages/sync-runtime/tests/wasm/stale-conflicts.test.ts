@@ -19,7 +19,7 @@ describe("Push stale revisions", () => {
     const errors: unknown[] = [];
     const { runtime, sockets } = await wireRuntime(store, { onSyncError: error => { errors.push(error); } });
     try {
-      await runtime.startAutoSync();
+      await runtime.startTransfers();
       runtime.notifyLocalChange();
       const push = runtime.drain();
       const socket = sockets[0]!;
@@ -47,7 +47,7 @@ describe("Push stale revisions", () => {
     });
     const errors: unknown[] = [];
     const { runtime, sockets } = await wireRuntime(store, { onSyncError: error => { errors.push(error); } });
-    await runtime.startAutoSync();
+    await runtime.startTransfers();
     expect(errors).toEqual([]);
     expect(sockets[0]?.sent).toHaveLength(1);
     await store.setCursor(2 ** 53);

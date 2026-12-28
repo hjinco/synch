@@ -324,7 +324,7 @@ fn an_edit_after_the_conflict_copy_survives_atomic_install_and_removal() {
 
 #[test]
 fn legacy_pull_does_not_touch_a_v3_file_and_push_keeps_legacy_pending_work() {
-    use crate::push::storage::Backend;
+    use crate::transfer::v2::push::Backend;
     const ID: &str = "00000000-0000-4000-8000-00000000000b";
     let disk = Disk::default();
     let path = "a.md";
@@ -360,7 +360,7 @@ fn legacy_pull_does_not_touch_a_v3_file_and_push_keeps_legacy_pending_work() {
         b"remote".to_vec(),
     );
     let app = Application::from_writes(
-        crate::coordinator::Resources {
+        crate::execution::coordinator::Resources {
             entries: vec![ID.into()],
             paths: vec![path.into()],
         },

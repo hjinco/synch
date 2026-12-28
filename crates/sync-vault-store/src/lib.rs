@@ -63,11 +63,14 @@ pub trait RemoteWrites {
     ) -> Result<bool, Self::Error>;
 }
 
-/// A watcher only needs deletions, pending displacements, and (for a
+/// A watcher only needs matching v3 and all legacy deletions, pending displacements, and (for a
 /// possible missed move) uploads with the observed digest. Older stores
 /// can ignore this hint and return the entire pending queue.
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingEvent {
+    pub path: String,
+    pub old_path: Option<String>,
     pub hash: Option<String>,
 }
 

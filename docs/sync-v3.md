@@ -32,10 +32,10 @@ Leave installed builds on their original policy.
 ## Retire client writes
 
 - [ ] Remove v2 upload, commit, restore, retry and per-file admission paths
-  from the plugin and CLI. Retain recovery for [pending legacy edits](../crates/sync-runtime/src/application/blocks/queue/upgrade.rs).
+  from the plugin and CLI. Retain recovery for [pending legacy edits](../crates/sync-runtime/src/transfer/v3/queue/upgrade.rs).
 - [ ] Reconnect with a lost commit reply and a newer local save. Interrupt
   recovery and restart. Verify that the latest edit survives, no revision
   is duplicated and the checkpoint stays behind unresolved work.
-- [ ] On both clients, read and restore [current and historical v2 files](../crates/sync-runtime/src/application/blocks/legacy.rs)
+- [ ] On both clients, read and restore [current and historical v2 files](../crates/sync-runtime/src/transfer/v3/legacy.rs)
   through the v3 object API. Verify access to encrypted journals and merge
   caches. Interrupt a download and confirm that retries never use the retired route.

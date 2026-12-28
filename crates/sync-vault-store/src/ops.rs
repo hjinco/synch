@@ -209,7 +209,7 @@ impl Draft {
     fn apply_remote(&mut self, row: &RemoteRow) {
         self.update(&row.entry_id, |record| {
             record.set_remote(row);
-            if !record.dirty {
+            if !record.is_dirty() {
                 record.copy_remote_to_base();
             }
         });
@@ -629,7 +629,7 @@ impl Plan {
             Op::RecordSkipped(row) => draft.record_skipped(row),
             Op::ClearRemote(id) => {
                 if let Some(mut record) = draft.get(id).cloned() {
-                    let keep = record.local_known || record.dirty;
+                    let keep = record.local_known || record.is_dirty();
                     record.clear_remote();
                     draft.set(id, keep.then_some(record));
                 }
@@ -637,7 +637,7 @@ impl Plan {
             Op::ApplyLocal(row) => draft.update(&row.entry_id, |record| record.set_local(row)),
             Op::ClearLocal(id) => {
                 if let Some(mut record) = draft.get(id).cloned() {
-                    let keep = record.remote_known || record.dirty;
+                    let keep = record.remote_known || record.is_dirty();
                     record.clear_local();
                     draft.set(id, keep.then_some(record));
                 }

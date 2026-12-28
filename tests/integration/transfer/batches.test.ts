@@ -71,9 +71,10 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
       expect(await peer.store.listDirtyEntries()).toEqual([]);
       const [rows] = await peer.store.readEntries(["all"]);
       expect(rows).toHaveLength(count);
+      expect(rows.every(row => row.pendingStatus == null)).toBe(true);
       for (const [name, text] of files) {
         expect(rows.find(row => row.localPath === name)).toMatchObject({
-          basePath: name, baseRevision: 1, baseV3: { length: text.length }, localV3: { length: text.length }, dirty: false,
+          basePath: name, baseRevision: 1, baseV3: { length: text.length }, localV3: { length: text.length },
         });
       }
       expect(peer.device.errors).toEqual([]);

@@ -364,7 +364,10 @@ fn release_displaced_paths(draft: &mut Draft, writes: &[PushWrite]) {
         let Some(path) = record.remote_path_key.as_deref() else {
             continue;
         };
-        if !record.dirty || !record.local_known || record.local_path_key.as_deref() == Some(path) {
+        if !record.is_dirty()
+            || !record.local_known
+            || record.local_path_key.as_deref() == Some(path)
+        {
             continue;
         }
         // A batch can swap paths. Never replace an accepted row with its old snapshot.

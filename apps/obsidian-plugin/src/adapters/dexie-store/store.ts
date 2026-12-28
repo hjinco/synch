@@ -20,10 +20,12 @@ import {
   MIN_PENDING_CREATED_AT,
   PROGRESS_SNAPSHOT_VERSION,
   SyncDexieDatabase,
+  DELETE_PATH_INDEX,
   indexEntry,
+  readEntry,
   syncStoreDbName,
 } from "./database";
-import { invalidatePages, pageRanges, scanPages, visitEntries } from "./scan-pages";
+import { invalidatePages, scanPages, visitEntries } from "./scan-pages";
 import { openPlanScratch } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
@@ -51,6 +53,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   constructor(private readonly localVaultId: string) {
     super();
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
+    this.db.entries.hook("reading", readEntry);
   }
 
   openPlanScratch() {
@@ -205,9 +208,8 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
     const { entries: table, blobs: contents, metadata, uploadParts, scanPages } = this.db;
     return await this.db.transaction("rw", [table, contents, metadata, uploadParts, scanPages], async () => {
-      const [entries, blobs, ranges] = await Promise.all([
+      const [entries, blobs] = await Promise.all([
         this.readEntries(reads.entries), reads.blobs.length ? contents.bulkGet(reads.blobs) : [],
-        pageRanges(scanPages),
       ]);
       const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
       if (!writes) return false;
@@ -230,7 +232,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
       const { completedEntries, totalEntries } = writes.progress;
       const [snapshot] = await Promise.all([
         completedEntries || totalEntries ? this.readMetadata() : undefined,
-        invalidatePages(scanPages, ranges, writes),
+        invalidatePages(scanPages, writes),
         writes.put.length ? table.bulkPut(writes.put.map(indexEntry)) : undefined,
         writes.blobs.length ? contents.bulkPut(writes.blobs) : undefined,
       ]);
@@ -326,12 +328,13 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     if (event && limit === null && !exclude.length) {
       return this.db.transaction("r", entries, async tx => {
         const indexes = tx.idbtrans.objectStore("entries").indexNames;
-        if (!indexes.contains("pendingOp") || !indexes.contains("v3Displacement.slot")
+        if (!indexes.contains(DELETE_PATH_INDEX) || !indexes.contains("legacyDelete") || !indexes.contains("v3Displacement.slot")
           || (event.hash != null && !indexes.contains("pendingHash"))) return collection.toArray();
-        // A pending delete may need its encrypted v2 path opened in Rust.
-        // Keep all deletes and the original queue order, including ties.
+        const paths = [event.path];
+        if (event.oldPath != null && event.oldPath !== event.path) paths.push(event.oldPath);
         const groups = await Promise.all([
-          entries.where("pendingOp").equals("delete").toArray(),
+          ...paths.map(path => entries.where(DELETE_PATH_INDEX).equals(["pending", "delete", path]).toArray()),
+          entries.where("legacyDelete").equals(1).toArray(),
           entries.where("v3Displacement.slot").aboveOrEqual(0).toArray(),
           event.hash == null ? [] : entries.where("pendingHash").equals(event.hash).toArray(),
         ]);

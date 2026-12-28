@@ -11,7 +11,7 @@ pub(super) enum DeviceRules {
 }
 
 impl DeviceRules {
-    pub(super) fn build(self) -> Rc<operations::FileSelection> {
+    pub(super) fn build(self) -> Rc<session::FileSelection> {
         let mut rules = crate::test_support::rules(matches!(
             self,
             Self::WithConfig | Self::WithoutMainSettings
@@ -25,7 +25,7 @@ impl DeviceRules {
         if let Self::WithoutPattern(pattern) = self {
             rules.file_rules.excluded_patterns.push(pattern.into());
         }
-        Rc::new(operations::FileSelection::new(rules))
+        Rc::new(session::FileSelection::new(rules))
     }
 }
 
@@ -41,7 +41,7 @@ impl Device {
 
     pub(super) fn select(&self, rules: DeviceRules) {
         self.replace_rules(rules);
-        self.engine.core.invalidate();
+        self.engine.session.invalidate();
     }
 
     pub(crate) async fn rename(&self, from: &str, to: &str) {
@@ -70,7 +70,7 @@ impl Device {
             .files
             .borrow()
             .iter()
-            .filter(|(p, _)| crate::rules::conflict_original(p).is_some())
+            .filter(|(p, _)| sync_rules::conflict_original(p).is_some())
             .map(|(_, b)| String::from_utf8(b.clone()).unwrap())
             .collect();
         copies.sort();

@@ -1,7 +1,8 @@
 //! Restore earlier encrypted commits through the history service, then pull the
 //! new revision through the same server and stores as ordinary sync.
 use super::*;
-use crate::{history as h, mutation::Context};
+use crate::history as h;
+use sync_content::Context;
 
 impl h::Errors for &Device {
     type Error = String;
@@ -109,8 +110,8 @@ impl Remote {
 }
 
 impl h::Transport for &Device {
-    fn protocol(&self) -> std::result::Result<crate::realtime::SyncProtocol, String> {
-        Ok(crate::realtime::SyncProtocol::V2)
+    fn protocol(&self) -> std::result::Result<sync_protocol::realtime::SyncProtocol, String> {
+        Ok(sync_protocol::realtime::SyncProtocol::V2)
     }
     type Value = Value;
     fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
@@ -118,10 +119,10 @@ impl h::Transport for &Device {
     }
     async fn request(
         &self,
-        kind: crate::realtime::Request,
+        kind: sync_protocol::realtime::Request,
         payload: &(impl serde::Serialize + ?Sized),
     ) -> Result<Value> {
-        use crate::realtime::{Request as Method, V2Request};
+        use sync_protocol::realtime::{Request as Method, V2Request};
         let row = json!(payload);
         let reply = match kind {
             Method::Versions => {
@@ -162,11 +163,11 @@ impl h::Recovery for &Device {
         Box::pin(Device::pull(self, PullMode::History)).await
     }
     fn sync_active(&self) -> bool {
-        self.engine.core.scheduler.active()
+        self.engine.session.scheduler.active()
     }
     fn schedule_pull(&self) {
         self.engine
-            .core
+            .session
             .scheduler
             .request_pull(*self)
             .now_or_never()
@@ -185,7 +186,7 @@ const NOTE: &str = "기록/note.md";
 const OLD: &str = "first line\n원본\n";
 
 fn history(device: &Device) -> h::History<String> {
-    h::History::new(device.engine.core.scheduler.watch_store(), |s| s.into())
+    h::History::new(device.engine.session.scheduler.watch_store(), |s| s.into())
 }
 async fn listed(device: &Device) -> Value {
     let page = history(device)
@@ -427,7 +428,7 @@ fn reattaching_the_same_store_after_remote_commit_requires_a_fresh_pull() {
         b.commit_reply().open();
         assert_eq!(
             pending.await.unwrap_err(),
-            crate::scheduler::SESSION_STORE_CHANGED
+            crate::driver::SESSION_STORE_CHANGED
         );
         assert_eq!(b.cursor(), 2);
         assert_eq!(b.disk().text(NOTE).as_deref(), Some("current"));
@@ -446,12 +447,12 @@ fn stale_history_cannot_admit_a_restore_against_a_new_attachment() {
         let store = a.engine.detach_store().unwrap();
         a.engine.set_store(store, Default::default());
         // The replacement needs a scan. An old restore must not start it.
-        a.engine.core.invalidate();
-        assert!(!a.engine.core.scanned());
+        a.engine.session.invalidate();
+        assert!(!a.engine.session.scanned());
         let result = stale
             .restore_version::<&Device>(&a, &&a, NOTE, || panic!("opened replacement store"))
             .await;
-        assert_eq!(result.unwrap_err(), crate::scheduler::SESSION_STORE_CHANGED);
-        assert!(!a.engine.core.scanned());
+        assert_eq!(result.unwrap_err(), crate::driver::SESSION_STORE_CHANGED);
+        assert!(!a.engine.session.scanned());
     });
 }

@@ -28,6 +28,72 @@ describe("SyncController", () => {
     vi.useRealTimers();
   });
 
+  it("preserves access and session methods when wiring the Obsidian host", async () => {
+    class VaultSession {
+      #key = new Uint8Array(32);
+      #token = createToken();
+      getRemoteVaultKey() { return this.#key; }
+      hasActiveRemoteVaultSession() { return true; }
+      getApiBaseUrl() { return "http://127.0.0.1:8787"; }
+      async getSyncToken() { return this.#token; }
+      invalidateSyncToken() { this.#token = createToken(); }
+    }
+    const session = new VaultSession();
+    const deps = createDeps();
+    deps.runtime.access = session;
+    deps.runtime.session = session;
+    const { start, pull } = mockPeer();
+    const controller = new SyncController(deps);
+    try {
+      await controller.initializeStore("vault-1", new AbortController().signal);
+      await controller.ensureAutoSyncState();
+      expect(start).toHaveBeenCalledWith(session.getApiBaseUrl(), await session.getSyncToken(), 0);
+      await controller.syncNow();
+      expect(pull).toHaveBeenCalledOnce();
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("keeps presence lookups best-effort during store shutdown", async () => {
+    const controller = createController();
+    const error = new Error("store closed");
+    vi.spyOn(engine, "getPresenceEntryIds").mockRejectedValue(error);
+    vi.spyOn(engine, "getPresencePath").mockRejectedValue(error);
+    try {
+      expect(await controller.presence.entryIds(["a.md", "b.md"])).toEqual([null, null]);
+      expect(await controller.presence.path("id")).toBeNull();
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("checks authentication and compatibility before each history operation", async () => {
+    let authenticated = false;
+    const deps = createDeps({ hasAuthenticatedSession: () => authenticated });
+    const mismatch = new Error("incompatible server");
+    deps.compatibility.getSyncBlockedMessage = () => "upgrade required";
+    deps.compatibility.handleCompatibilityError = error => error === mismatch;
+    const controller = new SyncController(deps);
+    const list = vi.spyOn(engine, "listEntryVersionsForPath").mockRejectedValue(mismatch);
+    const purge = vi.spyOn(engine, "purgeDeletedEntries");
+    const { versions, deleted } = controller.history;
+    try {
+      await expect(versions.list("note.md", { before: null, limit: 25 }))
+        .rejects.toThrow("Connect and sign in before viewing version history.");
+      expect(list).not.toHaveBeenCalled();
+      authenticated = true;
+      await expect(versions.list("note.md", { before: null, limit: 25 }))
+        .rejects.toMatchObject({ message: "upgrade required", cause: mismatch });
+      expect(list).toHaveBeenCalledOnce();
+      deps.compatibility.isSyncBlocked = () => true;
+      await expect(deleted.purge([{ entryId: "id", revision: 1 }])).rejects.toThrow("upgrade required");
+      expect(purge).not.toHaveBeenCalled();
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it.each(["startup", "reload", "read retry", "deleted destination", "reused source"] as const)(
     "preserves the synced entry ID after a rename and edit during %s",
     async (scenario) => {
@@ -38,7 +104,7 @@ describe("SyncController", () => {
       let connection = new AbortController();
       const store = await createDexieSyncStore(plugin);
       try {
-        const { file, entry, emit, rename, edit } = await seedStartupNote(plugin, store, deps.runtime.getRemoteVaultKey());
+        const { file, entry, emit, rename, edit } = await seedStartupNote(plugin, store, deps.runtime.session.getRemoteVaultKey());
         controller.registerVaultEvents();
 
         if (scenario === "deleted destination") {
@@ -170,12 +236,20 @@ describe("SyncController", () => {
       await vault.writeText(path, "replacement");
       await controller.syncNow();
       expect(await store.listDirtyEntries()).toHaveLength(2);
-      await controller.updateDeviceFileRules(async (changed) => { changed(); rules.excludedFolders = ["Archive"]; return true; });
+      await controller.rules.update(async ({ invalidate }) => {
+        invalidate();
+        rules.excludedFolders = ["Archive"];
+        return "changed";
+      });
       const replacementHash = await hashBytes(await vault.readBytes(path));
       expect(await store.getEntryByPath(path)).toMatchObject({ entryId: "original", hash: replacementHash });
       expect(await store.listDirtyEntries()).toMatchObject([{ entryId: "original", baseRevision: 1, hash: replacementHash }]);
       expect(await vault.readText(moved)).toBe("original");
-      await controller.updateDeviceFileRules(async (changed) => { changed(); rules.excludedFolders = []; return true; });
+      await controller.rules.update(async ({ invalidate }) => {
+        invalidate();
+        rules.excludedFolders = [];
+        return "changed";
+      });
       const archived = await store.getEntryByPath(moved);
       expect(archived?.entryId).toBeDefined();
       expect(archived?.entryId).not.toBe("original");
@@ -188,7 +262,7 @@ describe("SyncController", () => {
 
   it("stops periodic sync on a server pause without disconnecting or deleting the store", async () => {
     const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
-    const stop = vi.spyOn(engine, "stopSession");
+    const stop = vi.spyOn(engine, "stopAutoSync");
     const paused = Promise.withResolvers<void>();
     const onSyncPaused = vi.fn(() => paused.resolve());
     const onRemoteVaultUnavailable = vi.fn();
@@ -398,7 +472,7 @@ describe("SyncController", () => {
   });
 
   it("stops auto sync and reports paused", () => {
-    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
     const controller = createController();
 
     controller.stopAutoSyncAndMarkPaused();
@@ -410,7 +484,7 @@ describe("SyncController", () => {
 
   it("watches storage on startup and clears the reported usage on reset", async () => {
     const { watch } = mockPeer();
-    const stop = vi.spyOn(engine, "stopSession");
+    const stop = vi.spyOn(engine, "stopAutoSync");
     const controller = createController();
     try {
       await controller.initializeStore("vault-1", new AbortController().signal);
@@ -427,7 +501,7 @@ describe("SyncController", () => {
   });
 
   it("does not watch storage status without an active authenticated vault", async () => {
-    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
     const controller = createController({
       hasActiveRemoteVaultSession: () => false,
       hasAuthenticatedSession: () => false,
@@ -501,7 +575,7 @@ describe("SyncController", () => {
       scanning.resolve();
       return sync.promise;
     });
-    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController({ getSyncIntervalMs: () => 180_000 });
 
@@ -539,7 +613,7 @@ describe("SyncController", () => {
   });
 
   it("enqueues a quit wait when the engine has in-flight local work", () => {
-    vi.spyOn(engine, "hasInFlightSyncWork").mockReturnValue(true);
+    vi.spyOn(engine, "hasInFlightSync").mockReturnValue(true);
     const addPromise = vi.fn();
     const controller = createController();
 
@@ -554,7 +628,7 @@ describe("SyncController", () => {
     vi.spyOn(engine, "drain").mockImplementation(
       async () => await new Promise<void>(() => {}),
     );
-    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController();
 
@@ -604,6 +678,11 @@ function createController(overrides?: Parameters<typeof createDeps>[0]) {
 }
 
 type ControllerDeps = ConstructorParameters<typeof SyncController>[0];
+type ControllerOverrides = Partial<
+  Omit<ControllerDeps, "runtime"> &
+  Pick<ControllerDeps["runtime"]["rules"], "getSyncFileRules" | "getVaultConfigSyncRules"> &
+  Pick<ControllerDeps["runtime"]["session"], "getSyncIntervalMs" | "hasActiveRemoteVaultSession">
+>;
 
 function createDeps({
   getSyncFileRules = () => DEFAULT_SYNC_FILE_RULES,
@@ -611,20 +690,21 @@ function createDeps({
   getSyncIntervalMs = () => 0,
   hasActiveRemoteVaultSession = () => true,
   ...overrides
-}: Partial<Omit<ControllerDeps, "runtime"> & Pick<ControllerDeps["runtime"],
-  "getSyncFileRules" | "getVaultConfigSyncRules" | "getSyncIntervalMs" | "hasActiveRemoteVaultSession"
->> = {}): ControllerDeps {
+}: ControllerOverrides = {}): ControllerDeps {
   return {
     plugin: createTestPlugin(),
     runtime: {
-      getApiBaseUrl: () => "http://127.0.0.1:8787",
-      getSyncToken: async () => createToken(),
-      invalidateSyncToken: vi.fn(),
-      getRemoteVaultKey: () => new Uint8Array(32),
-      getSyncFileRules,
-      getVaultConfigSyncRules,
-      getSyncIntervalMs,
-      hasActiveRemoteVaultSession,
+      access: {
+        getApiBaseUrl: () => "http://127.0.0.1:8787",
+        getSyncToken: async () => createToken(),
+        invalidateSyncToken: vi.fn(),
+      },
+      rules: { getSyncFileRules, getVaultConfigSyncRules },
+      session: {
+        getRemoteVaultKey: () => new Uint8Array(32),
+        getSyncIntervalMs,
+        hasActiveRemoteVaultSession,
+      },
     },
     hasConnectedRemoteVault: () => true,
     hasAuthenticatedSession: () => true,

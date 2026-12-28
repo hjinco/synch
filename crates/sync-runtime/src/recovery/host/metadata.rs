@@ -15,7 +15,7 @@ pub(super) fn entry(state: StateRow) -> EntryState {
         }),
         pending: state.dirty.map(|p| Pending {
             mutation_id: p.mutation_id,
-            upsert: p.op == crate::Operation::Upsert,
+            upsert: p.op == sync_content::Operation::Upsert,
             base_revision: p.base_revision,
             base_blob_id: p.base_blob_id,
             hash: p.hash,

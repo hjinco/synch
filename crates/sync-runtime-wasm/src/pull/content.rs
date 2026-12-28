@@ -1,13 +1,11 @@
 //! Pull content on JavaScript primitives. Bytes stay in `Uint8Array`s.
 
-use crate::operations::Store;
+use crate::store::Store;
 
 use crate::platform::*;
 use js_sys::Error;
-use sync_runtime::{
-    crypto::Cipher,
-    pull::payload::{Cached, Host, PreparedSlot},
-};
+use sync_content::crypto::Cipher;
+use sync_runtime::transfer::v2::pull::payload::{Cached, Host, PreparedSlot};
 use wasm_bindgen::prelude::*;
 
 use crate::crypto::{self, JsBytes, SyncCipher};

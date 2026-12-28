@@ -15,11 +15,16 @@
 
 ## Changed
 
+- Finish syncing all pending edits before downgrading. Earlier plugin versions cannot reliably read changes saved offline by this version.
 - Check hidden folders and Obsidian settings every minute without scanning the whole vault when they are unchanged. A full check still runs at least every 15 minutes while polling is active.
 - Reuse scheduled vault scans when background checks fall due at the same time.
 - Skip unused settings folders and check several file sizes and modification times at once.
 - Count time spent reading and checking a note toward the wait for more edits, so slow saves can sync sooner.
 - Upload single notes without waiting for other files to join a batch.
+- Reduce local database reads when saving a note, including repeated saves with the same content.
+- Speed up creating and moving notes by skipping unrelated pending deletions in v3 vaults.
+- Use less local storage for both synced files and pending edits.
+- Limit scan cache lookups when saving individual files in large vaults.
 - Speed up updates to large attachments by reusing verified local blocks that match the new version at the same position.
 - Overlap work on large attachments and adjust how many blocks sync at once as network conditions and available memory change.
 - Improve the UI for creating and connecting vaults.

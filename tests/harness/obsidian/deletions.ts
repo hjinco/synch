@@ -207,7 +207,7 @@ export function deletions({ setup, baseUrl }: Context) {
       const [rows] = await resumed.store.readEntries(["all"]);
       expect(rows).toMatchObject([{
         entryId: base.entryId, localPath: source, localHash: hash(saved), pendingOp: "upsert",
-        pendingBaseHash: hash(original), pendingBaseRevision: 1, pendingBaseV3: base.baseV3,
+        baseHash: hash(original), baseRevision: 1, baseV3: base.baseV3,
       }]);
       expect(resumed.device.network.uploads).toHaveLength(0);
     },

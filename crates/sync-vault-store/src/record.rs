@@ -9,7 +9,7 @@ use super::rows::{BaseRow, EntryRow, RemoteRow, StateInput};
 /// One entry: the remote state, the base for local edits, the local state
 /// and at most one pending mutation. Unknown fields are kept as stored.
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(remote = "Self", rename_all = "camelCase", default)]
 pub struct Record {
     pub entry_id: String,
 
@@ -28,6 +28,7 @@ pub struct Record {
     pub remote_updated_at: f64,
 
     pub base_path: Option<String>,
+    #[serde(default = "missing_revision", deserialize_with = "stored_revision")]
     pub base_revision: u64,
     #[serde(
         default,
@@ -54,29 +55,29 @@ pub struct Record {
     pub local_mtime: Option<f64>,
     pub local_size: Option<f64>,
 
-    pub dirty: bool,
+    // Older records store explicit nulls. Both forms decode to None.
+    // Keep the nullable fields of the mutation itself unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_mutation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_op: Option<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_status: Option<Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_blocked_reason: Option<String>,
-    pub pending_base_revision: Option<u64>,
-    #[serde(
-        default,
-        deserialize_with = "RevisionInfo::present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub pending_base_v3: Option<Box<RevisionInfo>>,
-    pub pending_base_blob_id: Option<String>,
-    pub pending_base_hash: Option<String>,
     #[serde(
         default,
         deserialize_with = "RevisionInfo::present",
         skip_serializing_if = "Option::is_none"
     )]
     pub pending_v3: Option<Box<RevisionInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_blob_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_encrypted_metadata: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_created_at: Option<f64>,
 
     /// Unique lookup keys for visible paths. Absent keys are omitted so that
@@ -88,6 +89,39 @@ pub struct Record {
 
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+// Clean scan projections can omit the revision. Reserve an
+// out-of-range value only during decoding to distinguish absence from zero.
+fn missing_revision() -> u64 {
+    u64::MAX
+}
+
+fn stored_revision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let revision = u64::deserialize(d)?;
+    if revision == missing_revision() {
+        return Err(serde::de::Error::custom("Invalid base revision"));
+    }
+    Ok(revision)
+}
+
+impl<'de> Deserialize<'de> for Record {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut row = Record::deserialize(d)?;
+        if row.base_revision == missing_revision() {
+            if row.is_dirty() {
+                return Err(serde::de::Error::missing_field("baseRevision"));
+            }
+            row.base_revision = 0;
+        }
+        Ok(row)
+    }
+}
+
+impl Serialize for Record {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Record::serialize(self, s)
+    }
 }
 
 impl Default for Record {
@@ -270,15 +304,10 @@ impl Record {
             local_updated_at: 0.0,
             local_mtime: None,
             local_size: None,
-            dirty: false,
             pending_mutation_id: None,
             pending_op: None,
             pending_status: None,
             pending_blocked_reason: None,
-            pending_base_revision: None,
-            pending_base_v3: None,
-            pending_base_blob_id: None,
-            pending_base_hash: None,
             pending_v3: None,
             pending_blob_id: None,
             pending_hash: None,
@@ -299,16 +328,19 @@ impl Record {
         self.remote_known && self.remote_v3.is_some() && self.remote_revision > self.base_revision
     }
 
+    /// Both queued and blocked edits protect the local base.
+    pub fn is_dirty(&self) -> bool {
+        self.pending_status.is_some()
+    }
+
     /// A complete pending mutation. Partial pending fields are ignored.
     pub fn has_pending(&self) -> bool {
-        self.dirty
+        self.is_dirty()
             && self
                 .pending_mutation_id
                 .as_deref()
                 .is_some_and(|id| !id.is_empty())
             && self.pending_op.is_some()
-            && self.pending_status.is_some()
-            && self.pending_base_revision.is_some()
             && self.pending_encrypted_metadata.is_some()
             && self.pending_created_at.is_some()
     }
@@ -326,15 +358,10 @@ impl Record {
     pub(super) fn clear_pending(&mut self) {
         self.extra.remove(Self::QUEUED_BLOCK);
         self.extra.remove(Self::UPLOAD_ATTEMPT);
-        self.dirty = false;
         self.pending_mutation_id = None;
         self.pending_op = None;
         self.pending_status = None;
         self.pending_blocked_reason = None;
-        self.pending_base_revision = None;
-        self.pending_base_v3 = None;
-        self.pending_base_blob_id = None;
-        self.pending_base_hash = None;
         self.pending_v3 = None;
         self.pending_blob_id = None;
         self.pending_hash = None;
@@ -345,7 +372,6 @@ impl Record {
     fn set_pending_fields(&mut self, mutation: &Mutation) {
         self.extra.remove(Self::UPLOAD_ATTEMPT);
         let blocked = mutation.status == Some(Status::Blocked);
-        self.dirty = true;
         self.pending_mutation_id = Some(mutation.mutation_id.clone());
         self.pending_op = Some(mutation.op);
         self.pending_status = Some(if blocked {
@@ -354,10 +380,6 @@ impl Record {
             Status::Pending
         });
         self.pending_blocked_reason = mutation.blocked_reason.clone().filter(|_| blocked);
-        self.pending_base_revision = Some(mutation.base_revision);
-        self.pending_base_v3 = mutation.base_v3.clone();
-        self.pending_base_blob_id = mutation.base_blob_id.clone();
-        self.pending_base_hash = mutation.base_hash.clone();
         self.pending_v3 = mutation.v3.clone();
         self.pending_blob_id = mutation.blob_id.clone();
         self.pending_hash = mutation.hash.clone();
@@ -367,7 +389,6 @@ impl Record {
 
     /// The pending mutation also becomes the base for the next local edit.
     pub(super) fn set_pending(&mut self, mutation: &Mutation) {
-        self.set_pending_fields(mutation);
         // A displaced owner releases its remote path without changing revision.
         // Only reuse its saved path when re-queuing against that same base.
         let released_path =
@@ -389,6 +410,7 @@ impl Record {
         if let Some(base) = &self.base_v3 {
             self.base_deleted = base.content_ref.is_none();
         }
+        self.set_pending_fields(mutation);
     }
 
     pub(super) fn set_local(&mut self, local: &Row) {

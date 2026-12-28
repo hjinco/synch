@@ -16,9 +16,10 @@ extern "C" {
         extends = Primitives,
         extends = VaultFiles,
         extends = crate::local::Host,
+        extends = crate::blob::BlobFetch,
         extends = crate::pull::Host,
         extends = crate::push::PushHost,
-        extends = crate::operations::Scan,
+        extends = crate::local::scan::Scan,
         extends = crate::config::Io,
         extends = crate::history::Host,
         extends = crate::recovery::RecoveryHost,
@@ -32,6 +33,8 @@ extern "C" {
     // All operation views share these imports on the same vault object.
     #[derive(Clone)]
     pub type Primitives;
+    #[wasm_bindgen(method)]
+    fn rejection(this: &Primitives, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name=hidden)]
     fn js_hidden(this: &Primitives, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=same)]
@@ -132,6 +135,13 @@ pub(crate) fn boolean(value: JsValue) -> Result<bool, JsValue> {
 }
 
 impl Primitives {
+    pub(crate) fn rejected(
+        &self,
+        error: &sync_runtime::execution::publication::ServerRejection,
+    ) -> JsValue {
+        self.rejection(&error.code, &error.message)
+    }
+
     pub(crate) async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
         boolean(wait_held(self.js_hidden(path), Hold::default()).await?)
     }
@@ -158,7 +168,7 @@ pub(crate) fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(value, &key.into())
 }
 
-impl crate::scheduler::Run {
+impl crate::session::Run {
     pub(crate) fn defer_snapshot(&self, error: &JsValue) {
         let files: &VaultFiles = self.vault.as_ref();
         if files.is_snapshot_mismatch(error) {

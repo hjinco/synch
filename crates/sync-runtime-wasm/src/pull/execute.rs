@@ -1,13 +1,16 @@
 use super::content::JsHost;
 use super::encode;
-use crate::operations::Store;
 use crate::platform::{Primitives, boolean};
 use crate::recovery::JsRecovery;
+use crate::store::Store;
 use js_sys::{Error, Reflect};
 
-use sync_runtime::FileStatus;
-use sync_runtime::pull::{
-    Apply, Conflict, DiskExpectation, ExpectedFile, FileEvent, payload::Payload,
+use sync_diagnostics::files::FileStatus;
+use sync_runtime::{
+    execution::coordinator::Check,
+    transfer::v2::pull::{
+        Apply, Conflict, DiskExpectation, ExpectedFile, FileEvent, payload::Payload,
+    },
 };
 use wasm_bindgen::prelude::*;
 
@@ -34,10 +37,7 @@ impl Apply for Io {
     fn payload(&self, _: &str) -> Result<std::rc::Rc<Payload<JsHost>>, JsValue> {
         self.content.payload()
     }
-    fn recovery_host<'a>(
-        &'a self,
-        check: sync_runtime::pull::Check<'a, JsValue>,
-    ) -> Result<JsRecovery<'a>, JsValue> {
+    fn recovery_host<'a>(&'a self, check: Check<'a, JsValue>) -> Result<JsRecovery<'a>, JsValue> {
         JsRecovery::new(self.host.clone().into(), &self.store, &self.policy, check)
     }
 

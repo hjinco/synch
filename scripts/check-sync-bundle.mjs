@@ -17,13 +17,13 @@ const production = [
   "sharedbudget_dispose", "sharedbudget_resourceLimits", "sharedbudget_new",
   ...[
     "attachVault", "clearPresence", "closeStore", "detachLocalVaultFromServer",
-    "disposeSession", "drain", "getPresenceEntryIds", "getPresencePath", "hasInFlightSyncWork",
+    "disposeSession", "drain", "getPresenceEntryIds", "getPresencePath", "hasInFlightSync",
     "hasStore", "listBlockedSyncFiles", "listDeletedEntries", "listEntryVersionsForPath", "new",
     "previewDeletedEntry", "previewEntryVersionForPath", "purgeDeletedEntries",
     "readLocalVaultId", "reconcileAfterFileRuleChange", "registerVaultEvents",
-    "restoreDeletedEntries", "restoreEntryVersionForPath", "resumeScheduledSync",
-    "setPresenceWatch", "startScheduledSync", "stopSession",
-    "syncFiles", "updateDeviceFileRules", "updatePresence",
+    "restoreDeletedEntries", "restoreEntryVersionForPath", "resumeAutoSync",
+    "setPresenceWatch", "startAutoSync", "stopAutoSync",
+    "syncNow", "updateDeviceFileRules", "updatePresence",
   ].map(name => "syncruntime_" + name),
 ];
 

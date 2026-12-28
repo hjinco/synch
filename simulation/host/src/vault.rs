@@ -278,7 +278,7 @@ impl Writer for Vault {
         message.into()
     }
     fn protected(&self, path: &str) -> Result<bool> {
-        Ok(sync_runtime::rules::forbidden(path, ".obsidian"))
+        Ok(sync_rules::forbidden(path, ".obsidian"))
     }
     fn decode(bytes: &Vec<u8>) -> Option<String> {
         String::from_utf8(bytes.clone()).ok()

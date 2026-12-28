@@ -44,7 +44,7 @@ export async function openRealtimeSession(
   const session = testSessionRuntime({}, app, client);
   await session.attachVault(store, "vault-1");
   onTestFinished(async () => { await session.dispose(); await store.close(); });
-  const opening = session.startAutoSync();
+  const opening = session.startTransfers();
   if (!input.closeBeforeHello) {
     await waitForSentMessage(socket, 0);
     const hello = socket.sentMessageAt(0);

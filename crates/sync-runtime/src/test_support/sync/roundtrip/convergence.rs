@@ -58,7 +58,7 @@ async fn expect_stable(devices: &[&Device], expected: &Files) {
                 .files
                 .borrow()
                 .iter()
-                .filter(|(p, _)| crate::rules::conflict_original(p).is_none())
+                .filter(|(p, _)| sync_rules::conflict_original(p).is_none())
                 .map(|(p, b)| (p.clone(), String::from_utf8(b.clone()).unwrap()))
                 .collect();
             let name = d.disk().identity.as_ref().unwrap().name;

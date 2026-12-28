@@ -1,10 +1,10 @@
 use super::{EventFile, Io};
 use crate::rules::path as valid_path;
-use crate::scheduler::Run;
+use crate::session::Run;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::dispatch::{Inspection, Kind, Rename, Source};
 use sync_runtime::local::events::{Change, Outcome};
-use sync_runtime::operations::events::{EventHost, QueuedEvent, submit};
+use sync_runtime::session::events::{EventHost, QueuedEvent, submit};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -100,7 +100,7 @@ impl EventHost for Run {
     type File = JsValue;
     async fn observe(
         &self,
-        attachment: &sync_runtime::operations::Attachment<crate::operations::Store>,
+        attachment: &sync_runtime::session::Attachment<crate::store::Store>,
         path: String,
         change: Change,
         file: Option<JsValue>,

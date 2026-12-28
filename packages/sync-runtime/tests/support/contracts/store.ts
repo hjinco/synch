@@ -42,14 +42,16 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         return rows;
       };
       const [clean] = await scan();
-      expect(clean).toMatchObject({ entryId: file.entryId, localMtime: 12.25, dirty: false });
+      expect(clean).toMatchObject({ entryId: file.entryId, localMtime: 12.25 });
+      expect(clean).not.toHaveProperty("dirty");
+      expect(clean).not.toHaveProperty("pendingStatus");
       expect(clean).not.toHaveProperty("pendingMutationId");
       expect(clean).not.toHaveProperty("pendingEncryptedMetadata");
       await queueMutation(store, { ...file, entryId: "edited", mutationId: "edit", path: "edit.md" });
       const mixed = await scan();
       expect(mixed).toHaveLength(2);
       expect(mixed.find(row => row.entryId === "edited")).toMatchObject({
-        dirty: true, pendingMutationId: "edit", pendingEncryptedMetadata: expect.any(String),
+        pendingStatus: "pending", pendingMutationId: "edit", pendingEncryptedMetadata: expect.any(String),
       });
       expect(mixed.find(row => row.entryId === file.entryId)).toMatchObject(clean);
     });

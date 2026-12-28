@@ -127,7 +127,7 @@ fn seeded_notes_match_an_uploaded_vault_on_an_independent_reader() {
         .map(|entry| (entry.path.clone(), digest(&entry.bytes(false))))
         .collect();
     let pull = |device: &Device| {
-        device.clock.run(device.drain(false)).unwrap();
+        device.clock.run(device.transfer(Request::Pull)).unwrap();
         verify(device, &expected, false).unwrap();
         let counts = device.stats().borrow();
         (
@@ -562,7 +562,7 @@ fn matching_contents_cannot_mask_extra_revisions_or_a_lost_edit() -> Result<()> 
         device.vault.put(&target.path, target.bytes(edited));
         device.clock.run(async {
             device.observe(&target.path, Change::Modify).await?;
-            device.drain(true).await
+            device.transfer(Request::Push).await
         })?;
     }
     verify(&device, &expected, false)?;

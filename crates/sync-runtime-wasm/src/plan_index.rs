@@ -163,7 +163,7 @@ impl Spill {
     }
 }
 
-impl sync_runtime::application::blocks::manifest::Scratch for Spill {
+impl sync_runtime::transfer::v3::manifest::Scratch for Spill {
     type Error = JsValue;
     type Index = PlanIndex;
     fn index(&self) -> PlanIndex {

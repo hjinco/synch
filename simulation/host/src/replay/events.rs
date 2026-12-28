@@ -9,9 +9,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
-pub use sync_runtime::scheduler::trace::File;
-use sync_runtime::scheduler::trace::Turn as Issued;
-use sync_runtime::scheduler::{Timer, trace::EntryId};
+pub use sync_runtime::driver::trace::File;
+use sync_runtime::driver::trace::Turn as Issued;
+use sync_runtime::driver::{Timer, trace::EntryId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -124,8 +124,8 @@ pub enum Report {
 }
 
 impl Event {
-    pub(crate) fn sync(peer: u64, event: sync_runtime::application::Event<'_>) -> Self {
-        use sync_runtime::application::{Event::*, Source};
+    pub(crate) fn sync(peer: u64, event: sync_runtime::runtime::Event<'_>) -> Self {
+        use sync_runtime::runtime::{Event::*, Source};
         let (source, step) = match event {
             SyncStarted { source } => (source, Report::Started),
             SyncCompleted { source } => (source, Report::Completed),

@@ -81,13 +81,13 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     this.fileRules = { ...this.fileRules, ...changes };
     this.runtime.invalidateDeviceFileRules();
   }
-  async connect() { await this.runtime.startAutoSync(); }
+  async connect() { await this.runtime.startTransfers(); }
   async disconnect() {
     await this.runtime.drain();
-    this.runtime.stopAutoSync();
+    this.runtime.stopTransfers();
   }
   async sync() {
-    await this.runtime.syncNow();
+    await this.runtime.transferNow();
     await this.runtime.drain();
     if (this.errors.length) throw new AggregateError(this.errors, `${this.name}: sync failed`);
   }

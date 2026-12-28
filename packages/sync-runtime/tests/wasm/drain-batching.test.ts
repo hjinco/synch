@@ -31,7 +31,7 @@ describe("Push drain: batching", () => {
     expect(await store.getCursor()).toBe(0);
     cursor = 2;
     errors.length = 0;
-    await runtime.syncNow();
+    await runtime.transferNow();
     expect(errors).toEqual([]);
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getCursor()).toBe(2);

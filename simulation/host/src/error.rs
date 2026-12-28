@@ -1,7 +1,7 @@
 //! Only the source of a failure may mark it as an expected race or fault.
 //! In particular, host diagnostics and server replies can have identical text.
 use std::fmt;
-use sync_runtime::{application::blocks::TransferChange, local::events::Unresolved};
+use sync_runtime::{local::events::Unresolved, transfer::v3::TransferChange};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -82,7 +82,7 @@ impl From<sync_vault_store::Invalid> for Error {
 mod tests {
     use super::*;
     use crate::Device;
-    use sync_runtime::application::blocks::Host;
+    use sync_runtime::transfer::v3::Network;
 
     #[test]
     fn only_a_remote_response_carries_a_server_code() {

@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::{install::capture_source, replay::merge_io, *};
 use crate::{
-    coordinator::{self, Coordinator},
+    execution::coordinator::{self, Coordinator},
     test_support::Memory,
 };
 use sync_vault_store::{Plan, Tables};
@@ -189,7 +189,7 @@ impl sync_vault_io::VaultContent for Fake {
     }
 }
 impl WriteGuard<Error> for Fake {
-    fn write_check(&self) -> crate::coordinator::Check<'_, Error> {
+    fn write_check(&self) -> crate::execution::coordinator::Check<'_, Error> {
         &|_| Ok(())
     }
     fn invalid(message: &str) -> Error {
@@ -1155,11 +1155,11 @@ fn hash_and_capture_charge_the_existing_reservation_before_reading() {
 #[test]
 fn merge_commit_rechecks_the_attachment_between_store_writes() {
     struct Store<'a> {
-        check: crate::coordinator::Check<'a, Error>,
+        check: crate::execution::coordinator::Check<'a, Error>,
         writes: &'a Cell<usize>,
     }
     impl WriteGuard<Error> for Store<'_> {
-        fn write_check(&self) -> crate::coordinator::Check<'_, Error> {
+        fn write_check(&self) -> crate::execution::coordinator::Check<'_, Error> {
             self.check
         }
         fn invalid(message: &str) -> Error {

@@ -14,7 +14,7 @@ pub trait Hash {
     async fn hash_held(
         &self,
         bytes: Self::Bytes,
-        _hold: crate::memory::Hold,
+        _hold: sync_resources::memory::Hold,
     ) -> Result<(String, Self::Bytes), Self::Error> {
         self.hash(bytes).await
     }
@@ -27,7 +27,7 @@ pub trait Read: Hash {
     async fn read_held(
         &self,
         path: &str,
-        _hold: crate::memory::Hold,
+        _hold: sync_resources::memory::Hold,
     ) -> Result<Self::Bytes, Self::Error> {
         self.read(path).await
     }

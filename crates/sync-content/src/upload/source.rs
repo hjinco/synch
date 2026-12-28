@@ -1,11 +1,9 @@
 //! Every attempt rechecks the live source. Hosts may compute the digest
 //! while reading when the upload already has its ciphertext.
 use super::Host;
-use crate::{
-    blob::{LogicalBytes, WholeV2Sizes},
-    memory::Reservation,
-};
+use crate::blob::{LogicalBytes, WholeV2Sizes};
 use sync_platform::Bytes;
+use sync_resources::memory::Reservation;
 
 pub struct ContentSource<'a, R> {
     /// Invoked once after read admission. The reader checks file identity during I/O.

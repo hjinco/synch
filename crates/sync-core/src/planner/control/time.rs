@@ -12,6 +12,15 @@ pub enum Timer {
     Reconnect,
 }
 
+/// Repeating polls and one-shot sync timers can fire in either order.
+/// Only an armed deadline or a completed, still-current scan may cover a poll.
+/// This hint never fires a timer or changes either deadline.
+pub fn periodic_covers_poll(now: f64, due: Option<f64>, last_scan: Option<f64>) -> bool {
+    const JITTER_MS: f64 = 250.;
+    due.is_some_and(|due| (due - now).abs() <= JITTER_MS)
+        || last_scan.is_some_and(|started| (0.0..=JITTER_MS).contains(&(now - started)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Alarm {
     id: u64,

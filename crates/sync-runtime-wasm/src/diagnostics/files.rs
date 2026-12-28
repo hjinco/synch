@@ -3,8 +3,8 @@ use crate::platform::Primitives;
 use js_sys::Promise;
 use serde::Serialize;
 use std::rc::Rc;
+use sync_diagnostics::files::{self, FileEvent, FileStatus};
 use sync_resources::transfer::Direction;
-use sync_runtime::diagnostics::files::{self, FileEvent, FileStatus};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 

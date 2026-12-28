@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, future::poll_fn, task::Poll, time::Instant};
 use sync_runtime::local::events::Change;
 use sync_simulation_host::{
-    BodyTraffic, Config as HostConfig, Device, RemoteKind, Result, Simulation, admission, digest,
+    BodyTraffic, Config as HostConfig, Device, RemoteKind, Request, Result, Simulation, admission,
+    digest,
 };
 
 use sync_simulation_host::scenario::{
@@ -54,7 +55,7 @@ fn seed(device: &Device, entries: &[Entry]) -> Result<()> {
     populate(device, entries);
     device.clock.run(async {
         device.scan().await?;
-        device.drain(true).await
+        device.transfer(Request::Push).await
     })
 }
 
@@ -128,7 +129,7 @@ fn prepare(input: &Input, simulation: &Simulation) -> Result<(Device, Option<Dev
                 writer.vault.put(&entry.path, entry.bytes(true));
                 writer.clock.run(async {
                     writer.observe(&entry.path, Change::Modify).await?;
-                    writer.drain(true).await
+                    writer.transfer(Request::Push).await
                 })?;
             } else if config.workload.uploads() {
                 verifier = Some(simulation.replica(&device)?);
@@ -169,7 +170,7 @@ async fn save(device: &Device, entry: &Entry) -> Result<()> {
 }
 
 async fn attachment_save(device: &Device, note: &Entry) -> Result<()> {
-    let mut push = Box::pin(device.drain(true));
+    let mut push = Box::pin(device.transfer(Request::Push));
     // Observe the first binary PUT while it is outstanding. Do not rely on
     // a timer or the file completion callback, both can miss the transfer.
     poll_fn(|cx| {
@@ -209,7 +210,7 @@ async fn priority(device: &Device, entries: &[Entry], count: usize) -> Result<()
         }
         Ok::<_, sync_simulation_host::Error>(())
     };
-    futures_util::future::try_join(device.drain(true), saves).await?;
+    futures_util::future::try_join(device.transfer(Request::Push), saves).await?;
     finish_saves(device).await
 }
 
@@ -218,7 +219,7 @@ async fn priority(device: &Device, entries: &[Entry], count: usize) -> Result<()
 // that turn once inside the measurement, never during verification.
 async fn finish_saves(device: &Device) -> Result<()> {
     if !device.stats().borrow().edits.is_empty() {
-        device.drain(true).await?;
+        device.transfer(Request::Push).await?;
     }
     Ok(())
 }
@@ -227,7 +228,7 @@ async fn interrupt(device: &Device, target: usize) -> Result<()> {
     // A stop can drop callbacks for files already written by a batch.
     // Count successful creates across both sessions.
     device.stats().borrow_mut().track_creates = true;
-    let mut pull = Box::pin(device.drain(false));
+    let mut pull = Box::pin(device.transfer(Request::Pull));
     poll_fn(|cx| {
         if let Poll::Ready(result) = pull.as_mut().poll(cx) {
             return Poll::Ready(result.and(Err("Pull finished before interruption".into())));
@@ -262,8 +263,8 @@ async fn measure(
                     return Err("Unexpected scan result".into());
                 }
             }
-            Action::Pull => device.drain(false).await?,
-            Action::Push => device.drain(true).await?,
+            Action::Pull => device.transfer(Request::Pull).await?,
+            Action::Push => device.transfer(Request::Push).await?,
             Action::PriorityPush if recipe.trigger == Some(Trigger::FirstUpload) => {
                 attachment_save(device, &entries[1]).await?
             }
@@ -558,7 +559,7 @@ fn execute_once(
                 Some(reader) => reader,
                 None => simulation.join()?,
             };
-            reader.clock.run(reader.drain(false))?;
+            reader.clock.run(reader.transfer(Request::Pull))?;
             verify(&reader, &expected, false)?;
         }
     }

@@ -36,7 +36,7 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
     closed = true;
     try {
       try { await device.close(); } finally { await content.dispose(); }
-      expect(device.runtime.hasInFlightSyncWork()).toBe(false);
+      expect(device.runtime.hasInFlightSync()).toBe(false);
       await expect.poll(() => device.network.controls.outstanding).toBe(0);
       await expect.poll(() => (budget as typeof budget & { isIdle(): boolean }).isIdle()).toBe(true);
     } finally { budget.dispose(); }

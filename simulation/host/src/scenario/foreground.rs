@@ -1,7 +1,7 @@
 //! The source is already synced. Modify the first installed note on another
 //! device while its initial pull is still in flight. Publish exactly once.
 use super::{Action, Entry, Trigger, Workload};
-use crate::{Device, Result, digest};
+use crate::{Device, Request, Result, digest};
 use std::{collections::BTreeMap, future::poll_fn, task::Poll};
 use sync_runtime::local::events::Change;
 
@@ -22,7 +22,7 @@ impl InitialEdit {
         }
         source.clock.run(async {
             source.scan().await?;
-            source.drain(true).await
+            source.transfer(Request::Push).await
         })?;
         source.verify_synced(&Workload::InitialPull.expected(entries, None)?)?;
         Ok(Self {
@@ -39,7 +39,7 @@ impl InitialEdit {
         {
             return Err("Unsupported foreground schedule".into());
         }
-        let mut pull = Box::pin(client.drain(false));
+        let mut pull = Box::pin(client.transfer(Request::Pull));
         let (path, installed) = poll_fn(|cx| {
             if let Poll::Ready(result) = pull.as_mut().poll(cx) {
                 return Poll::Ready(result.and(Err("Initial pull missed the edit trigger".into())));
@@ -65,7 +65,7 @@ impl InitialEdit {
         client.vault.put(&path, entries[target].bytes(true));
         let edit = client.observe(&path, Change::Modify);
         futures_util::future::try_join(pull, edit).await?;
-        client.drain(true).await?;
+        client.transfer(Request::Push).await?;
         Ok(target)
     }
 
@@ -74,7 +74,7 @@ impl InitialEdit {
     pub fn verify(&self, client: &Device, entries: &[Entry], target: usize) -> Result<()> {
         let expected = Workload::InitialEdit.expected(entries, Some(target))?;
         self.check(client, &expected)?;
-        self.source.clock.run(self.source.drain(false))?;
+        self.source.clock.run(self.source.transfer(Request::Pull))?;
         self.check(&self.source, &expected)
     }
 

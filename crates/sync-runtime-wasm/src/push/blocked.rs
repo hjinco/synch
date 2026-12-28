@@ -1,5 +1,5 @@
-use crate::{operations::SyncRuntime, store::Tables};
-use sync_runtime::push::blocked;
+use crate::{runtime::SyncRuntime, store::Tables};
+use sync_runtime::transfer::v2::push::blocked;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

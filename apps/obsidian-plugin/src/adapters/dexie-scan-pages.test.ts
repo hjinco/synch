@@ -25,9 +25,9 @@ function records(length: number) {
 
 function pending(entryId: string): EntryRecord {
   return {
-    ...clean(entryId), dirty: true, pendingMutationId: "mutation-" + entryId,
-    pendingOp: "upsert", pendingStatus: "pending", pendingBaseRevision: 1,
-    pendingBaseBlobId: entryId, pendingBaseHash: "hash", pendingBlobId: "upload-" + entryId,
+    ...clean(entryId), pendingMutationId: "mutation-" + entryId,
+    pendingOp: "upsert", pendingStatus: "pending", baseRevision: 1,
+    baseBlobId: entryId, baseHash: "hash", pendingBlobId: "upload-" + entryId,
     pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-" + entryId, pendingCreatedAt: 2.25,
   };
 }
@@ -120,7 +120,7 @@ describe("Dexie pending pages", () => {
     const store = await createDexieSyncStore(plugin);
     onTestFinished(() => store.close());
     const owners = async (hash: string | null) => {
-      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]);
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { path: "new.md", oldPath: null, hash } } }]);
       return rows.map(row => row.entryId);
     };
     expect(await owners(null)).toEqual(["moved", "copy", "deleted"]);
@@ -133,6 +133,38 @@ describe("Dexie pending pages", () => {
     expect(await owners("next-hash")).toEqual(["same"]);
     const [full] = await store.readEntries([{ pending: { limit: null, exclude: [] } }]);
     expect(full.map(row => row.entryId)).toEqual(["same", "unrelated"]);
+  });
+
+  it("reads only matching v3 deletes and keeps legacy deletes across rewrites", async () => {
+    const { store } = await fixture(0);
+    const pendingV3 = { metadataKeyVersion: 1, contentKeyVersion: null, length: null, contentRef: null };
+    const deletion = (id: string): EntryRecord => ({
+      ...pending(id), pendingV3, basePath: id + ".md", pendingOp: "delete",
+      pendingBlobId: null, pendingHash: null, localDeleted: true, localPathKey: null,
+    });
+    const write = (put: EntryRecord[]) => store.transactEntries({ op: "reconcile", entries: [], blobs: [] }, () => ({
+      put, remove: [], blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    await write([
+      ...records(256).map(row => deletion(row.entryId)),
+      { ...deletion("legacy"), pendingV3: undefined, basePath: null },
+      { ...deletion("blocked"), basePath: "0001.md", pendingStatus: "blocked", pendingBlockedReason: "incompatible_path" },
+    ]);
+    const owners = async (oldPath: string | null) => {
+      const event = { path: "0007.md", oldPath, hash: null };
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event } }]);
+      return rows.map(row => row.entryId);
+    };
+    const reads = vi.spyOn(IDBIndex.prototype, "getAll");
+    try {
+      expect(await owners("0001.md")).toEqual(["0001", "0007", "legacy"]);
+      expect(reads.mock.results.reduce((n, read) => read.type === "return" ? n + read.value.result.length : n, 0)).toBe(3);
+    } finally {
+      reads.mockRestore();
+    }
+    await write([deletion("legacy"), clean("0007")]);
+    expect(await owners(null)).toEqual([]);
+    expect(await owners("0001.md")).toEqual(["0001"]);
   });
 
   it("preserves creation order across skipped IDs, ties and short tails", async () => {
@@ -166,6 +198,67 @@ describe("Dexie pending pages", () => {
 });
 
 describe("Dexie reconcile pages", () => {
+  it("skips page lookups when a decision does not write entries", async () => {
+    const { db, store } = await fixture(500);
+    await scan(store);
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    try {
+      const request = { op: "reconcile", entries: [], blobs: [] };
+      expect(await store.transactEntries(request, () => null)).toBe(false);
+      expect(await store.transactEntries(request, () => ({
+        remove: [], put: [], blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+      }))).toBe(true);
+      expect(reads).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await db.scanPages.count()).toBe(1);
+  });
+
+  it("reads only the candidate page key and its neighbors for a single edit", async () => {
+    const { db, store } = await fixture(2000);
+    const expected = await scan(store);
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    try {
+      await upsert(store, "0650", "changed.md");
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(reads.mock.results[0].value).toHaveProperty("result", [["0999", "0499"], ["1499", "0999"]]);
+      expect(reads.mock.results[1].value).toHaveProperty("result", [["0499", 0]]);
+      reads.mockClear();
+      await upsert(store, "0650", "again.md");
+      expect(reads).toHaveBeenCalledOnce();
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await db.scanPages.toCollection().primaryKeys()).toEqual([
+      ["0499", 0], ["1499", "0999"], ["1999", "1499"],
+    ]);
+    expected[650] = "again.md";
+    expect(await scan(store)).toEqual(expected);
+  });
+
+  it("deduplicates moved IDs and bounds requests for a large batch", async () => {
+    const { db, store } = await fixture(2000);
+    await scan(store);
+    const replace = (ids: string[]) => store.transactEntries({ op: "reconcile", entries: [], blobs: [] }, () => ({
+      remove: ids, put: ids.map(id => clean(id, "new-" + id + ".md")),
+      blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    try {
+      await replace(["0498", "0499", "0500"]);
+      // A remove and put for one ID share the same two directional reads.
+      expect(reads).toHaveBeenCalledTimes(6);
+      reads.mockClear();
+      await replace(["0501", "0510", "0600", "0750", "0999", "1500", "1999"]);
+      expect(reads).toHaveBeenCalledOnce();
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await db.scanPages.toCollection().primaryKeys()).toEqual([["1499", "0999"]]);
+    expect(await scan(store)).toEqual((await db.entries.toArray()).map(row => row.localPath));
+  });
+
   it("upgrades a v7 vault with the existing checkpoint, progress and entries", async () => {
     const plugin = createPlugin();
     const old = legacyDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)), 7);
@@ -274,8 +367,8 @@ describe("Dexie reconcile pages", () => {
       const rows = await scanRows(reader);
       expect(rows.map(row => Array.isArray(row) ? row[0] : row.entryId)).toEqual(expected);
       expect(rows[0]).toMatchObject({
-        dirty: true, pendingMutationId: "mutation-0000", pendingStatus: "pending", pendingOp: "upsert",
-        pendingBaseRevision: 1, pendingBaseBlobId: "0000", pendingBaseHash: "hash",
+        pendingMutationId: "mutation-0000", pendingStatus: "pending", pendingOp: "upsert",
+        baseRevision: 1, baseBlobId: "0000", baseHash: "hash",
         pendingBlobId: "upload-0000", pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-0000",
         pendingCreatedAt: 2.25,
       });
@@ -450,6 +543,33 @@ describe("Dexie reconcile pages", () => {
     await db.scanPages.put({ ...page!, last: "0420" });
     await upsert(store, "0042", "changed.md");
     expect((await scan(store))[42]).toBe("changed.md");
+    expect(await db.scanPages.count()).toBe(2);
+  });
+
+  it("does not revive an older overlapping tail when invalidating the newer one", async () => {
+    const { db, store } = await fixture(800);
+    await scan(store);
+    const older = await db.scanPages.get(["0799", "0499"]);
+    await upsert(store, "0700", "new.md");
+    await db.entries.bulkPut(records(1000).slice(800));
+    expect((await scan(store))[700]).toBe("new.md");
+    // Both tails have valid checksums. Only their overlap reveals the stale copy.
+    await db.scanPages.put(older!);
+    await upsert(store, "0999", "latest.md");
+    const snapshot = await scan(store);
+    expect(snapshot[700]).toBe("new.md");
+    expect(snapshot[999]).toBe("latest.md");
+  });
+
+  it("detects overlaps beyond a write's lookup window before reusing pages", async () => {
+    const { db, store } = await fixture(1000);
+    const expected = await scan(store);
+    const page = await db.scanPages.get(["0499", 0]);
+    // These two keys look disjoint, but both mask the original first page.
+    await db.scanPages.bulkPut([{ ...page!, last: "0100" }, { ...page!, after: "0100", last: "0200" }]);
+    await upsert(store, "0042", "changed.md");
+    expected[42] = "changed.md";
+    expect(await scan(store)).toEqual(expected);
     expect(await db.scanPages.count()).toBe(2);
   });
 

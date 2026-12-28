@@ -4,7 +4,7 @@ use crate::local::{decode, encode};
 use crate::connection::{Events, Signal};
 use js_sys::{Error, Function, Object, Reflect};
 use std::rc::Rc;
-use sync_runtime::realtime::{
+use sync_protocol::realtime::{
     Deployment, DeploymentState, Fault, Input, Notification, Request, Subscription, Ticket,
     channel::{Channel, Host},
 };
@@ -136,7 +136,7 @@ impl Host for Live {
         cancel.call0(&JsValue::UNDEFINED).map(drop)
     }
     fn encode_v3(
-        batch: &[sync_runtime::realtime::V3Mutation<'_>],
+        batch: &[sync_protocol::realtime::V3Mutation<'_>],
     ) -> std::result::Result<Self::Body, Self::Error> {
         encode(batch)
     }

@@ -130,9 +130,10 @@ it("keeps a note moving when the manifest journal runs out of space", async () =
   fault.mockRestore();
   peer.check();
   const [rows] = await store.readEntries(["all"]);
+  expect(rows.find(row => row.localPath === "note.md")?.pendingStatus).toBeUndefined();
   expect(rows).toEqual(expect.arrayContaining([
-    expect.objectContaining({ localPath: "fits.png", dirty: true }),
-    expect.objectContaining({ localPath: "note.md", dirty: false, baseRevision: 1 }),
+    expect.objectContaining({ localPath: "fits.png", pendingStatus: "pending" }),
+    expect.objectContaining({ localPath: "note.md", baseRevision: 1 }),
   ]));
   expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
   expect(await store.listDirtyEntries(10)).toEqual([]);
@@ -158,7 +159,7 @@ it("persists an unsent attempt before the Wasm snapshot and replans a later save
   interrupt.mockRestore();
   const [[attempt]] = await store.readEntries(["all"]);
   expect(attempt).toMatchObject({
-    localPath: path, dirty: true, baseRevision: 0, pendingHash: digest(bytes),
+    localPath: path, pendingStatus: "pending", baseRevision: 0, pendingHash: digest(bytes),
     queuedBlockMutationId: attempt.pendingMutationId,
     v3UploadAttempt: { operation: attempt.pendingMutationId, partition: 1 },
   });
@@ -170,7 +171,8 @@ it("persists an unsent attempt before the Wasm snapshot and replans a later save
   const next = await wasm(baseUrl, remote, vault, store);
   expect((await next.device.runtime.syncOnce(undefined)).complete, String(next.device.errors)).toBe(true);
   const [[synced]] = await store.readEntries(["all"]);
-  expect(synced).toMatchObject({ baseRevision: 1, baseHash: digest(changed), dirty: false });
+  expect(synced.pendingStatus).toBeUndefined();
+  expect(synced).toMatchObject({ baseRevision: 1, baseHash: digest(changed) });
   expect(synced).not.toHaveProperty("v3UploadAttempt");
   next.check();
   const receiver = await wasm(baseUrl, remote);

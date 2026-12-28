@@ -1,11 +1,11 @@
-use sync_runtime::coordinator::{Coordinator, Store};
+use sync_runtime::execution::coordinator::{Coordinator, Store};
 use sync_vault_store as store;
 use wasm_bindgen::prelude::*;
 
-use crate::{connection::Io as Host, operations::Store as SyncStore};
+use crate::{connection::Io as Host, store::Store as SyncStore};
 use js_sys::{Object, WeakMap};
 use std::cell::RefCell;
-use sync_runtime::coordinator::Coordinators;
+use sync_runtime::execution::coordinator::Coordinators;
 
 thread_local! {
     // An opaque token preserves JS object identity without rooting the store in Wasm.

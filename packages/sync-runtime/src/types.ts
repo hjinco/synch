@@ -1,10 +1,5 @@
 export type SyncStopScope = "auto-sync" | "all-sessions";
 
-export interface PurgeDeletedEntryPayload {
-  entryId: string;
-  revision: number;
-}
-
 export interface EntryVersionPageCursor {
   capturedAt: number;
   versionId: string;
@@ -41,37 +36,34 @@ export interface SyncDeletedEntriesPage {
   nextBefore: DeletedEntryPageCursor | null;
 }
 
-export interface SyncDeletedEntry {
+export interface DeletedEntryRef {
   entryId: string;
-  path: string;
   revision: number;
+}
+
+export interface SyncDeletedEntry extends DeletedEntryRef {
+  path: string;
   deletedAt: number;
 }
 
 export interface SyncDeletedEntriesRestoreResult {
   restored: number;
-  failures: SyncDeletedEntryRestoreFailure[];
+  failures: DeletedEntryFailure[];
 }
 
-export interface SyncDeletedEntryRestoreFailure {
+export interface DeletedEntryFailure {
   entryId: string;
   message: string;
 }
 
 export interface SyncDeletedEntriesPurgeResult {
   purged: number;
-  failures: SyncDeletedEntryPurgeFailure[];
+  failures: DeletedEntryFailure[];
 }
 
-export interface SyncDeletedEntryPurgeFailure {
-  entryId: string;
-  message: string;
-}
-
-export type RestorableEntry = {
-  entryId: string;
-  revision: number;
-};
+// The generated Wasm declarations use operation-specific names.
+export type RestorableEntry = DeletedEntryRef;
+export type PurgeDeletedEntryPayload = DeletedEntryRef;
 
 export type SyncEntryVersionPreview =
   | {

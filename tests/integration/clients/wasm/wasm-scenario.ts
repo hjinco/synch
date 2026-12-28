@@ -37,7 +37,7 @@ function wasmDevice(world: SyncWorld, device: Device): TestDevice {
     rename: (from, to) => rename(from, to, true),
     remove: path => remove(path, true),
     reopen,
-    async manualSync() { await peer.runtime.syncFiles(); },
+    async manualSync() { await peer.runtime.syncNow(); },
     transfers: {
       async publish() { expect((await syncOnce()).complete).toBe(true); },
       async duringCommit(save) {

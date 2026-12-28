@@ -1,6 +1,7 @@
-use crate::Result;
+use crate::{Error, Result};
 use rusqlite::{Connection, Row, params};
-use sync_runtime::{Operation, reconcile::Entry};
+use sync_content::Operation;
+use sync_runtime::local::reconcile::Entry;
 use sync_vault_store::{Lookup, Record, RevisionInfo, Status};
 
 // Both queries select this prefix in the order consumed by read_scan_fields.
@@ -10,9 +11,9 @@ macro_rules! scan_columns {
     remote_blob_id, remote_hash, remote_deleted, remote_updated_at,
     local_known, local_path, local_blob_id, local_hash,
     local_deleted, local_updated_at, local_mtime, local_size,
-    dirty, pending_mutation_id, pending_op, pending_status,
-    pending_base_revision, pending_blob_id, pending_hash, pending_encrypted_metadata,
-    pending_created_at, remote_v3, local_v3, pending_v3, pending_base_v3, pending_base_blob_id, pending_base_hash"
+    pending_mutation_id, pending_op, pending_status,
+    pending_blob_id, pending_hash, pending_encrypted_metadata, pending_created_at,
+    remote_v3, local_v3, pending_v3"
     };
 }
 
@@ -35,26 +36,40 @@ macro_rules! select_record {
 // without making the index build fail when opening an older replica.
 macro_rules! pending_recovery {
     () => {
-        "pending_status='pending' AND (pending_op='delete' OR
+        "pending_status='pending' AND ((pending_op='delete' AND pending_v3 IS NULL) OR
          CASE WHEN json_valid(extra) THEN json_type(extra,'$.v3Displacement')
               ELSE extra END IS NOT NULL)"
     };
 }
 
+macro_rules! pending_path_delete {
+    () => {
+        "pending_status='pending' AND pending_op='delete' AND pending_v3 IS NOT NULL"
+    };
+}
+
 pub(super) const WATCH_INDEXES: &str = concat!(
-    "CREATE INDEX IF NOT EXISTS pending_recovery ON entries(pending_status,id) WHERE ",
+    "CREATE INDEX IF NOT EXISTS pending_fallback ON entries(pending_status,id) WHERE ",
     pending_recovery!(),
+    ";
+    CREATE INDEX IF NOT EXISTS pending_delete_path ON entries(base_path,id) WHERE ",
+    pending_path_delete!(),
     ";
     CREATE INDEX IF NOT EXISTS pending_content ON entries(pending_hash,id)
     WHERE pending_status='pending' AND pending_hash IS NOT NULL;"
 );
 
-// Fetch only the matching IDs from each index. A single OR over all three
-// conditions would walk pending_queue in creation order for every event.
+// Use separate equality searches for both paths. With IN (?2, ?3),
+// SQLite can prefer walking pending_queue over the partial path index.
 const PENDING_OWNERS: &str = select_record!(concat!(
     "WHERE id IN (SELECT id FROM entries WHERE ",
     pending_recovery!(),
-    " UNION SELECT id FROM entries WHERE pending_status='pending' AND pending_hash=?)
+    " UNION SELECT id FROM entries WHERE ",
+    pending_path_delete!(),
+    " AND base_path=?2 UNION SELECT id FROM entries WHERE ",
+    pending_path_delete!(),
+    " AND base_path=?3
+      UNION SELECT id FROM entries WHERE pending_status='pending' AND pending_hash=?1)
     ORDER BY pending_created_at, id"
 ));
 
@@ -62,10 +77,19 @@ pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
     let mut stmt = db.prepare_cached(concat!(
         "SELECT ",
         scan_columns!(),
-        ", base_v3 IS NOT NULL AS base_is_v3 FROM entries ORDER BY id"
+        ", base_v3 IS NOT NULL AS base_is_v3,
+        CASE WHEN pending_status IS NOT NULL THEN base_revision END AS base_revision,
+        CASE WHEN pending_status IS NOT NULL THEN base_v3 END AS base_v3,
+        CASE WHEN pending_status IS NOT NULL THEN base_blob_id END AS base_blob_id,
+        CASE WHEN pending_status IS NOT NULL THEN base_hash END AS base_hash,
+        CASE WHEN pending_status IS NOT NULL THEN base_deleted END AS base_deleted
+        FROM entries ORDER BY id"
     ))?;
     let rows = stmt.query_map([], |row| {
-        let record = read_scan_fields(row)?;
+        let mut record = read_scan_fields(row)?;
+        if record.is_dirty() {
+            read_base(row, &mut record)?;
+        }
         record
             .validate_v3()
             .map_err(|e| conversion_error(row, "id", e.0.into()))?;
@@ -96,9 +120,8 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
         local_updated_at: row.get(13)?,
         local_mtime: row.get(14)?,
         local_size: row.get(15)?,
-        dirty: row.get(16)?,
-        pending_mutation_id: row.get(17)?,
-        pending_op: match row.get::<_, Option<String>>(18)?.as_deref() {
+        pending_mutation_id: row.get(16)?,
+        pending_op: match row.get::<_, Option<String>>(17)?.as_deref() {
             None => None,
             Some("upsert") => Some(Operation::Upsert),
             Some("delete") => Some(Operation::Delete),
@@ -110,7 +133,7 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
                 ));
             }
         },
-        pending_status: match row.get::<_, Option<String>>(19)?.as_deref() {
+        pending_status: match row.get::<_, Option<String>>(18)?.as_deref() {
             None => None,
             Some("pending") => Some(Status::Pending),
             Some("blocked") => Some(Status::Blocked),
@@ -122,19 +145,24 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
                 ));
             }
         },
-        pending_base_revision: row.get(20)?,
-        pending_blob_id: row.get(21)?,
-        pending_hash: row.get(22)?,
-        pending_encrypted_metadata: row.get(23)?,
-        pending_created_at: row.get(24)?,
-        remote_v3: revision_info(row, 25)?,
-        local_v3: revision_info(row, 26)?,
-        pending_v3: revision_info(row, 27)?,
-        pending_base_v3: revision_info(row, 28)?,
-        pending_base_blob_id: row.get(29)?,
-        pending_base_hash: row.get(30)?,
+        pending_blob_id: row.get(19)?,
+        pending_hash: row.get(20)?,
+        pending_encrypted_metadata: row.get(21)?,
+        pending_created_at: row.get(22)?,
+        remote_v3: revision_info(row, 23)?,
+        local_v3: revision_info(row, 24)?,
+        pending_v3: revision_info(row, 25)?,
         ..Record::default()
     })
+}
+
+fn read_base(row: &Row<'_>, record: &mut Record) -> rusqlite::Result<()> {
+    record.base_revision = row.get("base_revision")?;
+    record.base_blob_id = row.get("base_blob_id")?;
+    record.base_hash = row.get("base_hash")?;
+    record.base_deleted = row.get("base_deleted")?;
+    record.base_v3 = revision_info(row, row.as_ref().column_index("base_v3")?)?;
+    Ok(())
 }
 
 fn revision_info(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Box<RevisionInfo>>> {
@@ -165,14 +193,11 @@ fn conversion_error(
 }
 
 fn read_record(row: &Row<'_>) -> rusqlite::Result<Record> {
+    let mut record = read_scan_fields(row)?;
+    read_base(row, &mut record)?;
     Ok(Record {
         base_path: row.get("base_path")?,
-        base_revision: row.get("base_revision")?,
-        base_blob_id: row.get("base_blob_id")?,
-        base_hash: row.get("base_hash")?,
-        base_deleted: row.get("base_deleted")?,
         pending_blocked_reason: row.get("pending_blocked_reason")?,
-        base_v3: revision_info(row, row.as_ref().column_index("base_v3")?)?,
         remote_path_key: row.get("remote_path_key")?,
         local_path_key: row.get("local_path_key")?,
         extra: row
@@ -182,7 +207,7 @@ fn read_record(row: &Row<'_>) -> rusqlite::Result<Record> {
             })
             .transpose()?
             .unwrap_or_default(),
-        ..read_scan_fields(row)?
+        ..record
     })
 }
 
@@ -211,7 +236,14 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
                 limit: None,
                 exclude,
                 event: Some(event),
-            } if exclude.is_empty() => (PENDING_OWNERS, vec![event.hash.clone().into()]),
+            } if exclude.is_empty() => (
+                PENDING_OWNERS,
+                vec![
+                    event.hash.clone().into(),
+                    event.path.clone().into(),
+                    event.old_path.clone().into(),
+                ],
+            ),
             Lookup::Pending { limit, exclude, .. } => (
                 select_record!(
                     "WHERE pending_status='pending'
@@ -242,6 +274,9 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
 pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
     let mut statement = db.prepare_cached(include_str!("upsert.sql"))?;
     for r in records {
+        if r.is_dirty() && !r.has_pending() {
+            return Err(Error::Local("Incomplete native pending edit".into()));
+        }
         let extra = (!r.extra.is_empty())
             .then(|| serde_json::to_string(&r.extra))
             .transpose()?;
@@ -275,14 +310,10 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             r.local_updated_at,
             r.local_mtime,
             r.local_size,
-            r.dirty,
             r.pending_mutation_id,
             op,
             status,
             r.pending_blocked_reason,
-            r.pending_base_revision,
-            r.pending_base_blob_id,
-            r.pending_base_hash,
             r.pending_blob_id,
             r.pending_hash,
             r.pending_encrypted_metadata,
@@ -297,10 +328,6 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             r.base_v3.as_ref().map(serde_json::to_string).transpose()?,
             r.local_v3.as_ref().map(serde_json::to_string).transpose()?,
             r.pending_v3
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?,
-            r.pending_base_v3
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,

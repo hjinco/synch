@@ -1,10 +1,12 @@
 //! Browser clock, task scheduling and JavaScript exception identity.
+mod session;
+
 use crate::{
     platform::{Transfer, get},
     push::PushHost,
 };
 use js_sys::Error;
-use sync_content::transfer::UploadFailure;
+use sync_protocol::transport::v2::UploadFailure;
 use sync_resources::transfer;
 use wasm_bindgen::prelude::*;
 
@@ -43,7 +45,7 @@ impl PushHost {
 
 #[derive(Clone)]
 pub(crate) struct Browser;
-pub(crate) type Downloads = sync_runtime::application::Downloads<Browser>;
+pub(crate) type Downloads = sync_runtime::transfer::v2::Downloads<Browser>;
 
 impl sync_platform::Executor for Browser {
     fn now(&self) -> f64 {

@@ -12,7 +12,7 @@ import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
-import type { SyncChangeSourceContext } from "@synch/sync-runtime";
+import type { SyncChangeSourceContext, SyncRuntimeDeps } from "@synch/sync-runtime";
 
 export const CONFIG_DIR = ".obsidian";
 
@@ -74,6 +74,26 @@ export function testPlatform(
     setSyncStatus: () => {},
     setStorageStatus: () => {},
     ...overrides,
+  };
+}
+
+export function testRuntimeDeps(): SyncRuntimeDeps {
+  const {
+    getApiBaseUrl, getSyncToken, authorizedRequests,
+    readDeployment, confirmDeployment,
+    vaultAdapter, vaultConfigSource, changeSource, getConfigDir,
+    getRemoteVaultKey, hasActiveRemoteVaultSession,
+    getSyncFileRules, getVaultConfigSyncRules, diagnostics,
+    onSyncError, notifySyncConflict, notifyRollbackDetected, setSyncProgress, setSyncStatus, setStorageStatus,
+  } = testPlatform();
+  return {
+    access: { getApiBaseUrl, getSyncToken, authorizedRequests },
+    connection: { readDeployment, confirmDeployment },
+    vault: { vaultAdapter, vaultConfigSource, changeSource, getConfigDir },
+    session: { getRemoteVaultKey, hasActiveRemoteVaultSession, getSyncIntervalMs: () => 0, canSync: () => true },
+    rules: { getSyncFileRules, getVaultConfigSyncRules },
+    diagnostics,
+    events: { onSyncError, notifySyncConflict, notifyRollbackDetected, setSyncProgress, setSyncStatus, setStorageStatus },
   };
 }
 

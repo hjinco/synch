@@ -37,7 +37,7 @@
     "sync:api-lockfile": "bun --no-env-file ./scripts/sync-api-lockfile.mjs",
     "check:api-lockfile": "bun --no-env-file ./scripts/sync-api-lockfile.mjs --check",
     "test": "pnpm -r --parallel --if-present --filter \"!@synch/api\" run test",
-    "test:integration": "pnpm test:integration:runtime && pnpm test:integration:wasm && pnpm test:integration:cli && pnpm -C tests integration:obsidian && pnpm -C tests integration:interop && pnpm -C tests integration:transfer && pnpm -C tests integration:upgrade",
+    "test:integration": "pnpm test:integration:runtime && pnpm test:integration:wasm && pnpm build:adaptive && pnpm -C tests integration:cli && pnpm -C tests integration:obsidian && pnpm -C tests integration:interop && pnpm -C tests integration:transfer && pnpm -C tests integration:upgrade",
     "test:contracts": "bun --no-env-file tests/contracts/typescript/run-all.ts",
     "test:contracts:rust": "cargo run --locked --profile simulation -p sync-contracts -- --case all",
     "test:contracts:wasm": "pnpm test:integration:wasm -t \"shared sync /\"",

@@ -1,11 +1,9 @@
 //! The vault index can retain a spelling that differs from the directory on disk.
 //! A folded match is only a candidate. The host confirms identity separately.
 use super::*;
-use crate::{
-    local::events::Change,
-    rules::{Exclusion, path_alias_key},
-};
+use crate::local::events::Change;
 use selection::DeviceRules;
+use sync_rules::{Exclusion, path_alias_key};
 
 #[derive(Default)]
 pub(crate) struct Spellings {
@@ -66,7 +64,7 @@ impl Disk {
         let Some(identity) = &self.identity else {
             return Ok(Exclusion::Rule(false));
         };
-        operations::FileSelection::resolve_alias(
+        session::FileSelection::resolve_alias(
             path,
             || Ok(identity.rules.borrow().clone()),
             async || self.spellings.resolve(path).await,

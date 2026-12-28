@@ -1,15 +1,13 @@
 use super::{Paths, Stat, events::*};
 use crate::{
-    Operation,
-    crypto::Cipher,
+    execution::mutation::Writer,
     local_fixture::{EmptyOwners, Result},
-    mutation::Metadata,
-    mutation::{Context, Writer},
     test_support::Memory,
 };
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use sync_content::{Context, Metadata, Operation, crypto::Cipher};
 use sync_native::NativeCrypto;
 use sync_vault_store::{
     self as store, Op, Pending,
@@ -24,6 +22,7 @@ struct Store {
     next: Cell<usize>,
     locked: Cell<bool>,
     reads: Cell<usize>,
+    owner_reads: Cell<usize>,
     delay_delete: bool,
     defer_read: bool,
     offline: Cell<bool>,
@@ -36,6 +35,7 @@ impl Default for Store {
             next: Cell::default(),
             locked: Cell::default(),
             reads: Cell::default(),
+            owner_reads: Cell::default(),
             delay_delete: false,
             defer_read: false,
             offline: Cell::default(),
@@ -52,7 +52,19 @@ impl Writer for Store {
     }
     fn uuid(&self) -> Result<String> {
         self.next.set(self.next.get() + 1);
-        Ok(format!("id-{}", self.next.get()))
+        Ok(format!("00000000-0000-4000-8000-{:012}", self.next.get()))
+    }
+    async fn seal_draft(
+        &self,
+        revision: sync_content::v3::Revision,
+        metadata: &sync_content::v3::Metadata,
+    ) -> Result<String> {
+        let vault = "00000000-0000-4000-8000-000000000abc".parse().unwrap();
+        self.cipher
+            .v3(vault, crate::VAULT_KEY_VERSION)
+            .seal_revision(revision, metadata)
+            .await
+            .map_err(|_| "encrypt")
     }
     async fn encrypt(
         &self,
@@ -93,9 +105,11 @@ impl Events for Store {
         self.offline.get()
     }
     async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
+        self.owner_reads.update(|n| n + 1);
         Ok(store::local_at(&self.tables, path).await.unwrap())
     }
     async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
+        self.owner_reads.update(|n| n + 1);
         Ok(store::query(&self.tables, q).await.unwrap())
     }
     async fn commit(&self, op: Op) -> Result<()> {
@@ -182,7 +196,7 @@ fn run(s: &Store, path: &str, event: Event) -> Result<Decision> {
         s,
         path,
         event,
-        &crate::coordinator::Coordinator::default(),
+        &crate::execution::coordinator::Coordinator::default(),
         &|| Ok(()),
     )
     .now_or_never()
@@ -201,7 +215,7 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
         &s,
         "a.md",
         delete(),
-        &crate::coordinator::Coordinator::default(),
+        &crate::execution::coordinator::Coordinator::default(),
         &|| {
             s.offline.set(true);
             Ok(())
@@ -216,6 +230,28 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
     assert_eq!(pending.encrypted_metadata, before.encrypted_metadata);
     run(&s, "a.md", write("recreated", 21., None, false)).unwrap();
     assert_eq!(s.tables.get("a").unwrap().pending().unwrap(), before);
+}
+
+#[test]
+fn a_save_plans_from_one_locked_owner_snapshot() {
+    let s = synced();
+    for (hash, mtime, decision) in [
+        ("same", 10.25, Decision::AlreadyRecorded),
+        ("edit", 11., Decision::Queued),
+        ("edit", 12., Decision::AlreadyRecorded),
+        ("next", 13., Decision::Queued),
+    ] {
+        s.owner_reads.set(0);
+        assert_eq!(
+            run(&s, "a.md", write(hash, mtime, None, false)),
+            Ok(decision)
+        );
+        assert_eq!(s.owner_reads.get(), 1);
+        if hash != "same" {
+            s.check_edit("a", "a.md", Some(hash), 2);
+        }
+        assert_eq!(s.at("a.md")["localMtime"], mtime);
+    }
 }
 
 #[test]
@@ -408,6 +444,49 @@ fn new_file_at_the_original_path_does_not_steal_the_renamed_identity() {
 }
 
 #[test]
+fn unrelated_v3_deletes_do_not_require_individual_owner_reads() {
+    let s = Store::default();
+    let entry = |n| format!("00000000-0000-4000-8001-{n:012}");
+    for n in 0..=100 {
+        let path = format!("deleted-{n}.md");
+        apply(
+            &s.tables,
+            json!({"upsert":{"entry":{
+                "entryId": entry(n), "path": path, "revision": 1, "deleted": false,
+                "hash": "ab".repeat(32), "blobId": null, "updatedAt": 1,
+                "v3": {"metadataKeyVersion":1,"contentKeyVersion":1,"length":5,
+                    "contentRef":{"rootKind":"block","rootId":entry(n + 200)}}
+            }}}),
+        )
+        .unwrap();
+        assert_eq!(run(&s, &path, delete()), Ok(Decision::Queued));
+    }
+    let before = s.state(&entry(0));
+    for path in ["new.md", "deleted-100.md"] {
+        s.owner_reads.set(0);
+        let hash = "cd".repeat(32);
+        assert_eq!(
+            run(&s, path, write(&hash, 2., None, false)),
+            Ok(Decision::Queued)
+        );
+        // Local path, pending owners and at most one lookup to confirm the selected owner.
+        assert!(
+            s.owner_reads.get() <= 3,
+            "{} reads for {path}",
+            s.owner_reads.get()
+        );
+        assert_eq!(s.at(path)["hash"], hash);
+    }
+    assert_eq!(s.at("deleted-100.md")["entryId"], entry(100));
+    assert_eq!(s.state(&entry(100))["dirty"]["baseRevision"], 1);
+    assert_eq!(s.at("new.md")["revision"], 0);
+    let moved = write(&"cd".repeat(32), 3., Some("deleted-99.md"), false);
+    assert_eq!(run(&s, "moved.md", moved), Ok(Decision::Queued));
+    assert_eq!(s.at("moved.md")["entryId"], entry(99));
+    assert_eq!(s.state(&entry(0)), before);
+}
+
+#[test]
 fn restored_delete_beyond_the_first_hundred_keeps_its_identity() {
     let mut s = Store::default();
     for i in 0..=100 {
@@ -451,7 +530,7 @@ impl Observer for Store {
 
 #[test]
 fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer() {
-    use crate::coordinator::{Coordinator, Resources};
+    use crate::execution::coordinator::{Coordinator, Resources};
     use std::cell::Cell;
 
     let state = Coordinator::default();
@@ -489,7 +568,7 @@ fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer(
 
 #[test]
 fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
-    use crate::coordinator::{Coordinator, Resources};
+    use crate::execution::coordinator::{Coordinator, Resources};
     let state = Coordinator::default();
     let watch = state.watch();
     let keys = Resources {
@@ -515,7 +594,7 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
     assert!(work.as_mut().now_or_never().is_none());
     assert!(!watch.can_dispatch(&keys));
     // An admitted transfer must still be able to acquire the path and finish.
-    let owner = state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
+    let owner = state.acquire(&keys).now_or_never().unwrap();
     drop(owner);
     drop(work);
     assert!(state.watch().can_dispatch(&keys));

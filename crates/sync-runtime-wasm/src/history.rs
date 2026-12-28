@@ -3,14 +3,17 @@ use crate::{
     connection::Socket,
     crypto::SyncCipher,
     local::{decode, encode},
-    operations::SyncRuntime,
-    scheduler::Run,
+    runtime::SyncRuntime,
+    session::Run,
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
-use sync_runtime::application::{AuxiliaryHost as _, TransferHost as _};
-use sync_runtime::realtime::Request as SocketRequest;
-use sync_runtime::{history::*, mutation::Context, operations::PullMode};
+use sync_content::Context;
+use sync_protocol::{realtime::Request as SocketRequest, transport::v3::Remote};
+use sync_runtime::{
+    history::*,
+    transfer::{AuxiliaryHost as _, PullMode, v3},
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -154,8 +157,8 @@ impl Errors for Session {
 }
 
 impl Transport for Session {
-    fn protocol(&self) -> Result<sync_runtime::realtime::SyncProtocol, JsValue> {
-        use sync_runtime::scheduler::connection::Socket as _;
+    fn protocol(&self) -> Result<sync_protocol::realtime::SyncProtocol, JsValue> {
+        use sync_runtime::driver::connection::Socket as _;
         Ok(self.socket.negotiated()?.protocol)
     }
     async fn restore_v3(
@@ -164,19 +167,22 @@ impl Transport for Session {
         entry: &Entry,
         version: &Version,
     ) -> Result<(), JsValue> {
-        use sync_runtime::application::blocks::Session as _;
-        Box::pin(
-            self.run
-                .restore_retained(&self.socket, path, entry, version),
-        )
+        Box::pin(v3::history::restore(
+            &self.run,
+            &self.socket,
+            path,
+            entry,
+            version,
+        ))
         .await
     }
     async fn restore_deleted_v3(&self, entries: Vec<Entry>) -> Result<Restored, JsValue> {
-        use sync_runtime::application::blocks::Session as _;
-        Box::pin(
-            self.run
-                .restore_deleted_retained(&self.socket, entries, Self::message),
-        )
+        Box::pin(v3::history::restore_deleted(
+            &self.run,
+            &self.socket,
+            entries,
+            Self::message,
+        ))
         .await
     }
     type Value = JsValue;
@@ -195,7 +201,12 @@ impl Recovery for Session {
     async fn pull(&self) -> Result<(), JsValue> {
         // A restore can run a complete pull while its history session and local
         // queue are suspended. Keep the transfer state off the Wasm call stack.
-        Box::pin(self.run.pull_session(&self.socket, PullMode::History)).await
+        Box::pin(sync_runtime::transfer::pull_session(
+            &self.run,
+            &self.socket,
+            PullMode::History,
+        ))
+        .await
     }
 
     fn sync_active(&self) -> bool {
@@ -227,18 +238,22 @@ impl Recovery for Session {
 impl PreviewHost for Io {
     async fn retained(
         &self,
-        remote: sync_runtime::application::blocks::Remote,
+        remote: Remote,
     ) -> Result<(String, Content<crate::crypto::JsBytes, JsValue>), JsValue> {
         use sync_platform::Bytes;
-        use sync_runtime::application::blocks::Session as _;
         self.run
             .with_history(async |socket| {
-                Box::pin(self.run.preview_retained(socket, remote, |path, bytes| {
-                    let content = classify(crate::crypto::JsBytes::from_vec(bytes), |bytes| {
-                        self.text(bytes)
-                    })?;
-                    Ok((path, content))
-                }))
+                Box::pin(v3::history::preview(
+                    &self.run,
+                    &socket,
+                    remote,
+                    |path, bytes| {
+                        let content = classify(crate::crypto::JsBytes::from_vec(bytes), |bytes| {
+                            self.text(bytes)
+                        })?;
+                        Ok((path, content))
+                    },
+                ))
                 .await
             })
             .await
@@ -249,11 +264,11 @@ impl PreviewHost for Io {
 
     async fn fetch(
         &self,
-        store: sync_runtime::scheduler::StoreWatch,
-        source: sync_runtime::realtime::ReadSource,
+        store: sync_runtime::driver::StoreWatch,
+        source: sync_protocol::realtime::ReadSource,
         expected: Option<u64>,
     ) -> Result<(Self::Fetch, sync_resources::memory::Hold), JsValue> {
-        use sync_runtime::realtime::ReadSource;
+        use sync_protocol::realtime::ReadSource;
         let source = match source {
             ReadSource::Standalone => {
                 self.with_session(async |session| Ok(ReadSource::Session(session.protocol()?)))

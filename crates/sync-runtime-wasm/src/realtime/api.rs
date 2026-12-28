@@ -1,12 +1,12 @@
 use super::{RealtimeSession, Subscription, decode, encode};
-use sync_runtime::scheduler::connection;
+use sync_runtime::driver::connection;
 use wasm_bindgen::prelude::*;
 
 impl RealtimeSession {
     pub(crate) async fn commit_v3(
         &self,
-        items: &[sync_runtime::realtime::V3Mutation<'_>],
-    ) -> Result<sync_runtime::push::commit::BatchReply, JsValue> {
+        items: &[sync_protocol::realtime::V3Mutation<'_>],
+    ) -> Result<sync_runtime::execution::publication::BatchReply, JsValue> {
         crate::local::decode(self.0.commit_v3(items).await?)
     }
     pub(crate) fn status(&self) -> Result<JsValue, JsValue> {
@@ -23,7 +23,7 @@ impl connection::Socket for RealtimeSession {
     fn protocol_error() -> Self::Error {
         js_sys::Error::new("Unexpected sync protocol").into()
     }
-    fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession, JsValue> {
+    fn negotiated(&self) -> Result<sync_protocol::realtime::NegotiatedSession, JsValue> {
         self.0.negotiated()
     }
     fn close(&self) -> Result<(), JsValue> {

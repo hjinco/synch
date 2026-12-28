@@ -1,11 +1,12 @@
 //! Authenticate a single v2 envelope in bounded windows. No installation
 //! method exists on the private file until the last tag and digest pass.
 use super::*;
+use blocks::{Network, Platform};
 use sha2::{Digest, Sha256};
 use sync_content::crypto::BLOB_HEADER_BYTES;
 use sync_platform::{AES_GCM_TAG_BYTES, native_crypto::GcmOpener};
+use sync_protocol::transport::v3::Whole;
 use sync_resources::memory::Stage;
-use sync_runtime::transport::v3::Whole;
 use zeroize::Zeroizing;
 
 const WINDOW: usize = 256 * 1024;

@@ -19,16 +19,9 @@ import type {
 import {
   getUserVisibleSyncDisplayPercent,
   isSyncPausedError,
-  type DeletedEntryPageCursor,
-  type EntryVersion,
-  type EntryVersionPageCursor,
-  type PresenceSelection,
+  type ConflictNotice,
+  type PullRollbackEvent,
   type SyncBlockedSyncFile,
-  type SyncDeletedEntriesPage,
-  type SyncDeletedEntriesPurgeResult,
-  type SyncDeletedEntriesRestoreResult,
-  type SyncEntryVersionPreview,
-  type SyncEntryVersionsPage,
   type SyncHistory,
   type SyncStorageStatus,
   type UserVisibleSyncProgress,
@@ -43,39 +36,25 @@ import {
 import type { SyncConnection } from "@synch/sync-runtime/store";
 
 import { VaultEventReadiness } from "../adapters/startup-vault-changes";
-import { createObsidianSyncRuntime, type ObsidianSyncRuntimeDeps } from "../adapters/sync-runtime";
-import type { PresenceRelay } from "../ui/presence/presence-relay";
+import { createObsidianSyncRuntime, type ObsidianSyncConfig } from "../adapters/sync-runtime";
+import type { PluginPresence, PresenceRelay } from "../ui/presence/presence-relay";
 import type { SynchPluginUpdateService } from "./update-service";
 
 const SYNC_CONFLICT_NOTICE_TIMEOUT_MS = 10_000;
 
 export interface SyncControllerDeps {
   plugin: Plugin;
-  runtime: Pick<ObsidianSyncRuntimeDeps,
-    "getApiBaseUrl" | "getSyncToken" | "invalidateSyncToken" | "getRemoteVaultKey" |
-    "immutableRuleSnapshots" | "getSyncFileRules" | "getConflictPolicy" | "getVaultConfigSyncRules" |
-    "getSyncIntervalMs" | "hasActiveRemoteVaultSession" | "transport"
-  >;
+  runtime: ObsidianSyncConfig;
   hasConnectedRemoteVault: () => boolean;
   hasAuthenticatedSession: () => boolean;
   diagnostics: SyncDiagnostics;
   notifyError: (error: unknown, phase: SyncFailurePhase) => void;
   notify?: (message: string | DocumentFragment, timeout?: number) => { hide(): void } | void;
   formatSyncConflictNotice?: (
-    event: {
-      op: "upsert" | "delete";
-      reason?: "local_pending_mutation" | "remote_path_collision";
-      originalPath: string;
-      conflictPath: string | null;
-    },
+    event: ConflictNotice,
     hideNotice?: () => void,
   ) => string | DocumentFragment;
-  formatRollbackDetectedNotice?: (event: {
-    entryId: string;
-    path: string | null;
-    localRevision: number;
-    remoteRevision: number;
-  }) => string;
+  formatRollbackDetectedNotice?: (event: PullRollbackEvent) => string;
   onSyncStatusChange?: () => void;
   onStorageStatusChange?: () => void;
   onBlockedSyncFilesChange?: () => void;
@@ -100,48 +79,70 @@ export class SyncController {
   private readonly vaultEvents: VaultEventReadiness;
   private readonly syncRuntime: ReturnType<typeof createObsidianSyncRuntime>;
   private storageStatus: SyncStorageStatus | null = null;
+  readonly presence: PluginPresence;
   private presenceRelay: PresenceRelay | null = null;
   private serverPaused = false;
 
   constructor(private readonly deps: SyncControllerDeps) {
+    const { access, rules, session, transport } = deps.runtime;
     this.vaultEvents = new VaultEventReadiness(deps.plugin);
     this.syncRuntime = createObsidianSyncRuntime({
       vaultEvents: this.vaultEvents,
       plugin: deps.plugin,
-      ...deps.runtime,
+      access,
+      rules,
+      transport,
       diagnostics: deps.diagnostics,
-      canSync: () => !this.serverPaused &&
-        !deps.compatibility.isSyncBlocked() && this.hasAuthenticatedVaultSession(),
+      session: {
+        getRemoteVaultKey: () => session.getRemoteVaultKey(),
+        hasActiveRemoteVaultSession: () => session.hasActiveRemoteVaultSession(),
+        getSyncIntervalMs: session.getSyncIntervalMs?.bind(session),
+        canSync: () => !this.serverPaused &&
+          !deps.compatibility.isSyncBlocked() && this.hasAuthenticatedVaultSession(),
+        isOffline: deps.isOffline,
+      },
       onServerConfirmed: (base, protocol) => deps.compatibility.confirmServer(base, protocol),
-      onSyncError: (error, phase) => this.handleSyncError(error, phase),
-      notifySyncConflict: (event) => this.notifySyncConflict(event),
-      notifyRollbackDetected: (event) => this.notifyRollbackDetected(event),
-      setSyncProgress: (progress) => this.setSyncProgress(progress),
-      setSyncStatus: (status) => this.setSyncStatus(status),
-      onReconcileStatusChange: (reconciling) => this.setReconcileStatus(reconciling),
-      setStorageStatus: (status) => this.setStorageStatus(status),
-      onPresenceUpdated: (update) => {
-        this.presenceRelay?.onUpdated(update);
+      events: {
+        onSyncError: (error, phase) => this.handleSyncError(error, phase),
+        notifySyncConflict: event => this.notifySyncConflict(event),
+        notifyRollbackDetected: event => this.notifyRollbackDetected(event),
+        setSyncProgress: progress => this.setSyncProgress(progress),
+        setSyncStatus: status => this.setSyncStatus(status),
+        onReconcileStatusChange: reconciling => this.setReconcileStatus(reconciling),
+        setStorageStatus: status => this.setStorageStatus(status),
+        onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange,
+        onPendingChange: () => {
+          if (this.syncStatus === "up_to_date") this.setSyncStatus("pending");
+        },
+        onStorageQuotaExceeded: deps.onStorageQuotaExceeded,
+        onRemoteVaultUnavailable: error => this.handleRemoteVaultUnavailable(error),
       },
-      onPresenceCleared: (presenceId) => {
-        this.presenceRelay?.onCleared(presenceId);
+      presence: {
+        onUpdated: update => this.presenceRelay?.onUpdated(update),
+        onCleared: id => this.presenceRelay?.onCleared(id),
+        onAvailabilityChanged: enabled => this.presenceRelay?.onAvailabilityChanged(enabled),
+        onReset: () => this.presenceRelay?.onReset(),
       },
-      onPresenceAvailabilityChanged: (enabled) => {
-        this.presenceRelay?.onAvailabilityChanged(enabled);
-      },
-      onPresenceSessionReset: () => {
-        this.presenceRelay?.onReset();
-      },
-      onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange,
-      onPendingChange: () => {
-        if (this.syncStatus === "up_to_date") this.setSyncStatus("pending");
-      },
-      onStorageQuotaExceeded: deps.onStorageQuotaExceeded,
-      onRemoteVaultUnavailable: async (error) => {
-        await this.handleRemoteVaultUnavailable(error);
-      },
-      isOffline: deps.isOffline,
     });
+    const { presence } = this.syncRuntime;
+    this.presence = {
+      ...presence,
+      setRelay: relay => { this.presenceRelay = relay; },
+      async entryIds(paths) {
+        try {
+          return await presence.entryIds(paths);
+        } catch {
+          return paths.map(() => null);
+        }
+      },
+      async path(entryId) {
+        try {
+          return await presence.path(entryId);
+        } catch {
+          return null;
+        }
+      },
+    };
   }
 
   async readStoredConnection(): Promise<SyncConnection | null> {
@@ -200,7 +201,7 @@ export class SyncController {
   }
 
   private hasAuthenticatedVaultSession(): boolean {
-    return this.deps.runtime.hasActiveRemoteVaultSession() && this.deps.hasAuthenticatedSession();
+    return this.deps.runtime.session.hasActiveRemoteVaultSession() && this.deps.hasAuthenticatedSession();
   }
 
   async detachLocalVaultFromServer(): Promise<void> {
@@ -213,7 +214,7 @@ export class SyncController {
 
   stopAutoSyncAndMarkNotReady(): void {
     this.serverPaused = false;
-    this.syncRuntime.stopAutoSync();
+    this.syncRuntime.stop();
     this.setSyncProgress({
       completedEntries: 0,
       totalEntries: 0,
@@ -222,13 +223,13 @@ export class SyncController {
   }
 
   stopAutoSyncAndMarkPaused(): void {
-    this.syncRuntime.stopAutoSync("auto-sync");
+    this.syncRuntime.pause();
     this.setSyncStatus("paused");
   }
 
   async resetLocalSyncState(): Promise<void> {
     this.serverPaused = false;
-    this.syncRuntime.stopAutoSync();
+    this.syncRuntime.stop();
     try {
       await this.syncRuntime.closeStore();
     } catch {
@@ -263,34 +264,10 @@ export class SyncController {
     return this.syncRuntime.hasStore();
   }
 
-  setPresenceRelay(relay: PresenceRelay | null): void {
-    this.presenceRelay = relay;
-  }
-
-  setPresenceWatch(entryIds: string[] | null): void {
-    this.syncRuntime.presence.setPresenceWatch(entryIds);
-  }
-
-  getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>> {
-    return this.syncRuntime.presence.getPresenceEntryIds(paths);
-  }
-
-  getPresencePath(entryId: string): Promise<string | null> {
-    return this.syncRuntime.presence.getPresencePath(entryId);
-  }
-
-  updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.syncRuntime.presence.updatePresence(entryId, selection);
-  }
-
-  clearPresence(): void {
-    this.syncRuntime.presence.clearPresence();
-  }
-
   async ensureAutoSyncState(): Promise<void> {
     this.serverPaused = false;
     if (!this.hasAuthenticatedVaultSession()) {
-      this.syncRuntime.stopAutoSync();
+      this.syncRuntime.stop();
       if (this.shouldShowOfflineBeforeReady()) {
         this.setSyncStatus("offline");
         return;
@@ -304,7 +281,7 @@ export class SyncController {
       return;
     }
 
-    await this.syncRuntime.startAutoSync();
+    await this.syncRuntime.start();
   }
 
   async resumeAutoSync(): Promise<void> {
@@ -314,7 +291,7 @@ export class SyncController {
       return;
     }
     if (!this.syncRuntime.hasStore()) return this.ensureAutoSyncState();
-    await this.syncRuntime.resumeAutoSync();
+    await this.syncRuntime.resume();
   }
 
   activateVaultEvents(signal: AbortSignal): Promise<void> {
@@ -341,13 +318,7 @@ export class SyncController {
     await this.syncRuntime.syncNow();
   }
 
-  updateDeviceFileRules(save: (onChange: () => void) => Promise<boolean>): Promise<void> {
-    return this.syncRuntime.updateDeviceFileRules(save);
-  }
-
-  reconcileAfterFileRuleChange(): Promise<void> {
-    return this.syncRuntime.reconcileAfterFileRuleChange();
-  }
+  get rules() { return this.syncRuntime.rules; }
 
   markOffline(): void {
     this.setSyncStatus("offline");
@@ -365,57 +336,26 @@ export class SyncController {
     return await this.syncRuntime.listBlockedSyncFiles();
   }
 
-  listEntryVersionsForPath(
-    path: string,
-    before: EntryVersionPageCursor | null,
-    limit: number,
-  ): Promise<SyncEntryVersionsPage | null> {
-    return this.withHistory("viewing version history", history =>
-      history.listEntryVersionsForPath(path, before, limit));
-  }
-
-  previewEntryVersionForPath(
-    path: string,
-    version: EntryVersion,
-  ): Promise<SyncEntryVersionPreview> {
-    return this.withHistory("previewing version history", history =>
-      history.previewEntryVersionForPath(path, version));
-  }
-
-  restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    return this.withHistory("restoring version history", history =>
-      history.restoreEntryVersionForPath(path, version));
-  }
-
-  listDeletedEntries(
-    before: DeletedEntryPageCursor | null,
-    limit: number,
-  ): Promise<SyncDeletedEntriesPage> {
-    return this.withHistory("viewing deleted files", history =>
-      history.listDeletedEntries(before, limit));
-  }
-
-  restoreDeletedEntries(
-    entries: Array<{ entryId: string; revision: number }>,
-  ): Promise<SyncDeletedEntriesRestoreResult> {
-    return this.withHistory("restoring deleted files", history =>
-      history.restoreDeletedEntries(entries));
-  }
-
-  purgeDeletedEntries(
-    entries: Array<{ entryId: string; revision: number }>,
-  ): Promise<SyncDeletedEntriesPurgeResult> {
-    return this.withHistory("purging deleted files", history =>
-      history.purgeDeletedEntries(entries));
-  }
-
-  previewDeletedEntry(
-    entryId: string,
-    fallbackPath: string,
-  ): Promise<SyncEntryVersionPreview> {
-    return this.withHistory("previewing deleted files", history =>
-      history.previewDeletedEntry(entryId, fallbackPath));
-  }
+  readonly history: SyncHistory = {
+    versions: {
+      list: (path, options) => this.withHistory("viewing version history", history =>
+        history.versions.list(path, options)),
+      preview: (path, version) => this.withHistory("previewing version history", history =>
+        history.versions.preview(path, version)),
+      restore: (path, version) => this.withHistory("restoring version history", history =>
+        history.versions.restore(path, version)),
+    },
+    deleted: {
+      list: options => this.withHistory("viewing deleted files", history =>
+        history.deleted.list(options)),
+      preview: (id, fallback) => this.withHistory("previewing deleted files", history =>
+        history.deleted.preview(id, fallback)),
+      restore: entries => this.withHistory("restoring deleted files", history =>
+        history.deleted.restore(entries)),
+      purge: entries => this.withHistory("purging deleted files", history =>
+        history.deleted.purge(entries)),
+    },
+  };
 
   private async withHistory<T>(action: string, request: (history: SyncHistory) => Promise<T>): Promise<T> {
     if (!this.hasAuthenticatedVaultSession()) {
@@ -565,12 +505,7 @@ export class SyncController {
     await this.deps.onRemoteVaultUnavailable?.(error);
   }
 
-  private notifySyncConflict(event: {
-    op: "upsert" | "delete";
-    reason?: "local_pending_mutation" | "remote_path_collision";
-    originalPath: string;
-    conflictPath: string | null;
-  }): void {
+  private notifySyncConflict(event: ConflictNotice): void {
     let notice: { hide(): void } | null = null;
     const message = this.deps.formatSyncConflictNotice?.(event, () => {
       notice?.hide();
@@ -580,12 +515,7 @@ export class SyncController {
     }
   }
 
-  private notifyRollbackDetected(event: {
-    entryId: string;
-    path: string | null;
-    localRevision: number;
-    remoteRevision: number;
-  }): void {
+  private notifyRollbackDetected(event: PullRollbackEvent): void {
     this.deps.diagnostics.record({
       type: "rollback_rejected",
       localRevision: event.localRevision,

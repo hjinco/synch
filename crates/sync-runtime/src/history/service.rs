@@ -1,5 +1,5 @@
 use super::*;
-use crate::operations::{ScanHost, history_mutation};
+use crate::session::{ScanHost, history_mutation};
 use sync_vault_store::{self as store, Tables, read};
 
 /// Platform stores share the entry and dirty queries. The vault key stays

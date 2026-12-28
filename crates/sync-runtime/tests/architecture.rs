@@ -13,29 +13,32 @@ use syn::{
 
 type Graph = BTreeMap<String, BTreeSet<String>>;
 
-// Layers are ordered from shared primitives to the host-facing runtime.
-// Dependencies within a layer must remain acyclic. Pull, push and reconcile
-// are independent workflows coordinated by the layers above them.
+// The runtime handles public lifecycle commands. Only the adapter and command
+// entry points above it should need to know about both platform and session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
     Foundation,
     Domain,
     Local,
-    Transfer,
-    Scheduler,
-    Operations,
-    Application,
+    Driver,
+    Session,
+    History,
+    Runtime,
+    Ports,
+    Adapter,
 }
 
 fn layer(module: &str) -> Layer {
     match module {
-        "engine" | "coordinator" | "memory" | "mutation" => Layer::Foundation,
+        "execution" => Layer::Foundation,
         "conflict" => Layer::Domain,
         "local" | "recovery" => Layer::Local,
-        "pull" | "push" | "reconcile" => Layer::Transfer,
-        "scheduler" => Layer::Scheduler,
-        "operations" | "history" => Layer::Operations,
-        "application" => Layer::Application,
+        "driver" => Layer::Driver,
+        "session" => Layer::Session,
+        "history" => Layer::History,
+        "runtime" => Layer::Runtime,
+        "ports" => Layer::Ports,
+        "transfer" | "command" => Layer::Adapter,
         _ => panic!("assign production module `{module}` to a layer in tests/architecture.rs"),
     }
 }
@@ -46,7 +49,7 @@ fn check_layers(graph: &Graph) {
         for dependency in dependencies {
             let to = layer(dependency);
             assert!(
-                to <= from && !(from == Layer::Transfer && to == Layer::Transfer),
+                to <= from,
                 "forbidden dependency: {module} ({from:?}) -> {dependency} ({to:?})"
             );
         }
@@ -95,31 +98,44 @@ fn imports(tree: &UseTree, path: &mut Vec<String>, emit: &mut impl FnMut(&[Strin
 
 struct References<'a> {
     root: &'a BTreeMap<String, String>,
+    scope: &'a [&'a str],
     dir: PathBuf,
     depth: usize,
     edges: BTreeSet<String>,
 }
 
+// Resolve an explicit path back to the module being checked. A relative
+// path may climb above the scope and descend through its name again.
+fn scoped_path<'a>(path: &'a [String], scope: &[&str], depth: usize) -> Option<&'a [String]> {
+    let (rest, back) = match path {
+        [first, rest @ ..] if first == "crate" => (rest, scope.len()),
+        [first, rest @ ..] if first == "self" && depth == 0 => return Some(rest),
+        _ => {
+            let up = path.iter().take_while(|s| *s == "super").count();
+            (&path[up..], up.checked_sub(depth)?)
+        }
+    };
+    let expected = &scope[scope.len().checked_sub(back)?..];
+    let (prefix, tail) = rest.split_at_checked(back)?;
+    (prefix == expected).then_some(tail)
+}
+
 impl References<'_> {
     fn record(&mut self, path: &[String]) {
-        let parents = path.iter().take_while(|s| *s == "super").count();
-        let index = if path.first().is_some_and(|s| s == "crate") {
-            1
-        } else if parents == self.depth {
-            parents
-        } else {
+        let Some(relative) = scoped_path(path, self.scope, self.depth) else {
             return;
         };
         assert!(
-            path.get(index).is_some_and(|name| name != "self"),
+            !self.scope.is_empty() || relative.first().is_some_and(|name| name != "self"),
             "name crate root imports in {} so their dependencies can be traced",
             self.dir.display()
         );
-        if let Some(target) = path.get(index).and_then(|name| self.root.get(name)) {
+        if let Some(target) = relative.first().and_then(|name| self.root.get(name)) {
             self.edges.insert(target.clone());
         }
     }
 }
+
 impl<'ast> Visit<'ast> for References<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         let attrs = match item {
@@ -184,6 +200,10 @@ impl<'ast> Visit<'ast> for References<'_> {
 }
 
 fn graph(dir: &Path, lib: &syn::File) -> Graph {
+    graph_at(dir, lib, &[])
+}
+
+fn graph_at(dir: &Path, lib: &syn::File, scope: &[&str]) -> Graph {
     let mut root = BTreeMap::new();
     let mut modules = vec![];
     for item in &lib.items {
@@ -201,11 +221,7 @@ fn graph(dir: &Path, lib: &syn::File) -> Graph {
             && production(&u.attrs)
         {
             imports(&u.tree, &mut vec![], &mut |path, name| {
-                let path = match path {
-                    [first, rest @ ..] if first == "crate" || first == "self" => rest,
-                    _ => path,
-                };
-                if let Some(first) = path.first() {
+                if let Some([first, ..]) = scoped_path(path, scope, 0) {
                     exports.push((first.clone(), name.to_owned()));
                 }
             })
@@ -233,6 +249,7 @@ fn graph(dir: &Path, lib: &syn::File) -> Graph {
             let name = m.ident.to_string();
             let mut refs = References {
                 root: &root,
+                scope,
                 dir: dir.into(),
                 depth: 0,
                 edges: BTreeSet::new(),
@@ -294,8 +311,21 @@ fn scheduling_and_connection_lifetimes_leave_writer_selection_to_the_protocol_ad
             );
         }
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application");
-    for name in ["driver.rs", "runtime.rs", "isolated.rs"] {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for name in [
+        "transfer/driver.rs",
+        "driver.rs",
+        "driver/runner.rs",
+        "driver/connection.rs",
+        "driver/drain.rs",
+        "session.rs",
+        "runtime.rs",
+        "runtime/scan.rs",
+        "runtime/periodic.rs",
+        "runtime/connection.rs",
+        "transfer/isolated.rs",
+        "transfer/replica.rs",
+    ] {
         Boundary(name).visit_file(&source(&dir.join(name)));
     }
 }
@@ -355,22 +385,63 @@ fn verify_layers(code: &str) {
 }
 
 #[test]
-#[should_panic(expected = "forbidden dependency: conflict (Domain) -> application (Application)")]
+#[should_panic(expected = "forbidden dependency: conflict (Domain) -> runtime (Runtime)")]
 fn rejects_an_acyclic_upward_dependency_through_a_root_alias() {
     verify_layers(
         "
         pub use RootEngine as Engine;
-        pub use self::application::{SyncRuntime as RootEngine};
-        mod application { pub struct SyncRuntime; }
+        pub use self::runtime::{SyncRuntime as RootEngine};
+        mod runtime { pub struct SyncRuntime; }
         mod conflict { mod inner { use super::super::Engine; } }
     ",
     );
 }
 
+fn independent(graph: &Graph, a: &str, b: &str) {
+    for (from, to) in [(a, b), (b, a)] {
+        assert!(
+            !graph[from].contains(to),
+            "forbidden dependency: {from} -> {to}"
+        );
+    }
+}
+
 #[test]
-#[should_panic(expected = "forbidden dependency: push (Transfer) -> pull (Transfer)")]
 fn transfer_workflows_cannot_call_each_other_directly() {
-    verify_layers("mod push { use crate::pull; } mod pull {}");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (scope, a, b) in [
+        (&["transfer"][..], "v2", "v3"),
+        (&["transfer", "v2"][..], "pull", "push"),
+        (&["transfer", "v3", "queue"][..], "pull", "push"),
+    ] {
+        let dir = src.join(scope.join("/"));
+        independent(
+            &graph_at(&dir, &source(&dir.with_extension("rs")), scope),
+            a,
+            b,
+        );
+    }
+}
+
+#[test]
+fn nested_boundaries_resolve_absolute_and_relative_sibling_imports() {
+    let code = syn::parse_file(
+        "
+        mod pull { use crate::transfer::v2::push::Task; }
+        mod push { mod inner { use super::super::pull; } }
+        pub use crate::transfer::v2::pull::Entry as Alias;
+        mod caller { use super::Alias; }
+        mod nested { use super::super::v2::push; }
+        mod other { use crate::transfer::v3::pull; }
+    ",
+    )
+    .unwrap();
+    let graph = graph_at(Path::new("."), &code, &["transfer", "v2"]);
+    assert!(graph["pull"].contains("push"));
+    assert!(graph["push"].contains("pull"));
+    assert!(graph["caller"].contains("pull"));
+    assert!(graph["nested"].contains("push"));
+    assert!(graph["other"].is_empty());
 }
 
 #[test]

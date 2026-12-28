@@ -1,10 +1,8 @@
 //! Retire an interrupted create without leaking a server reservation.
 use super::*;
 
-use sync_runtime::{
-    application::blocks::Host,
-    transport::v3::{Request as WireRequest, Upload},
-};
+use sync_protocol::transport::v3::{Request as WireRequest, Upload};
+use sync_runtime::transfer::v3::Network;
 
 fn setup(length: usize) -> Result<(World, String)> {
     let world = World::pair()?;
@@ -92,7 +90,7 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
         let (world, original) = setup(length)?;
         let device = &world.devices[0];
         let upload = world.clock.run(async {
-            let mut push = Box::pin(device.drain(true));
+            let mut push = Box::pin(device.transfer(Request::Push));
             device.until(Boundary::Upload, push.as_mut()).await?;
             let transfer = current_upload(device).ok_or("missing transfer")?;
             device.vault.remove("b.md").await?;
@@ -123,7 +121,8 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
                     push.await
                 }
             };
-            let (new, old) = futures_util::future::join(second.drain(true), delayed).await;
+            let (new, old) =
+                futures_util::future::join(second.transfer(Request::Push), delayed).await;
             if recover_first {
                 old?;
                 World::push_completed(new)?;

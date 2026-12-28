@@ -1,11 +1,17 @@
 use super::*;
 use content::Io;
 use serde_json::Value;
+use sync_content::Operation;
+use sync_diagnostics::files::FileStatus;
+use sync_protocol::realtime::Request;
 use sync_runtime::{
-    FileStatus, Operation,
-    application::{TransferHost, Upload, pull::PullWorkspace},
-    push::{adapter, commit, v2, workspace::Files},
-    realtime::Request,
+    execution::publication,
+    ports::TransferHost,
+    transfer::v2::{
+        LegacyHost, PullWorkspace, Upload,
+        pull::Options as PullOptions,
+        push::{Files, Host, WireMutation},
+    },
 };
 pub struct Push {
     policy: Policy,
@@ -47,7 +53,7 @@ impl Files for Push {
         );
         Ok(())
     }
-    fn rejected(&self, e: &commit::ServerRejection) -> Error {
+    fn rejected(&self, e: &publication::ServerRejection) -> Error {
         Error::Remote {
             code: e.code.clone(),
             message: e.message.clone(),
@@ -56,7 +62,7 @@ impl Files for Push {
         }
     }
 }
-impl adapter::Host for Push {
+impl Host for Push {
     type Error = Error;
     type Payload = Value;
     type Uploads = content::Upload;
@@ -109,19 +115,19 @@ impl adapter::Host for Push {
     fn stalled(&self) -> Error {
         invalid("Push stalled while files were changing")
     }
-    fn encode_v2(&self, rows: &[v2::WireMutation<'_>]) -> Result<Value> {
+    fn encode_v2(&self, rows: &[WireMutation<'_>]) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }
-    async fn send(&self, request: Request, p: Value) -> Result<Vec<commit::Reply>> {
+    async fn send(&self, request: Request, p: Value) -> Result<Vec<publication::Reply>> {
         let reply = self.socket.request(request, p).await?;
-        let results = serde_json::from_value::<commit::BatchReply>(reply)?.results;
+        let results = serde_json::from_value::<publication::BatchReply>(reply)?.results;
         self.policy.host.observe_commits(&results);
         Ok(results)
     }
 }
 
 impl Run {
-    pub(super) fn observe_commits(&self, results: &[commit::Reply]) {
+    pub(super) fn observe_commits(&self, results: &[publication::Reply]) {
         if let Some(observer) = &self.observer {
             for result in results {
                 if let Some((id, cursor)) = result.acknowledgement() {
@@ -153,7 +159,7 @@ impl TransferHost for Run {
         invalid("Unresolved stale revision")
     }
 }
-impl sync_runtime::application::LegacyHost for Run {
+impl LegacyHost for Run {
     type Workspace = PullWorkspace<pull::Pull>;
     fn pull_workspace(
         &self,
@@ -161,10 +167,7 @@ impl sync_runtime::application::LegacyHost for Run {
         policy: FileOperation<Self::Files<'_>>,
         socket: &Socket,
         id: u64,
-    ) -> (
-        impl std::borrow::Borrow<Self::Workspace>,
-        sync_runtime::pull::Options,
-    ) {
+    ) -> (impl std::borrow::Borrow<Self::Workspace>, PullOptions) {
         PullWorkspace::open(
             pull::Pull {
                 run: self.clone(),
@@ -186,7 +189,7 @@ impl sync_runtime::application::LegacyHost for Run {
         &'a self,
         socket: &'a Socket,
         u: Upload<Store, Run>,
-    ) -> Result<impl adapter::Host<Error = Error> + 'a> {
+    ) -> Result<impl Host<Error = Error> + 'a> {
         let context = self
             .live
             .upload_content(socket, u.vault, u.policy.clone())?;

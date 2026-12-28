@@ -1,7 +1,7 @@
 //! Pull ports for the in-memory vault. Scripted and paired devices share
 //! the same policy checks, observations and failure injection points.
 use super::*;
-use crate::blob::WorkingBytes;
+use sync_content::blob::WorkingBytes;
 
 impl PathFilter for Vault {
     type Error = String;
@@ -97,7 +97,7 @@ impl Store for Vault {
     }
     async fn recover(
         &self,
-        state: &crate::coordinator::Coordinator,
+        state: &crate::execution::coordinator::Coordinator,
         check: Check<'_, String>,
     ) -> Result<()> {
         self.replay(state, check).await
@@ -224,7 +224,7 @@ impl Planning for Vault {
     async fn exists(&self, path: &str) -> Result<bool> {
         Ok(self.disk.indexed_path(path).is_some())
     }
-    fn local_time(&self) -> Result<crate::rules::LocalTime> {
+    fn local_time(&self) -> Result<sync_rules::LocalTime> {
         Ok(self.policy.wall_clock.get().unwrap_or(TEST_TIME))
     }
 }
@@ -302,7 +302,7 @@ impl PayloadIo for Vault {
 }
 
 impl Preparation for Vault {
-    fn utc_time(_: f64) -> Result<crate::rules::LocalTime> {
+    fn utc_time(_: f64) -> Result<sync_rules::LocalTime> {
         Ok(TEST_TIME)
     }
 

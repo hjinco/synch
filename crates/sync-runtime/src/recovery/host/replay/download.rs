@@ -1,6 +1,6 @@
 //! Recover downloaded content from staged bytes or the verified base cache.
 use super::*;
-use crate::blob::{StoredBytes, WholeV2Sizes};
+use sync_content::blob::{StoredBytes, WholeV2Sizes};
 
 struct DownloadJournal<B> {
     intent: RefCell<DownloadIntent>,

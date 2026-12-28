@@ -9,13 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 use sync_resources::memory::{ContentReservation, Hold, LocalStages};
-use sync_runtime::application::blocks::upload_purpose;
 use sync_runtime::{
     local::events::{
         self, Change, FileRead, Observer, Outcome,
         dispatch::{Inspection, Kind, Rename, Source},
     },
-    operations::events::{EventHost, QueuedEvent, submit},
+    session::events::{EventHost, QueuedEvent, submit},
+    transfer::v3::upload_purpose,
 };
 
 /// Structural and ambiguous events need the scanner's rename and deferred-path
@@ -161,7 +161,7 @@ impl EventHost for Run {
     type File = ();
     async fn observe(
         &self,
-        attachment: &sync_runtime::operations::Attachment<crate::store::Store>,
+        attachment: &sync_runtime::session::Attachment<crate::store::Store>,
         path: String,
         change: Change,
         _: Option<()>,
@@ -173,7 +173,7 @@ impl EventHost for Run {
                 let io = LocalIo {
                     run: self.clone(),
                     source,
-                    edits: sync_runtime::realtime::LocalEdits::new(None),
+                    edits: sync_protocol::realtime::LocalEdits::new(None),
                     stages: LocalStages::new(self.live.stages.as_ref(), local::now),
                     store: store.clone(),
                 };
@@ -227,7 +227,7 @@ impl Run {
                 }
                 let changes = std::mem::take(&mut *pending.lock().expect("watch queue poisoned"));
                 if let Err(e) = run.apply_events(changes).await {
-                    use sync_runtime::scheduler::errors::FailureHost;
+                    use sync_runtime::driver::errors::FailureHost;
                     let _ = run.surface(&e);
                 }
             }

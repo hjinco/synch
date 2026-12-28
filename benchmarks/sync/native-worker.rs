@@ -21,12 +21,19 @@ use sync_native::{
 // Comparisons use this same worker on revisions predating the store crate.
 #[cfg(synch_legacy_store)]
 use sync_runtime::store as sync_vault_store;
+#[cfg(synch_legacy_runtime)]
 use sync_runtime::{
     FileStatus, memory::AdmissionMetrics, operations::queue_scan, realtime::Policy,
     rules::FileRules,
 };
 use sync_vault_store::{self as store, Op, Tables};
 use zeroize::Zeroizing;
+#[cfg(not(synch_legacy_runtime))]
+use {
+    sync_diagnostics::files::FileStatus, sync_protocol::realtime::Policy,
+    sync_resources::memory::AdmissionMetrics, sync_rules::FileRules,
+    sync_runtime::session::queue_scan,
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,7 +325,8 @@ async fn handle(
     }
     if let Command::Close = command {
         if let Some(device) = device.take() {
-            device.run.dispose(false).await?;
+            // Skip the flush on both the bool and DrainMode runtime APIs.
+            device.run.dispose(Default::default()).await?;
         }
         return Ok(Value::Null);
     }

@@ -11,14 +11,14 @@ use std::{
     rc::{Rc, Weak},
     time::Duration,
 };
-use sync_runtime::{
+use sync_protocol::{
     realtime::{
         self, Input, Notification, Request, Subscription, Ticket,
         channel::{self, Channel},
     },
-    scheduler::connection,
     transport::SOCKET,
 };
+use sync_runtime::driver::connection;
 use tokio::{sync::mpsc, time};
 use tokio_tungstenite::{
     connect_async,
@@ -169,7 +169,7 @@ impl channel::Host for Io {
         Ok(())
     }
     fn encode_v3(
-        batch: &[sync_runtime::realtime::V3Mutation<'_>],
+        batch: &[sync_protocol::realtime::V3Mutation<'_>],
     ) -> std::result::Result<Self::Body, Self::Error> {
         serde_json::to_value(batch).map_err(|_| Error::Local("Invalid v3 batch".into()))
     }
@@ -360,7 +360,7 @@ impl connection::Socket for Socket {
     fn protocol_error() -> Self::Error {
         Error::Local("Unexpected sync protocol".into())
     }
-    fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession> {
+    fn negotiated(&self) -> Result<sync_protocol::realtime::NegotiatedSession> {
         self.0.negotiated()
     }
     fn storage(&self, watch: bool) -> Result<()> {
@@ -391,7 +391,7 @@ impl connection::Socket for Socket {
 #[test]
 fn only_self_hosted_connections_show_server_upgrade_instructions() {
     use realtime::Deployment::{Managed, SelfHosted, Unknown};
-    use sync_runtime::scheduler::errors::Kind;
+    use sync_runtime::driver::errors::Kind;
 
     for deployment in [Managed, Unknown, SelfHosted] {
         let fault = realtime::Fault::Server {

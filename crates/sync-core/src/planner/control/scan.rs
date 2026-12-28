@@ -2,6 +2,33 @@
 //! require a fresh listing and one queued follow-up behind the active job.
 use super::{Control, Drain, time::Gates};
 
+/// A concurrent listing may replace the baseline during a metadata probe.
+/// Probe the new baseline once, then take a FIFO slot under sustained contention.
+#[derive(Default)]
+pub struct Poll {
+    retried: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AfterProbe {
+    Retry,
+    Unchanged,
+    Scan,
+}
+
+impl Poll {
+    pub fn observed(&mut self, superseded: bool, unchanged: bool) -> AfterProbe {
+        if superseded && !self.retried {
+            self.retried = true;
+            AfterProbe::Retry
+        } else if !superseded && unchanged {
+            AfterProbe::Unchanged
+        } else {
+            AfterProbe::Scan
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Request<T> {
     Join(T),

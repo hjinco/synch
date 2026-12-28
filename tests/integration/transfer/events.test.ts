@@ -44,7 +44,7 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
     await pending;
     expect(vault.reads).toEqual([path]);
     const [rows] = await store.readEntries(["all"]);
-    expect(rows).toMatchObject([{ dirty: true, pendingBaseRevision: 1, pendingV3: expect.any(Object) }]);
+    expect(rows).toMatchObject([{ pendingStatus: "pending", baseRevision: 1, pendingV3: expect.any(Object) }]);
     expect(device.runtime.admissionMetrics()?.stageTimings?.readAndHash.calls).toBe(2);
     expect(device.runtime.admissionMetrics()?.stageTimings?.cpu.calls).toBeGreaterThan(0);
     vault.seedFile("oversized.png", new Uint8Array(11 * 1024 ** 2));
@@ -81,7 +81,7 @@ it("keeps a cancelled listing charged until it settles and never deletes from it
   const scan = device.runtime.reconcileOnce();
   try {
     await expect.poll(() => list.mock.calls.length).toBeGreaterThan(0);
-    device.runtime.stopAutoSync();
+    device.runtime.stopTransfers();
     await expect(scan).rejects.toThrow(/cancelled/i);
     const waits = device.runtime.admissionMetrics()!.admissionWaits;
     const read = vi.fn(async () => new Uint8Array(1));
@@ -114,7 +114,7 @@ it("discards a late missing result from a stopped watcher", async () => {
   const event = device.change({ operation: "watch", path, inspect });
   try {
     await expect.poll(() => inspect.mock.calls.length).toBe(1);
-    device.runtime.stopAutoSync();
+    device.runtime.stopTransfers();
     await expect(event).rejects.toThrow(/cancelled/i);
   } finally {
     result.resolve("missing");

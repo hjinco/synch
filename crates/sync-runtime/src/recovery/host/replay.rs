@@ -156,7 +156,9 @@ where
         {
             return Err(H::invalid("Invalid sync update"));
         }
-        writer.run(crate::mutation::reconcile([change])).await
+        writer
+            .run(crate::execution::mutation::reconcile([change]))
+            .await
     }
     async fn installed(&self, path: &str) -> Result<(), H::Error> {
         self.files

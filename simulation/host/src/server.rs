@@ -11,7 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use sync_runtime::transport::v3::{self as http, Reply};
+use sync_protocol::transport::v3::{self as http, Reply};
 
 struct Worker {
     child: Child,
@@ -181,13 +181,13 @@ impl Server {
             target_cursor: u64,
             entries: Vec<Value>,
             has_more: bool,
-            next_after: Option<sync_runtime::pull::After>,
+            next_after: Option<sync_runtime::execution::listing::After>,
         }
 
         // Verify a single server snapshot even for scans larger than a page.
         let mut heads = Vec::new();
         let mut target = None;
-        let mut after: Option<sync_runtime::pull::After> = None;
+        let mut after: Option<sync_runtime::execution::listing::After> = None;
         loop {
             let reply = self.call(
                 1,

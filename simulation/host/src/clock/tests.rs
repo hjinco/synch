@@ -454,7 +454,7 @@ fn direct_scans_watchers_and_request_errors_record_their_own_outcomes() {
         Error, Fault,
         replay::events::{Problem, Status, Watch, Work},
     };
-    use sync_runtime::{local::events::Change, pull};
+    use sync_runtime::{execution::listing::Request, local::events::Change};
     let simulation = memory_simulation();
     let clock = simulation.controlled_clock(|ready| ready[0]);
     let log = Recording::default();
@@ -468,7 +468,7 @@ fn direct_scans_watchers_and_request_errors_record_their_own_outcomes() {
             .unwrap()
     );
     device.faults().arm(Fault::NetworkError, 0);
-    let request = pull::Request {
+    let request = Request {
         since_cursor: 0,
         target_cursor: None,
         after: None,

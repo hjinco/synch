@@ -1,11 +1,12 @@
 //! Native buffer and transfer primitives for encrypted pulls.
 //! The production Payloads implementation authenticates, verifies and caches them.
 use super::*;
-use crate::{crypto::Cipher, test_support::TestCrypto};
+use crate::test_support::TestCrypto;
+use sync_content::crypto::Cipher;
 use sync_content::ports;
 
-pub(super) type Budget = crate::memory::ByteBudget<Vec<u8>, String>;
-pub(super) type Reservation = crate::memory::ContentReservation<Vec<u8>, String>;
+pub(super) type Budget = sync_resources::memory::ByteBudget<Vec<u8>, String>;
+pub(super) type Reservation = sync_resources::memory::ContentReservation<Vec<u8>, String>;
 
 pub(crate) struct Downloads {
     pub cipher: Cipher<TestCrypto>,
@@ -117,7 +118,12 @@ impl payload::Host for Host<Downloads> {
         Ok(())
     }
     fn observe(&self, _: &(), _: f64) {}
-    async fn download(&self, id: &str, _hold: crate::memory::Hold, _: &()) -> Result<Vec<u8>> {
+    async fn download(
+        &self,
+        id: &str,
+        _hold: sync_resources::memory::Hold,
+        _: &(),
+    ) -> Result<Vec<u8>> {
         self.context
             .blobs
             .borrow()

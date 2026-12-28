@@ -336,15 +336,15 @@ describe("SyncRuntime", () => {
     });
     await syncRuntime.attachVault(store, "vault-1");
     try {
-      await syncRuntime.startAutoSync();
+      await syncRuntime.startTransfers();
       syncRuntime.invalidateDeviceFileRules();
-      expect(await syncRuntime.syncNow()).toBe(false);
+      expect(await syncRuntime.transferNow()).toBe(false);
       expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
         new Error("Sync store changed during pull."), "auto_sync",
       );
       await switching;
       expect(setSyncProgress).toHaveBeenLastCalledWith(await replacement.countSyncProgress());
-      expect(await syncRuntime.syncNow()).toBe(true);
+      expect(await syncRuntime.transferNow()).toBe(true);
       expect(await store.getCursor()).toBe(0);
     } finally {
       open.mockRestore();
@@ -363,7 +363,7 @@ describe("SyncRuntime", () => {
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { getSyncToken, onSyncError });
     await syncRuntime.attachVault(store, "vault-1");
     try {
-      await syncRuntime.startAutoSync();
+      await syncRuntime.startTransfers();
       list.mockClear();
       getSyncToken.mockImplementationOnce(async () => {
         await syncRuntime.closeStore();
@@ -377,7 +377,7 @@ describe("SyncRuntime", () => {
       );
       expect(list).not.toHaveBeenCalled();
       expect(commit).not.toHaveBeenCalled();
-      expect(await syncRuntime.syncNow()).toBe(true);
+      expect(await syncRuntime.transferNow()).toBe(true);
     } finally {
       open.mockRestore();
       await syncRuntime.dispose();
@@ -396,7 +396,7 @@ describe("SyncRuntime", () => {
       });
       await syncRuntime.attachVault(store, "vault-1");
       const request = phase === "history" ? syncRuntime.listDeletedEntries(null, 1)
-        : phase === "pull-only" ? syncRuntime.pullOnlyOnce() : syncRuntime.startAutoSync();
+        : phase === "pull-only" ? syncRuntime.pullOnlyOnce() : syncRuntime.startTransfers();
       const settled = Promise.allSettled([request]);
       await created.promise;
       if (phase === "hello") {
@@ -470,8 +470,8 @@ describe("SyncRuntime", () => {
       echoes.push(await notify());
     };
     try {
-      await syncRuntime.startAutoSync();
-      await syncRuntime.syncNow();
+      await syncRuntime.startTransfers();
+      await syncRuntime.transferNow();
       expect(echoes).toEqual(["ignored"]);
       expect(readBytes).not.toHaveBeenCalled();
     } finally {
@@ -502,8 +502,8 @@ describe("SyncRuntime", () => {
     });
     try {
       await syncRuntime.attachVault(store, "vault-1");
-      await syncRuntime.startAutoSync();
-      expect(await syncRuntime.syncNow()).toBe(true);
+      await syncRuntime.startTransfers();
+      expect(await syncRuntime.transferNow()).toBe(true);
       expect(raw).not.toHaveBeenCalled();
       expect(records.some(row => row.event === "connection_state_changed")).toBe(true);
       expect(order).toEqual(["started", "flush", "read", "completed"]);
@@ -590,7 +590,7 @@ describe("SyncRuntime", () => {
     await syncRuntime.dispose();
     expect(syncRuntime.hasStore()).toBe(true);
     expect(close).not.toHaveBeenCalled();
-    await expect(syncRuntime.startAutoSync()).rejects.toThrow("disposed");
+    await expect(syncRuntime.startTransfers()).rejects.toThrow("disposed");
     await Promise.all([syncRuntime.closeStore(), syncRuntime.closeStore()]);
     expect(close).toHaveBeenCalledOnce();
     expect(syncRuntime.hasStore()).toBe(false);
@@ -611,7 +611,7 @@ describe("SyncRuntime", () => {
     await expect(events.handleLocalChange({ operation: "modify", path: "late.md", file: { readBytes } }))
       .rejects.toThrow("disposed");
     expect(readBytes).not.toHaveBeenCalled();
-    await expect(syncRuntime.startAutoSync()).rejects.toThrow("disposed");
+    await expect(syncRuntime.startTransfers()).rejects.toThrow("disposed");
     await expect(syncRuntime.pullOnlyOnce()).rejects.toThrow("disposed");
     await expect(syncRuntime.reconcileOnce()).rejects.toThrow("disposed");
     await expect(syncRuntime.reconcileAfterFileRuleChange()).rejects.toThrow("disposed");
@@ -667,11 +667,11 @@ describe("SyncRuntime", () => {
     });
     await syncRuntime.attachVault(store, "vault-1");
 
-    await syncRuntime.startAutoSync();
+    await syncRuntime.startTransfers();
 
     expect(setSyncStatus).not.toHaveBeenCalledWith("offline");
     expect(onSyncError).toHaveBeenCalledWith(expect.any(Error), "auto_sync");
-    syncRuntime.stopAutoSync();
+    syncRuntime.stopTransfers();
   });
 
   it("lists local and remote path warnings only after the store is attached", async ({ store }) => {
@@ -724,7 +724,7 @@ describe("SyncRuntime", () => {
   it("does not restore configuration after the syncing callback stops the rule update", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const { syncRuntime } = createTestRuntime(vault, {
-      setSyncStatus: status => { if (status === "syncing") syncRuntime.stopAutoSync(); },
+      setSyncStatus: status => { if (status === "syncing") syncRuntime.stopTransfers(); },
     });
     try {
       await syncRuntime.attachVault(store, "vault-1");

@@ -2,16 +2,25 @@ use super::*;
 use crate::store::Store;
 use content::{Download, Io};
 use recovery::Recovery;
+use sync_content::{Context, Metadata};
+use sync_diagnostics::files::FileStatus;
+use sync_protocol::realtime;
 use sync_runtime::{
-    FileStatus,
-    application::pull::{PullFiles, PullPlatform},
-    coordinator::Coordinator,
-    pull::{
-        self,
-        payload::{Payload, PreparedSlot},
-        *,
+    execution::{
+        coordinator::{Check, Coordinator},
+        listing::Request,
     },
-    realtime,
+    transfer::{
+        PullFiles,
+        v2::{
+            PullPlatform,
+            pull::{
+                self, Apply, DiskExpectation, ExpectedFile, FileEvent, LocalFailure, Options, Page,
+                Rollback,
+                payload::{Payload, PreparedSlot},
+            },
+        },
+    },
 };
 use sync_vault_io::Writer;
 pub struct Pull {
@@ -48,11 +57,7 @@ impl PullPlatform for Pull {
                 .await?,
         )?)
     }
-    async fn metadata(
-        &self,
-        envelope: &str,
-        c: &sync_runtime::mutation::Context<'_>,
-    ) -> Result<Metadata> {
+    async fn metadata(&self, envelope: &str, c: &Context<'_>) -> Result<Metadata> {
         self.run
             .cipher
             .decrypt_metadata(envelope, c)
@@ -98,17 +103,17 @@ impl PullPlatform for Pull {
     async fn exists(&self, p: &str) -> Result<bool> {
         self.run.vault.exists(p).await
     }
-    fn local_time(&self) -> Result<sync_runtime::rules::LocalTime> {
+    fn local_time(&self) -> Result<sync_rules::LocalTime> {
         Ok(crate::vault::local_time())
     }
-    fn utc_time(timestamp: f64) -> Result<sync_runtime::rules::LocalTime> {
+    fn utc_time(timestamp: f64) -> Result<sync_rules::LocalTime> {
         use chrono::{DateTime, Datelike, Timelike};
         let error = || invalid("Invalid conflict copy timestamp");
         if !timestamp.is_finite() {
             return Err(error());
         }
         let t = DateTime::from_timestamp_millis(timestamp as i64).ok_or_else(error)?;
-        Ok(sync_runtime::rules::LocalTime {
+        Ok(sync_rules::LocalTime {
             year: t.year().try_into().map_err(|_| error())?,
             month: t.month(),
             day: t.day(),
@@ -261,7 +266,7 @@ mod tests {
             (1_709_251_199_999., "note.sync-conflict-20240229-235959.md"),
         ] {
             let time = Pull::utc_time(ms).unwrap();
-            let name = sync_runtime::rules::conflict_copy_names("note.md", time)
+            let name = sync_rules::conflict_copy_names("note.md", time)
                 .next()
                 .unwrap();
             assert_eq!(name, expected);

@@ -1,8 +1,7 @@
 #[cfg(feature = "test-support")]
-use crate::operations::SyncRuntime;
+use crate::runtime::SyncRuntime;
 use crate::{crypto::JsBytes, local::encode};
-use sync_resources::memory;
-use sync_resources::memory::{ResourceLimits, ResourceProfile};
+use sync_resources::memory::{self, ResourceLimits, ResourceProfile};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = memoryBudget)]
@@ -183,7 +182,7 @@ impl SharedBudget {
 impl SharedBudget {
     #[wasm_bindgen(js_name = testGrace)]
     pub fn test_grace(&self, enabled: bool) {
-        sync_runtime::realtime::test_grace(enabled);
+        sync_protocol::realtime::test_grace(enabled);
     }
 
     #[wasm_bindgen(js_name = isIdle)]

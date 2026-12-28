@@ -104,7 +104,8 @@ for the exact FastCDC inputs and [v3.json](v3.json) for the packed page digest.
 
 [entry-record.json](entry-record.json) is shared by the Rust serialization test
 and the TypeScript binding test. The remote path has an index key. The absent
-local path has no key. Rust preserves the unknown legacy field on round trips.
+local path has no key. Rust preserves the unknown legacy field on round trips
+and omits the old null pending fields when rewriting the record.
 
 ## Replication
 
@@ -132,7 +133,7 @@ matches the complete request text for its automatic response.
 
 [decisions.json](decisions.json) pairs inputs with expected decisions.
 Preserve Unicode, byte order marks, and line endings in merge cases.
-Run `pnpm test:rust` for the [pull window vectors](../../../../crates/sync-runtime/src/pull/tests.rs),
-[push queue vectors](../../../../crates/sync-runtime/src/push/queue/tests.rs),
+Run `pnpm test:rust` for the [pull window vectors](../../../../crates/sync-runtime/src/transfer/v2/pull/tests.rs),
+[push queue vectors](../../../../crates/sync-runtime/src/transfer/v2/push/queue/tests.rs),
 and [other native decisions](../../../../crates/sync-runtime/src/test_support/decisions.rs).
 The runtime tests exercise the bundled Wasm bindings through the host.

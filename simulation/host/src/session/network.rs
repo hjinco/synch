@@ -6,10 +6,8 @@ use std::{
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
-use sync_runtime::{
-    realtime::{Notification, Storage},
-    scheduler::connection::{ListenerHost, ListenerState},
-};
+use sync_protocol::realtime::{Notification, Storage};
+use sync_runtime::driver::connection::{ListenerHost, ListenerState};
 
 #[derive(Default)]
 pub(crate) struct Subscribers(BTreeMap<u64, Weak<Link>>);

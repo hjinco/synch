@@ -1,6 +1,8 @@
 //! Keep the same-size edit workload distinct from an empty-vault transfer.
 use std::collections::BTreeMap;
-use sync_simulation_host::{Config, Environment, Link, RemoteKind, Simulation, admission, digest};
+use sync_simulation_host::{
+    Config, Environment, Link, RemoteKind, Request, Simulation, admission, digest,
+};
 
 #[test]
 fn offline_edits_cross_multiple_pages_without_serializing_independent_notes() {
@@ -52,11 +54,12 @@ fn offline_edits_cross_multiple_pages_without_serializing_independent_notes() {
     }
     sender.clock.run(sender.scan()).unwrap();
 
-    for (client, upload) in [(&sender, true), (&receiver, false)] {
+    for (client, request) in [(&sender, Request::Push), (&receiver, Request::Pull)] {
+        let upload = matches!(request, Request::Push);
         client.stats().take();
         client.budget.enable_metrics();
         client.clock.start();
-        client.clock.run(client.drain(upload)).unwrap();
+        client.clock.run(client.transfer(request)).unwrap();
         let stats = client.stats().borrow();
         let requests = if upload {
             stats.upload_requests

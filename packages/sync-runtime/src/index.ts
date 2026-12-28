@@ -9,14 +9,24 @@ export type {
   LocalFileEvent,
   SyncChangeSource,
   SyncChangeSourceContext,
+  SyncPresenceEvents,
+  SyncRuntimeDeps,
   SyncTerminalStopReason,
   SyncVaultConfigSource,
 } from "./host/platform";
-export { SyncRuntime, type SyncRuntimeDeps, type SyncHistory, type SyncPresence } from "./runtime";
+export type { ConflictNotice, PullRollbackEvent } from "./host/events";
+export {
+  SyncRuntime,
+  type RuleUpdateResult,
+  type SyncHistory,
+  type SyncPresence,
+  type SyncRuleUpdates,
+} from "./runtime";
 export type { SyncBlockedSyncFile } from "./store/records";
 export * from "./diagnostics/user-visible-status";
 export type {
-  SyncStopScope,
+  DeletedEntryRef,
+  DeletedEntryFailure,
   DeletedEntryPageCursor,
   EntryVersion,
   EntryVersionPageCursor,
@@ -24,9 +34,7 @@ export type {
   SyncDeletedEntriesPage,
   SyncDeletedEntry,
   SyncDeletedEntriesRestoreResult,
-  SyncDeletedEntryRestoreFailure,
   SyncDeletedEntriesPurgeResult,
-  SyncDeletedEntryPurgeFailure,
   SyncEntryVersionPreview,
 } from "./types";
 export { isSyncPausedError } from "./transport/sync-pause";

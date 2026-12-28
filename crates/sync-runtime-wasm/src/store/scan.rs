@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use sync_runtime::reconcile::{Entries, Entry};
+use sync_runtime::local::reconcile::{Entries, Entry};
 use sync_vault_store::{self as store, Record, ScanFields};
 use wasm_bindgen::prelude::*;
 
@@ -189,7 +189,7 @@ impl ScanCache {
 #[derive(Default)]
 pub(crate) struct IndexCache {
     pages: Cell<Option<(Entries, Vec<Page>)>>,
-    pub(crate) poll: RefCell<Option<crate::operations::PollSnapshot>>,
+    pub(crate) poll: RefCell<Option<crate::local::scan::PollSnapshot>>,
 }
 
 struct Page {
