@@ -2186,6 +2186,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-trace"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sync-vault-io"
 version = "0.1.0"
 dependencies = [
