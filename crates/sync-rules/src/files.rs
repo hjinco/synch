@@ -13,6 +13,8 @@ pub struct FileRules {
     pub include_other_files: bool,
     pub excluded_folders: Vec<String>,
     pub included_hidden_folders: Vec<String>,
+    #[serde(default)]
+    pub excluded_patterns: Vec<String>,
 }
 
 pub fn hidden(path: &str) -> bool {
@@ -258,6 +260,12 @@ impl FileRules {
         classify(path, dir) == PathClass::Normal && self.includes_normal(path)
     }
 
+    pub fn matches_excluded_pattern(&self, path: &str) -> bool {
+        self.excluded_patterns
+            .iter()
+            .any(|pattern| super::matches_pattern(path, pattern))
+    }
+
     pub(super) fn allows_hidden(&self, path: &str) -> bool {
         !hidden(path) || under(path, &self.included_hidden_folders)
     }
@@ -266,6 +274,7 @@ impl FileRules {
         if path.is_empty()
             || conflict_parts(basename(path)).is_some()
             || under(path, &self.excluded_folders)
+            || self.matches_excluded_pattern(path)
             || !self.allows_hidden(path)
         {
             return false;

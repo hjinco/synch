@@ -8,6 +8,7 @@ import {
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { checkServerHealth } from "../adapters/server-health";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
+import type { FileRuleUpdate } from "../settings/store";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
@@ -604,10 +605,42 @@ export class SynchPluginController implements SynchSettingsController {
     });
   }
 
-  async updateExcludedFolders(paths: string[]): Promise<void> {
-    await this.updateSyncFileRules({
-      excludedFolders: paths,
+  async setMenuExclusion(
+    key: "excludedFolders" | "excludedPatterns",
+    value: string,
+    excluded: boolean,
+  ): Promise<boolean> {
+    await this.updateSyncFileRules(current => ({
+      [key]: excluded ? [...current[key], value] : current[key].filter(entry => entry !== value),
+    }));
+    // The runtime can report a failed write through onSyncError and still resolve.
+    return this.getSyncFileRules()[key].includes(value) === excluded;
+  }
+
+  async updateExclusions(
+    key: "excludedFolders" | "excludedPatterns",
+    initial: string[],
+    edited: string[],
+  ): Promise<void> {
+    // Apply only the editor's changes. A menu action or another editor may
+    // have saved a different list since these settings were rendered.
+    const original = new Set(initial);
+    await this.updateSyncFileRules(current => {
+      const saved = new Set(current[key]);
+      const next = edited.filter(entry => !original.has(entry) || saved.has(entry));
+      for (const entry of saved) {
+        if (!original.has(entry)) next.push(entry);
+      }
+      return { [key]: next };
     });
+  }
+
+  listVaultFilePaths(): string[] {
+    return this.plugin.app.vault
+      .getFiles()
+      .map((file) => file.path)
+      .filter((path) => path.length > 0)
+      .sort((left, right) => left.localeCompare(right));
   }
 
   async updateIncludedHiddenFolders(paths: string[]): Promise<void> {
@@ -955,7 +988,7 @@ export class SynchPluginController implements SynchSettingsController {
     this.emitUiEvent({ type: "storage-status-changed" });
   }
 
-  private async updateSyncFileRules(changes: Partial<SyncFileRules>): Promise<void> {
+  private async updateSyncFileRules(changes: FileRuleUpdate): Promise<void> {
     await this.syncController.rules.update(async ({ invalidate }) => {
       const changed = await this.settingsStore.updateFileRules(
         changes, this.configDir(), invalidate,

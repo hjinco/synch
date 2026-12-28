@@ -258,6 +258,34 @@ fn queue_preserves_submission_order_and_recovers_after_rename_even_after_a_faile
 }
 
 #[test]
+fn pattern_aliases_require_storage_confirmation_only_for_possible_matches() {
+    let mut policy = rules(false);
+    policy.file_rules.excluded_patterns =
+        vec!["/Note.md".into(), "Work/*.md".into(), "Caf??.md".into()];
+    let selection = FileSelection::new(policy);
+    assert_eq!(selection.alias_exclusion("Note.md"), Some(true));
+    assert_eq!(selection.alias_exclusion("note.md"), None);
+    assert_eq!(selection.alias_exclusion("sub/note.md"), Some(false));
+    assert_eq!(selection.alias_exclusion("work/a.md"), None);
+    assert_eq!(selection.alias_exclusion("other/a.md"), Some(false));
+    // The stored spelling may use an e followed by a combining accent.
+    assert_eq!(selection.alias_exclusion("Café.md"), None);
+}
+
+#[test]
+fn unrelated_unicode_paths_skip_storage_lookups() {
+    let mut policy = rules(false);
+    policy.file_rules.include_other_files = true;
+    policy.file_rules.excluded_patterns = vec!["*.tmp".into(), "비공개/**".into()];
+    let selection = FileSelection::new(policy);
+    assert_eq!(selection.alias_exclusion("일기.md"), Some(false));
+    assert_eq!(selection.alias_exclusion("notes/n.md"), Some(false));
+    assert_eq!(selection.alias_exclusion("일기.TMP"), None);
+    assert_eq!(selection.alias_exclusion("비공개/일기.md"), Some(true));
+    assert_eq!(selection.alias_exclusion("비공개"), Some(true));
+}
+
+#[test]
 fn alias_checks_use_shared_keys_and_uploads_respect_managed_settings() {
     let mut policy = rules(false);
     policy.file_rules.excluded_folders.push("Private".into());

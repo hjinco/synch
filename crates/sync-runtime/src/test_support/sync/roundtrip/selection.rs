@@ -1,11 +1,13 @@
 use super::*;
 
+#[derive(Clone)]
 pub(super) enum DeviceRules {
     RegularFiles,
     WithConfig,
     WithoutMainSettings,
     WithoutPdf,
     WithoutFolder(&'static str),
+    WithoutPattern(&'static str),
 }
 
 impl DeviceRules {
@@ -19,6 +21,9 @@ impl DeviceRules {
         rules.file_rules.include_pdf = !matches!(self, Self::WithoutPdf);
         if let Self::WithoutFolder(folder) = self {
             rules.file_rules.excluded_folders.push(folder.into());
+        }
+        if let Self::WithoutPattern(pattern) = self {
+            rules.file_rules.excluded_patterns.push(pattern.into());
         }
         Rc::new(session::FileSelection::new(rules))
     }

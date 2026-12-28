@@ -114,6 +114,11 @@ class DomTextComponent {
     return this;
   }
 
+  setValue(value: string): this {
+    this.inputEl.value = value;
+    return this;
+  }
+
   onChange(handler: (value: string) => void | Promise<void>): this {
     this.changeHandler = handler;
     return this;

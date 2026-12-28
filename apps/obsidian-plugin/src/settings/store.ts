@@ -16,6 +16,8 @@ import {
   SYNCH_SETTINGS_KEY,
 } from "./schema";
 
+export type FileRuleUpdate = Partial<SyncFileRules> | ((current: SyncFileRules) => Partial<SyncFileRules>);
+
 export class SynchSettingsStore {
   private saves = Promise.resolve();
   private settings: SynchPluginSettings = DEFAULT_SYNCH_PLUGIN_SETTINGS;
@@ -74,13 +76,16 @@ export class SynchSettingsStore {
   }
 
   updateFileRules(
-    changes: Partial<SyncFileRules>,
+    changes: FileRuleUpdate,
     configDir = "",
     onChange?: () => void,
   ): Promise<boolean> {
     return this.update(
       "fileRules",
-      (current) => normalizeSyncFileRules({ ...current, ...changes }, configDir),
+      (current) => {
+        const patch = typeof changes === "function" ? changes(current) : changes;
+        return normalizeSyncFileRules({ ...current, ...patch }, configDir);
+      },
       onChange,
     );
   }

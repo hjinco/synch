@@ -4,6 +4,7 @@ export {
   filterVaultConfigFolders,
   filterVaultConfigPaths,
   findConflictPaths,
+  matchExcludedPatterns,
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
   getConflictOriginalPath,
@@ -16,5 +17,6 @@ export {
   isSyncableVaultPath,
   shouldSyncPath,
   shouldSyncVaultConfigPath,
+  validateGlobPattern,
   vaultPathAliasKey,
 } from "../wasm/bindings.js";

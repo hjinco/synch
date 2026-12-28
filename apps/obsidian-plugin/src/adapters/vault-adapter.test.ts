@@ -283,6 +283,19 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("applies ignore patterns to hidden files without pruning unrelated siblings", async () => {
+    const plugin = createTestPlugin();
+    const storage = plugin.app.vault.adapter;
+    await storage.mkdir(".assets");
+    await storage.mkdir(".assets/sub");
+    await storage.write(".assets/sub/ignored.md", "private");
+    await storage.write(".assets/sub/photo.png", "image");
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"], excludedPatterns: ["*.md"],
+    }));
+    expect((await adapter.listHiddenFiles()).map(file => file.path)).toEqual([".assets/sub/photo.png"]);
+  });
+
   it("visits overlapping hidden roots once and leaves the config folder to the settings source", async () => {
     const plugin = createTestPlugin();
     const { adapter: storage, configDir } = plugin.app.vault;
