@@ -1,5 +1,6 @@
 //! Hosts identify platform exceptions. Rust interprets server codes and decides
 //! whether to stop, report or ignore a failure.
+use crate::execution::publication::CommitFailure;
 use serde::Deserialize;
 
 use sync_protocol::realtime::REPAIR_MESSAGE;
@@ -33,6 +34,15 @@ impl ErrorFacts {
             Some(Kind::Unavailable)
         } else if server_pause(code, self.api_message.as_deref()) {
             Some(Kind::Paused)
+        } else if self.realtime
+            && code.is_some_and(|code| {
+                // The upload worker consumes the first repairable rejection.
+                // A propagated rejection means no automatic repair remains.
+                let failure = CommitFailure::classify(code);
+                failure == CommitFailure::Permanent || failure.needs_rebuild()
+            })
+        {
+            Some(Kind::CommitRejected)
         } else if self.connection {
             Some(Kind::Connection)
         } else if self.rules {
@@ -110,6 +120,46 @@ mod tests {
         assert_eq!(facts.clone().classify(), Some(Kind::Paused));
         facts.unavailable = true;
         assert_eq!(facts.classify(), Some(Kind::Unavailable));
+    }
+
+    #[test]
+    fn commit_rejections_stop_only_after_the_worker_returns_them() {
+        for code in [
+            "upload_not_sealed",
+            "upload_expired",
+            "invalid_upload",
+            "upload_closed",
+            "upload_not_found",
+            "mutation_conflict",
+            "invalid_reference",
+            "metadata_too_large",
+            "version_mismatch",
+        ] {
+            let mut facts = ErrorFacts {
+                code: Some(code.into()),
+                ..Default::default()
+            };
+            assert_eq!(facts.clone().classify(), None);
+            facts.realtime = true;
+            assert_eq!(
+                sync_failure(facts.classify()),
+                SyncFailure::Stop(Stop::CommitRejected)
+            );
+        }
+        for code in [
+            "unavailable",
+            "rate_limited",
+            "unknown",
+            "stale_revision",
+            "quota_exceeded",
+        ] {
+            let facts = ErrorFacts {
+                code: Some(code.into()),
+                realtime: true,
+                ..Default::default()
+            };
+            assert_eq!(facts.classify(), None);
+        }
     }
 
     #[test]

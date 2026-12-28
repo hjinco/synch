@@ -7,9 +7,20 @@ use sync_content::v3::Id;
 #[derive(Default)]
 pub(super) struct Uploads {
     paths: RefCell<HashMap<String, Id>>,
+    rebuilt: RefCell<HashMap<Id, u64>>,
 }
 
 impl Coordinator {
+    // A fresh mutation gets a different ID. Bound automatic repairs by the
+    // entry and base instead, across drains and reconnects on this store.
+    pub(crate) fn first_rebuild(&self, entry: Id, base: u64) -> bool {
+        self.0.uploads.rebuilt.borrow_mut().insert(entry, base) != Some(base)
+    }
+
+    pub(crate) fn clear_rebuild(&self, entry: Id) {
+        self.0.uploads.rebuilt.borrow_mut().remove(&entry);
+    }
+
     pub(crate) fn watch_upload<'a>(&'a self, path: &'a str, upload: Id) -> UploadWatch<'a> {
         let watches = &self.0.uploads;
         watches.paths.borrow_mut().insert(path.to_owned(), upload);

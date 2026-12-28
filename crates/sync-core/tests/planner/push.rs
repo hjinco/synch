@@ -2,7 +2,7 @@ use super::{EntryId, Planner, file};
 use sync_core::{
     Local, Mutation, Token,
     planner::{push::*, state::Image},
-    publication::Work,
+    publication::{Phase, Proof, Work},
     scan::Source,
 };
 
@@ -57,7 +57,10 @@ fn a_draft_needs_an_observation_but_a_possible_receipt_survives_invalidation() {
     for request in [Work::Seal, Work::VerifyMetadata] {
         assert_eq!(push(unverified, request).plan(), Ok(Command::AwaitHash));
     }
+    let retry = Phase::Submitted.plan(ID, Proof::SubmittedUpload);
+    assert_eq!(retry, Work::ReplayUpload(ID));
     for image in [unverified, Image::Deleted, Image::File(file(2, 3))] {
+        assert_eq!(push(image, retry).plan(), Ok(Command::ReplayUpload(ID)));
         assert_eq!(
             push(image, Work::ReplayMetadata(ID)).plan(),
             Ok(Command::Metadata(Metadata::Replay(ID)))

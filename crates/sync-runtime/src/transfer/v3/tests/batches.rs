@@ -615,22 +615,14 @@ fn ambiguous_acknowledgements_keep_only_unconfirmed_upload_commits_and_the_curso
             })
             .count();
         assert_eq!(unconfirmed, if fault == "lost" { 3 } else { 1 }, "{fault}");
-        // A targeted lookup finds no committed head. Reopen only those
-        // entries, then let a fresh pass publish their current contents.
+        // With the original base still current, only the unconfirmed
+        // requests need to be replayed. No second body upload is needed.
         server.page(33, false);
-        let reopened = run_ready(queue(&client).push(vec![], || false)).unwrap();
-        assert_eq!(reopened.mutations_pushed, 0);
         let retry = run_ready(queue(&client).push(vec![], || false)).unwrap();
-        assert_eq!(retry.mutations_pushed, unconfirmed);
+        assert_eq!(retry.mutations_pushed, unconfirmed, "{fault}");
         assert_eq!(server.batch_put.queries.get(), 0);
-        assert_eq!(
-            *server.batch_put.requests.borrow(),
-            if unconfirmed == 3 {
-                vec![3, 3]
-            } else {
-                vec![3]
-            }
-        );
+        assert_eq!(*server.batch_put.requests.borrow(), [3]);
+        assert_eq!(server.commits.borrow().len(), 3 + unconfirmed);
         assert_eq!(client.0.cursor.get(), 33);
         assert_eq!(client.budget().usage().reserved, 0.);
     }

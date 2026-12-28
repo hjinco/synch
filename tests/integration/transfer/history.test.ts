@@ -52,6 +52,37 @@ it.each([100, 8 * MiB + 1])("previews a deleted v3 revision of %i bytes after a 
   expect(await first.vault.exists(path)).toBe(false);
 });
 
+it.each([1, 2])("bounds recovery when the server cancels an upload %i time(s)", async losses => {
+  const { baseUrl, remote } = await setup();
+  const { device, vault, store } = await wasm(baseUrl, remote);
+  vault.seedText("retry.md", "keep");
+  const events = vi.spyOn(device.diagnostics, "record");
+  const transfers = new Set<string>();
+  device.network.controls.afterResponse(async (input, reply) => {
+    if (input.method !== "PUT" || reply.status >= 300 || transfers.size >= losses) return;
+    // Close the active transfer after the bytes arrive but before commit.
+    transfers.add(input.url);
+    const cancelled = await device.network.controls.request({
+      method: "DELETE", url: input.url, headers: input.headers,
+    });
+    expect(cancelled.status).toBe(204);
+  });
+  const result = await device.runtime.syncOnce(undefined);
+  expect(transfers.size).toBe(losses);
+  expect(device.network.uploads).toHaveLength(2);
+  expect(device.network.commitSizes).toEqual([1, 1]);
+  expect(result.complete).toBe(losses === 1);
+  expect(await store.getCursor()).toBe(losses === 1 ? 1 : 0);
+  expect(await store.listDirtyEntries()).toHaveLength(losses === 1 ? 0 : 1);
+  expect(await vault.readText("retry.md")).toBe("keep");
+  expect(events.mock.calls.some(([event]) => event.type === "retry_scheduled")).toBe(false);
+  if (losses === 2) {
+    expect(device.errors).toContainEqual(expect.objectContaining({ code: "upload_expired" }));
+  } else {
+    expect(device.errors).toEqual([]);
+  }
+});
+
 it.each(["quota", "temporary"])("reports a %s rejection without losing the staged v3 upload", async fault => {
   const { baseUrl, remote } = await setup();
   const peer = await wasm(baseUrl, remote);

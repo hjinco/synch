@@ -47,6 +47,7 @@ pub enum Worker {
     Seal,
     VerifyMetadata,
     ResolveMetadata,
+    ResolveUpload,
 }
 
 impl From<execution::Command> for Worker {
@@ -56,6 +57,7 @@ impl From<execution::Command> for Worker {
             Upgrade => Self::Upgrade,
             Apply => Self::Apply,
             Defer => Self::Defer,
+            Publish(Work::ReplayUpload(_)) => Self::ResolveUpload,
             Publish(Work::Seal) => Self::Seal,
             Publish(Work::VerifyMetadata) => Self::VerifyMetadata,
             Publish(Work::ReplayMetadata(_)) => Self::ResolveMetadata,
@@ -77,6 +79,7 @@ pub enum File {
     AwaitHash,
     VerifyMetadata,
     ReplayMetadata,
+    ReplayUpload,
     Seal,
     ContinueHead,
     DeferHead,
@@ -139,6 +142,7 @@ impl From<push::Command> for File {
             Command::AwaitHash => Self::AwaitHash,
             Command::Metadata(Metadata::Verify) => Self::VerifyMetadata,
             Command::Metadata(Metadata::Replay(_)) => Self::ReplayMetadata,
+            Command::ReplayUpload(_) => Self::ReplayUpload,
             Command::Body => Self::Seal,
         }
     }

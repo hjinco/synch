@@ -47,6 +47,8 @@
 
 - Respect ignore patterns across path capitalization and Unicode differences while keeping unrelated files in selected hidden folders.
 - Preserve consecutive file menu exclusions and confirm changes only after saving them.
+- Stop repeated upload attempts when the server rejects a replacement upload. Synch keeps your local edits and reports the error.
+- Fix an upload conflict that could occur after reconnecting when the server had already received the file but the app hadn't confirmed the save.
 - Reject oversized v2 downloads before processing their contents.
 - Keep recovery information when a file grows beyond the memory limit during replacement and retry recovery later.
 - Stop sending new attachment blocks when the server reports that storage is full.

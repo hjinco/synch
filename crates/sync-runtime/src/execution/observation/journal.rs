@@ -70,9 +70,7 @@ pub(crate) fn commit_proof(
     }
     match outgoing(journal)? {
         Work::ReplayMetadata(id) if id == mutation(operation) => Ok(V3Proof::MetadataOnly),
-        Work::Seal if pending.upload_commit() && pending.mutation_id == operation.to_string() => {
-            Ok(V3Proof::Transfer(operation))
-        }
+        Work::ReplayUpload(id) if id == mutation(operation) => Ok(V3Proof::Transfer(operation)),
         _ => Err(invalid),
     }
 }

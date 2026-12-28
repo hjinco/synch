@@ -175,6 +175,10 @@ fn independent_saves_after_a_merge_never_choose_between_ambiguous_prefixes() {
 #[test]
 fn receipt_expiry_cannot_reopen_an_ambiguous_commit_or_claim() {
     let id = Mutation(9);
+    assert_eq!(
+        Planner::claim(Work::ReplayUpload(id), || panic!()),
+        Claim::Reopen
+    );
     let lookup = Work::ReplayMetadata(id);
     assert_eq!(Planner::claim(lookup, || false), Claim::Defer);
     assert_eq!(Planner::claim(lookup, || true), Claim::Lookup);

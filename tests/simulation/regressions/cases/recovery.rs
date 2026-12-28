@@ -98,7 +98,9 @@ fn a_crash_before_commit_retries_with_the_same_identity() -> Result<()> {
         world.cancel_upload(0, UploadStage::Commit)?;
         world.reopen(0)?;
         assert_eq!(world.cursor(), u64::from(edit));
+        let (_, uploads, replies) = world.writes();
         world.sync_once(0)?;
+        assert_eq!(world.writes(), (u64::from(edit) + 1, uploads, replies + 1));
         world.pull(1)?;
         world.expect_histories(&[(NOTE, b"submitted", &id)])?;
         assert_eq!(world.cursor(), u64::from(edit) + 1);

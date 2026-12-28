@@ -53,12 +53,14 @@ pub enum Work {
     Seal,
     VerifyMetadata,
     ReplayMetadata(Mutation),
+    ReplayUpload(Mutation),
 }
 
 impl Phase {
     pub fn plan(self, operation: Mutation, proof: Proof) -> Work {
         match (self, proof) {
-            (_, Proof::Transfer | Proof::SubmittedUpload) => Work::Seal,
+            (Self::Submitted, Proof::SubmittedUpload) => Work::ReplayUpload(operation),
+            (_, Proof::Transfer) | (Self::Queued, Proof::SubmittedUpload) => Work::Seal,
             (Self::Queued, Proof::Metadata) => Work::VerifyMetadata,
             (Self::Submitted, Proof::Metadata) => Work::ReplayMetadata(operation),
         }

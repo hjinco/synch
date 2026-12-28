@@ -29,6 +29,7 @@ export interface SyncVaultConfigSource {
 }
 
 export type SyncTerminalStopReason =
+  | { type: "commit_rejected"; error: Error }
   | { type: "update_required"; error: Error }
   | { type: "sync_paused"; error: Error }
   | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }

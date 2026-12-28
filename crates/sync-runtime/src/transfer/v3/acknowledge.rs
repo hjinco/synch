@@ -33,6 +33,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let revision = row.revision;
         let path = row.path.as_ref().filter(|_| recovered).cloned();
         self.apply_ack(journal, row, entry, confirmation).await?;
+        self.coordinator.clear_rebuild(entry);
         if let Some(path) = path {
             self.host
                 .file_completed(Direction::Upload, &path, Operation::Upsert, revision);

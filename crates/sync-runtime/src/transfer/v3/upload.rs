@@ -1,5 +1,6 @@
 use super::*;
 use crate::execution::coordinator::{UploadClaim, UploadWatch};
+use crate::execution::publication::CommitFailure;
 use manifest::Source;
 use sync_content::v3::{
     MIN_BLOCK, OVERHEAD, SealedRevision,
@@ -262,9 +263,17 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 .await?
         };
         let _slot = slot();
-        self.finish_upload(draft, pending, watch.as_ref(), result)
-            .await
-            .map(Some)
+        match result {
+            Err(e) if CommitFailure::classify(&e.code).needs_rebuild() => {
+                self.rebuild_upload(&pending.journal, path, mutation, e)
+                    .await?;
+                Ok(None)
+            }
+            other => self
+                .finish_upload(draft, pending, watch.as_ref(), other)
+                .await
+                .map(Some),
+        }
     }
 
     async fn send_upload(
@@ -309,7 +318,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         };
         if let Err(error) = result {
             // No commit was issued. Release the reservation if still connected.
-            let _ = self.abandon(path, transfer).await;
+            let _ = self.abandon(path, transfer.transfer).await;
             return Err(error);
         }
         Ok(Some(Uploaded {
@@ -359,7 +368,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         if !matches!(current, Ok(true)) {
             drop(guard);
             self.coordinator.request_rescan();
-            self.abandon(path, transfer).await?;
+            self.abandon(path, transfer.transfer).await?;
             return current.map(|_| None);
         }
         let journal = if let Some(watch) = watch {
@@ -437,10 +446,42 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         Ok(cursor)
     }
 
-    async fn abandon(&self, path: &str, transfer: http::Upload) -> Result<(), H::Error> {
-        let _guard = Coordinator::transfer(self.vault, transfer.transfer).await;
+    /// A rejected transfer cannot be fixed by replaying its commit. Release
+    /// an open writer before making the journal eligible for another PUT.
+    pub(super) async fn rebuild_upload(
+        &self,
+        journal: &StateRow,
+        path: &str,
+        mutation: Id,
+        rejection: ServerRejection,
+    ) -> Result<(), H::Error> {
+        let entry = journal.entry_id.parse().map_err(H::invalid)?;
+        self.check_generation()?;
+        if CommitFailure::classify(&rejection.code) == CommitFailure::CancelAndRebuild {
+            self.abandon(path, mutation).await?;
+            self.check_generation()?;
+        }
+        if self.coordinator.recovery_pending(&journal.entry_id) {
+            return Ok(());
+        }
+        if journal.dirty.as_ref().is_some_and(|p| p.upload_commit()) {
+            self.reopen_dispatch(journal).await?;
+        }
+        if !self.coordinator.first_rebuild(entry, journal.base.revision) {
+            return Err(self.host.rejected(rejection));
+        }
+        Ok(())
+    }
+
+    async fn abandon(&self, path: &str, transfer: Id) -> Result<(), H::Error> {
+        let _guard = Coordinator::transfer(self.vault, transfer).await;
         match self
-            .send(path, Direction::Upload, transfer.cancel(), None)
+            .send(
+                path,
+                Direction::Upload,
+                http::Upload::cancel_transfer(transfer),
+                None,
+            )
             .await
         {
             Ok(_) => Ok(()),
@@ -513,10 +554,16 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         journal: &StateRow,
         result: &Result<u64, ServerRejection>,
     ) -> Result<(), H::Error> {
-        if matches!(result, Err(rejection) if rejection.code=="stale_revision") {
-            self.reject_dispatch(journal).await?;
-        } else if result.is_err() && journal.dirty.as_ref().is_some_and(|p| p.upload_commit()) {
-            self.reopen_dispatch(journal).await?;
+        if let Err(rejection) = result {
+            match CommitFailure::classify(&rejection.code) {
+                CommitFailure::Stale => self.reject_dispatch(journal).await?,
+                CommitFailure::Quota
+                    if journal.dirty.as_ref().is_some_and(|p| p.upload_commit()) =>
+                {
+                    self.reopen_dispatch(journal).await?;
+                }
+                _ => {}
+            }
         }
         Ok(())
     }

@@ -90,6 +90,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 self.metadata_only(state, pending, entry, info, command)
                     .await?
             }
+            push::Command::ReplayUpload(id) => {
+                let path = local.live_path().ok_or_else(invalid)?;
+                let mutation = Id::from_bytes(id.0.to_be_bytes()).map_err(H::invalid)?;
+                Box::pin(self.blocks.retry_upload_commit(state, path, mutation)).await?
+            }
             push::Command::Body => {
                 self.execute_body(state, pending, entry, interactive)
                     .await?
@@ -131,7 +136,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .ok_or_else(invalid)?;
         blocks.admit(path, Direction::Upload).await?;
         let expected = self.verify_draft(entry, path, pending).await?;
-        // Reconcile an unconfirmed upload before preparing a fresh transfer.
+        // Legacy dispatches without a saved transfer proof cannot be replayed.
         if !pending.queued_block() {
             blocks.reopen_dispatch(state).await?;
             return Ok(None);

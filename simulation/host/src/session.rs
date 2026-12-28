@@ -399,6 +399,7 @@ impl FailureHost<Error> for Device {
     fn classify(&self, error: &Error) -> Result<Option<errors::Kind>> {
         Ok(errors::ErrorFacts {
             code: error.code().map(str::to_owned),
+            realtime: matches!(error, Error::Rejected(_)),
             ..Default::default()
         }
         .classify())

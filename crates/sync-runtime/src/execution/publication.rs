@@ -16,6 +16,38 @@ pub struct ServerRejection {
     pub message: String,
 }
 
+/// Only a matched commit rejection can authorize a new upload. A transport
+/// failure or an unknown code leaves the original dispatch available for retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitFailure {
+    Stale,
+    Quota,
+    Retry,
+    Rebuild,
+    CancelAndRebuild,
+    Permanent,
+}
+
+impl CommitFailure {
+    pub(crate) fn classify(code: &str) -> Self {
+        match code {
+            "stale_revision" => Self::Stale,
+            "quota_exceeded" => Self::Quota,
+            "upload_not_sealed" => Self::CancelAndRebuild,
+            "upload_expired" | "invalid_upload" | "upload_closed" | "upload_not_found" => {
+                Self::Rebuild
+            }
+            "mutation_conflict" | "metadata_too_large" | "invalid_reference"
+            | "version_mismatch" => Self::Permanent,
+            _ => Self::Retry,
+        }
+    }
+
+    pub(crate) fn needs_rebuild(self) -> bool {
+        matches!(self, Self::Rebuild | Self::CancelAndRebuild)
+    }
+}
+
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;

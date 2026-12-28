@@ -42,6 +42,162 @@ pub(super) fn restart(client: &Client) -> Client {
     next
 }
 
+fn interrupted_commit() -> Client {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    client.edit(b"submitted");
+    server.page(0, false);
+    server.lose_ack.set(true);
+    assert!(push(&client).is_err());
+    assert!(client.state().dirty.unwrap().upload_commit());
+    assert_eq!(server.puts.get(), 1);
+    restart(&client)
+}
+
+#[test]
+fn upload_replay_keeps_the_exact_request_and_rebases_a_later_save() {
+    let client = interrupted_commit();
+    let server = &client.0.server;
+    let original = server.commit.borrow().clone();
+    let journal = client.state();
+    client.write(b"later save");
+    server.page(0, false);
+    server.lose_ack.set(true);
+    assert!(push(&client).is_err());
+    assert_eq!(*server.commit.borrow(), original);
+    assert_eq!(client.state(), journal);
+    assert_eq!(client.0.cursor.get(), 0);
+
+    // The commit won the race after the targeted listing. The mock checks
+    // every field against the original request before returning its receipt.
+    server.page(0, false);
+    server.receipt.replace(Some(original.clone()));
+    assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+    assert!(server.receipt.borrow().is_none());
+    assert_eq!(server.puts.get(), 1);
+    assert_eq!(client.state().base.revision, 1);
+    assert!(client.state().dirty.unwrap().queued_block());
+    assert_eq!(client.received(), b"later save");
+    assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+    let next = server.commit.borrow();
+    assert_eq!(next["baseRevision"], 1);
+    assert_ne!(next["mutationId"], original["mutationId"]);
+    assert!(client.state().dirty.is_none());
+}
+
+#[test]
+fn unusable_upload_proof_requeues_the_edit_without_accepting_it() {
+    for code in ["upload_expired", "invalid_upload"] {
+        let client = interrupted_commit();
+        let server = &client.0.server;
+        let original = server.commit.borrow().clone();
+        server.page(0, false);
+        server.reject_once.set(Some(code));
+        assert_eq!(push(&client).unwrap().mutations_pushed, 0);
+        assert!(server.reject_once.get().is_none());
+        assert!(client.state().dirty.unwrap().queued_block());
+        assert_eq!(client.0.cursor.get(), 0);
+        assert_eq!(server.puts.get(), 1);
+        assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+        assert_eq!(server.puts.get(), 2);
+        assert_ne!(server.commit.borrow()["mutationId"], original["mutationId"]);
+    }
+}
+
+#[test]
+fn unsealed_commit_releases_the_reservation_before_one_fresh_upload() {
+    let client = interrupted_commit();
+    let server = &client.0.server;
+    let journal = client.state();
+    server.page(0, false);
+    server.reject_once.set(Some("upload_not_sealed"));
+    server.cancel_error.set(true);
+    assert_eq!(push(&client).err().as_deref(), Some("lost cancellation"));
+    assert_eq!(client.state(), journal);
+    assert_eq!(server.puts.get(), 1);
+
+    server.cancel_error.set(false);
+    server.page(0, false);
+    server.reject_once.set(Some("upload_not_sealed"));
+    assert_eq!(push(&client).unwrap().mutations_pushed, 0);
+    assert!(server.cancelled.take());
+    assert!(client.state().dirty.unwrap().queued_block());
+    assert_eq!(server.puts.get(), 1);
+    assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+    assert_eq!(client.state().base.revision, 1);
+    assert_eq!(server.puts.get(), 2);
+    assert_eq!(client.received(), b"submitted");
+}
+
+#[test]
+fn a_repeated_invalid_transfer_stops_instead_of_rebuilding_forever() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    client.edit(b"local");
+    server.page(0, false);
+    server.reject_once.set(Some("upload_not_sealed"));
+    assert_eq!(push(&client).unwrap().mutations_pushed, 0);
+    assert!(server.cancelled.take());
+    server.reject_once.set(Some("invalid_upload"));
+    assert_eq!(push(&client).err().as_deref(), Some("invalid_upload"));
+    assert_eq!(server.puts.get(), 2);
+    assert_eq!(client.0.cursor.get(), 0);
+    assert!(client.state().dirty.unwrap().queued_block());
+    assert_eq!(client.received(), b"local");
+}
+
+#[test]
+fn a_transient_commit_rejection_preserves_the_submitted_identity() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    client.edit(b"local");
+    server.page(0, false);
+    server.reject_once.set(Some("unavailable"));
+    assert_eq!(push(&client).err().as_deref(), Some("unavailable"));
+    let pending = client.state().dirty.unwrap();
+    assert!(pending.upload_commit());
+    server.page(0, false);
+    assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+    assert_eq!(server.commit.borrow()["mutationId"], pending.mutation_id);
+    assert_eq!(server.puts.get(), 1);
+}
+
+#[test]
+fn upload_expiry_in_flight_requires_a_fresh_base_check() {
+    let client = interrupted_commit();
+    let server = &client.0.server;
+    let journal = client.state();
+    client.0.now.update(|n| n + 86_400_000 - 1);
+    server.page(0, false);
+    server.reject_once.set(Some("upload_expired"));
+    server.commit_ms.set(1);
+    assert_eq!(push(&client).unwrap().mutations_pushed, 0);
+    assert!(server.reject_once.get().is_none());
+    assert_eq!(client.state(), journal);
+
+    // A peer changed the head before the next lookup. The rejected
+    // request cannot be replaced with a fresh upload on the old base.
+    server.page(33, true);
+    let result = push(&client).unwrap();
+    assert!(result.should_pull_after_push);
+    assert_eq!(client.state(), journal);
+    assert_eq!(server.puts.get(), 1);
+}
+
+#[test]
+fn upload_replay_protects_the_entry_when_the_base_changes_after_listing() {
+    let client = interrupted_commit();
+    let server = &client.0.server;
+    server.page(0, false);
+    server.reject_once.set(Some("stale_revision"));
+    let result = push(&client).unwrap();
+    assert!(result.should_pull_after_push);
+    assert_eq!(result.stale_mutations.len(), 1);
+    assert_eq!(client.0.markers.borrow()[0].entry_id, id(2).to_string());
+    assert_eq!(client.0.cursor.get(), 0);
+    assert_eq!(server.puts.get(), 1);
+}
+
 #[test]
 fn repeated_targeted_echoes_advance_the_accepted_base_only_once() {
     for late in [false, true] {

@@ -48,6 +48,7 @@ pub enum Command {
     AwaitHash,
     Metadata(Metadata),
     Body,
+    ReplayUpload(Mutation),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +79,7 @@ impl Push {
         match (self.request, self.draft.local) {
             (Work::VerifyMetadata | Work::Seal, Local::Unverified) => Ok(Command::AwaitHash),
             (Work::VerifyMetadata, _) => Ok(Command::Metadata(Metadata::Verify)),
+            (Work::ReplayUpload(id), _) => Ok(Command::ReplayUpload(id)),
             (Work::ReplayMetadata(id), _) => Ok(Command::Metadata(Metadata::Replay(id))),
             (Work::Seal, Local::Verified(None)) => Err(Error::Invariant),
             (Work::Seal, Local::Verified(Some(_))) => Ok(Command::Body),

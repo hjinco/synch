@@ -78,7 +78,9 @@ pub enum Claim {
 impl Planner {
     pub fn claim(work: Work, retained: impl FnOnce() -> bool) -> Claim {
         match work {
-            Work::Seal | Work::VerifyMetadata => Claim::Reopen,
+            // A competing entry owns the name. The upload needs a new
+            // destination before publication, even if its body is sealed.
+            Work::Seal | Work::ReplayUpload(_) | Work::VerifyMetadata => Claim::Reopen,
             Work::ReplayMetadata(_) if retained() => Claim::Lookup,
             Work::ReplayMetadata(_) => Claim::Defer,
         }
