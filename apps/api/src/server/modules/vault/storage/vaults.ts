@@ -62,6 +62,12 @@ export function createVaultQueries(db: AppDb) {
 					purgeStatus: schema.vaultPurgeJob.status,
 					purgeError: schema.vaultPurgeJob.lastError,
 					storageUsedBytes: schema.vaultSyncStatus.storageUsedBytes,
+					canChangePassword: sql<number>`exists (
+						select 1 from vault_membership m
+						join vault_key_wrapper w on w.vault_id = m.vault_id and w.user_id = m.user_id
+						where m.vault_id = ${schema.vault.id} and m.user_id = ${userId} and m.status = 'active'
+							and w.kind = 'password' and w.revoked_at is null and w.key_version = ${schema.vault.activeKeyVersion}
+					)`,
 					storageLimitBytes: schema.vaultSyncStatus.storageLimitBytes,
 				})
 				.from(schema.vault)
@@ -78,7 +84,7 @@ export function createVaultQueries(db: AppDb) {
 					),
 				)
 				.orderBy(asc(schema.vault.createdAt));
-			return rows.map(toVaultRecord);
+			return rows.map((row) => ({ ...toVaultRecord(row), canChangePassword: Boolean(row.canChangePassword) }));
 		},
 
 		async readAccessibleVaultForUser(userId: string, vaultId: string): Promise<AccessibleVaultRecord | null> {

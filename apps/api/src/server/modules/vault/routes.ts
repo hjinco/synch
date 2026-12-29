@@ -41,6 +41,7 @@ export function registerVaultRoutes(
 		return c.json({
 			vaults: vaults.map((vault) => ({
 				...vaultSummary(vault),
+				canChangePassword: vault.canChangePassword,
 				deletedAt: vault.deletedAt?.toISOString() ?? null,
 				deletionStatus: vault.purgeStatus,
 				deletionError: vault.purgeError,

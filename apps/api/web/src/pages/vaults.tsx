@@ -44,6 +44,7 @@ import type { PageProps } from "../lib/i18n";
 export type DeletionStatus = "deleted" | "queued" | "running" | "failed";
 
 export interface Vault {
+  canChangePassword?: boolean;
   id: string;
   name: string;
   organizationId: string;
@@ -299,7 +300,7 @@ function VaultRow({
           t={t}
           disabled={actionsDisabled}
           onCopyId={() => void copyVaultId()}
-          onChangePassword={onChangePassword}
+          onChangePassword={vault.canChangePassword ? onChangePassword : undefined}
           onDelete={onDelete}
         />
       </div>

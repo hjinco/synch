@@ -28,6 +28,7 @@ export type VaultKeyWrapperInput = {
 };
 
 export type VaultRecord = {
+	canChangePassword?: boolean;
 	id: string;
 	organizationId: string;
 	name: string;

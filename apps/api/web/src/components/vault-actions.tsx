@@ -16,7 +16,7 @@ export function VaultActions({
   t: Translator<"vaults">;
   disabled: boolean;
   onCopyId: () => void;
-  onChangePassword: () => void;
+  onChangePassword?: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -42,15 +42,17 @@ export function VaultActions({
           onSelect={onCopyId}
           disabled={disabled}
         />
+        {onChangePassword && (
+          <MenuItem
+            index={1}
+            icon={Key01}
+            label={t("changePassword")}
+            onSelect={onChangePassword}
+            disabled={disabled}
+          />
+        )}
         <MenuItem
-          index={1}
-          icon={Key01}
-          label={t("changePassword")}
-          onSelect={onChangePassword}
-          disabled={disabled}
-        />
-        <MenuItem
-          index={2}
+          index={onChangePassword ? 2 : 1}
           icon={Trash01}
           label={t("delete")}
           destructive

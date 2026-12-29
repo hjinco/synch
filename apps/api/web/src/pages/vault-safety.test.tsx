@@ -670,6 +670,21 @@ describe("vault quota", () => {
     return { id: name, name, organizationId: organization.id, createdAt: "2026-01-01", storageUsedBytes };
   }
 
+  it("offers password changes only for enrolled vaults in the same organization", async () => {
+    await renderQuotaPage(organization, [
+      { ...vault("Enrolled", 0), canChangePassword: true },
+      { ...vault("Pending", 0), canChangePassword: false },
+    ]);
+    const user = userEvent.setup();
+    await user.click(await screen.findByLabelText("Actions for Pending"));
+    await screen.findByRole("menuitem", { name: "Delete" });
+    expect(screen.queryByRole("menuitem", { name: "Change vault password" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByLabelText("Actions for Enrolled"));
+    await user.click(await screen.findByRole("menuitem", { name: "Change vault password" }));
+    expect(await screen.findByLabelText("Current password")).toBeTruthy();
+  });
+
   it("keeps the storage cap per vault when a Plus organization has two vaults", async () => {
     const plan = { id: "plus", name: "Plus", limits: { syncedVaults: 3, storageLimitBytes: 5_000_000_000 } };
     await renderQuotaPage({ ...organization, plan }, [vault("A", 3_000_000_000), vault("B", 3_000_000_000)]);
