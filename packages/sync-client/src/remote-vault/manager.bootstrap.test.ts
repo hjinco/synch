@@ -44,6 +44,19 @@ describe("RemoteVaultManager bootstrap", () => {
     expect(vaults[0]?.name).toBe("Remote");
   });
 
+  it("rejects a bootstrap containing only an unscoped password", async () => {
+    const password = "vault-password";
+    const wrapper = await createPasswordWrappedRemoteVaultKey(password, {
+      kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
+    });
+    const response = await bootstrapClient(wrapper).getRemoteVaultBootstrap("", "", "vault-remote");
+    response.wrappers[0]!.userId = null;
+    const manager = createManager({ remoteVaultClient: { getRemoteVaultBootstrap: async () => response } });
+    await expect(manager.bootstrapRemoteVault({ vaultId: "vault-remote", password }))
+      .rejects.toThrow("No active password wrapper");
+    expect(manager.getActiveSession()).toBeNull();
+  });
+
   it("connects the selected remote vault", async () => {
     const savedVaults: Array<StoredRemoteVaultKeySecret | null> = [];
     const createdWrapper = await createPasswordWrappedRemoteVaultKey("vault-password", {

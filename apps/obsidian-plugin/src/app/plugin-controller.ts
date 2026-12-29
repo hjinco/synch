@@ -813,23 +813,13 @@ export class SynchPluginController implements SynchSettingsController {
             token,
             vaultId,
           );
-          const wrapper =
-            bootstrap.wrappers.find(
-              (candidate) =>
-                candidate.kind === "password" &&
-                candidate.revokedAt === null &&
-                candidate.keyVersion === bootstrap.vault.activeKeyVersion &&
-                candidate.userId === manager.userId,
-            ) ??
-            bootstrap.wrappers.find(
-              (candidate) =>
-                candidate.kind === "password" &&
-                candidate.revokedAt === null &&
-                candidate.keyVersion === bootstrap.vault.activeKeyVersion,
-            ) ??
-            bootstrap.wrappers.find(
-              (candidate) => candidate.kind === "password" && candidate.revokedAt === null,
-            );
+          const wrapper = bootstrap.wrappers.find(
+            (candidate) =>
+              candidate.kind === "password" &&
+              candidate.userId === manager.userId &&
+              candidate.keyVersion === bootstrap.vault.activeKeyVersion &&
+              candidate.revokedAt === null,
+          );
           if (!wrapper) {
             throw new Error(t("vault.noPasswordWrapper"));
           }

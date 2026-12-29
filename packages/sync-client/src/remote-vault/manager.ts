@@ -200,7 +200,7 @@ export class RemoteVaultManager {
     const wrapper = findPasswordWrapper(bootstrap.wrappers);
     const remoteVaultKey = await unwrapRemoteVaultKey(password, wrapper.envelope, {
       vaultId: bootstrap.vault.id,
-      userId: wrapper.userId ?? "",
+      userId: wrapper.userId,
     });
     // Network and password derivation may take time. Let the host revalidate
     // local-vault safety and account identity before storing a key or syncing.

@@ -404,17 +404,13 @@ export function ChangeVaultPasswordDialog({
         },
       );
 
-      const activeKeyVersion = bootstrap.vault.activeKeyVersion;
-      const activeWrappers = bootstrap.wrappers.filter(
+      const wrapper = bootstrap.wrappers.find(
         (candidate) =>
           candidate.kind === "password" &&
-          candidate.keyVersion === activeKeyVersion &&
+          candidate.userId === userId &&
+          candidate.keyVersion === bootstrap.vault.activeKeyVersion &&
           candidate.revokedAt === null,
       );
-      const wrapper =
-        activeWrappers.find((candidate) => candidate.userId === userId) ??
-        activeWrappers.find((candidate) => candidate.userId !== null) ??
-        activeWrappers[0];
       if (!wrapper) {
         setError({ target: "form", message: t("noPasswordWrapper") });
         return;

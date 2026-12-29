@@ -17,6 +17,7 @@
 
 ## Changed
 
+- Connecting to a vault or changing its password now uses only the encrypted vault key assigned to your account.
 - Finish syncing all pending edits before downgrading. Earlier plugin versions cannot reliably read changes saved offline by this version.
 - Check hidden folders and Obsidian settings every minute without scanning the whole vault when they are unchanged. A full check still runs at least every 15 minutes while polling is active.
 - Reuse scheduled vault scans when background checks fall due at the same time.

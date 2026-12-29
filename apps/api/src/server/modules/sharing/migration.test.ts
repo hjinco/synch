@@ -63,6 +63,10 @@ it("preserves legacy passwords when migrating existing shared vaults", async () 
 				await client.execute("SELECT access_version FROM vault_membership")
 			).rows.map((row) => row.access_version),
 		).toEqual([1, 1, 1]);
+
+		for (const migration of migrations.slice(8, 15)) await client.migrate(migration.sql);
+		const remaining = await client.execute("SELECT user_id,envelope_json FROM vault_key_wrapper ORDER BY user_id");
+		expect(remaining.rows).toEqual(rows.rows);
 	} finally {
 		client.close();
 	}
@@ -125,52 +129,34 @@ it("migrates organization access without changing existing keys or restoring rev
 	}
 });
 
-it("retires legacy passwords only when every active member has a current password wrapper", async () => {
+it("deletes all unscoped passwords and preserves other wrappers", async () => {
 	const client = createClient({ url: ":memory:" });
 	try {
 		const migrations = readMigrationFiles({ migrationsFolder: accountMigrations });
 		for (const migration of migrations.slice(0, 14)) await client.migrate(migration.sql);
 		const db = createLibsqlDb(client);
 		await db.insert(schema.organization).values({ id: "org", name: "Team", slug: "team", createdAt: new Date() });
-		for (const id of ["owner", "member"]) {
-			await db.insert(schema.user).values({ id, name: id, email: `${id}@example.com`, emailVerified: true });
-			await db.insert(schema.member).values({ id, userId: id, organizationId: "org", role: id, createdAt: new Date() });
-		}
-		async function addWrapper(vaultId: string, userId: string | null, kind = "password", version = 1, revokedAt: number | null = null) {
-			await client.execute({
-				sql: `INSERT INTO vault_key_wrapper (id,vault_id,user_id,kind,key_version,envelope_json,created_at,revoked_at)
-					VALUES (?,?,?,?,?,'encrypted',1,?)`,
-				args: [`${vaultId}-${userId ?? "legacy"}-${kind}`, vaultId, userId, kind, version, revokedAt],
-			});
-		}
-		for (const id of ["personal", "shared", "missing", "stale", "revoked", "empty"]) {
+		await db.insert(schema.user).values({ id: "owner", name: "Owner", email: "owner@example.com", emailVerified: true });
+		for (const id of ["personal", "shared"]) {
 			await db.insert(schema.vault).values({
 				id, name: id, organizationId: "org", activeKeyVersion: 1, sharedAt: id === "shared" ? new Date(1) : null,
 			});
-			await addWrapper(id, null);
-			if (id === "empty") continue;
-			await db.insert(schema.vaultMembership).values({ vaultId: id, userId: "owner", status: "active", isCreator: true });
-			await addWrapper(id, "owner");
-			if (id === "personal") continue;
-			await db.insert(schema.vaultMembership).values({ vaultId: id, userId: "member", status: "active" });
-			if (id === "shared") await addWrapper(id, "member");
-			if (id === "stale") await addWrapper(id, "member", "password", 2);
-			if (id === "revoked") await addWrapper(id, "member", "password", 1, 42);
 		}
-		await addWrapper("personal", null, "recovery");
-		await addWrapper("missing", "member", "recovery");
+		await client.execute(`INSERT INTO vault_key_wrapper
+			(id, vault_id, user_id, kind, key_version, envelope_json, created_at, revoked_at) VALUES
+			('legacy', 'personal', NULL, 'password', 1, 'old', 1, NULL),
+			('revoked', 'personal', NULL, 'password', 2, 'old', 1, 42),
+			('only', 'shared', NULL, 'password', 1, 'old', 1, NULL),
+			('personal', 'personal', 'owner', 'password', 1, 'current', 1, NULL),
+			('recovery', 'personal', NULL, 'recovery', 1, 'recovery', 1, NULL),
+			('member', 'shared', NULL, 'member', 1, 'member', 1, NULL)`);
 
 		const rows = async () => (await client.execute("SELECT * FROM vault_key_wrapper ORDER BY id")).rows;
-		const before = await rows();
+		const preserved = (await rows()).filter((row) => row.id === "personal" || row.id === "recovery" || row.id === "member");
 		await client.migrate(migrations[14]!.sql);
-		const after = await rows();
-		expect(after).toEqual(before.map((row) =>
-			row.id === "personal-legacy-password" || row.id === "shared-legacy-password"
-				? { ...row, revoked_at: expect.any(Number) }
-				: row,
-		));
+		expect(await rows()).toEqual(preserved);
 		await client.migrate(migrations[14]!.sql);
-		expect(await rows()).toEqual(after);
+		expect(await rows()).toEqual(preserved);
 	} finally {
 		client.close();
 	}

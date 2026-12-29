@@ -390,7 +390,7 @@ describe("organization vault sharing", () => {
 		expect(await store.refreshes()).toEqual([]);
 	});
 
-	it("stops serving the legacy fallback once a personal password is set", async () => {
+	it("never returns unscoped passwords in a personal vault bootstrap", async () => {
 		const { db } = await setup();
 		const vaults = createVaultStore(db);
 		const { binding: _, ...legacy } = wrapper("owner");
@@ -399,7 +399,7 @@ describe("organization vault sharing", () => {
 			envelopeJson: { ...legacy, version: 1 },
 		});
 		const active = async () => (await vaults.readVaultBootstrapForUser("owner", "vault-a"))?.wrappers;
-		expect(await active()).toMatchObject([{ id: "legacy" }]);
+		expect(await active()).toEqual([]);
 
 		const replacement = wrapper("owner");
 		await vaults.upsertPasswordWrapperForUser("owner", "vault-a", replacement);

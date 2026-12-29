@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { VaultApplicationError } from "../errors";
 
 import type { AppDb } from "../../../db/client";
@@ -25,23 +25,14 @@ export function createKeysStore(db: AppDb) {
 					and(
 						eq(schema.vaultKeyWrapper.vaultId, vaultId),
 						isNull(schema.vaultKeyWrapper.revokedAt),
-						or(
-							eq(schema.vaultKeyWrapper.userId, userId),
-							and(isNull(schema.vaultKeyWrapper.userId), sql`${vault.sharedAt === null}`),
-						),
+						eq(schema.vaultKeyWrapper.userId, userId),
 					),
 				)
 				.orderBy(asc(schema.vaultKeyWrapper.createdAt));
 
-			// Some vaults still need a legacy fallback for members without a personal wrapper.
-			const hasPersonalPassword = wrapperRows.some(
-				(row) => row.kind === "password" && row.userId === userId && row.keyVersion === vault.activeKeyVersion,
-			);
 			return {
 				vault: toVaultRecord(vault),
-				wrappers: wrapperRows
-					.filter((row) => !hasPersonalPassword || row.kind !== "password" || row.userId !== null)
-					.map(toVaultKeyWrapperRecord),
+				wrappers: wrapperRows.map(toVaultKeyWrapperRecord),
 			};
 		},
 

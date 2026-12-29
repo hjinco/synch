@@ -567,6 +567,32 @@ describe("vault safety", () => {
     expect([...rawKey]).toEqual([0, 0, 0]);
   });
 
+  it("refuses to rotate an unscoped or another user's password wrapper", async () => {
+    fetchMock.mockResolvedValueOnce(json({
+      vault: { id: "vault-1", activeKeyVersion: 1 },
+      wrappers: [null, "another-user"].map((userId) => ({
+        userId, kind: "password", keyVersion: 1, revokedAt: null, envelope: {},
+      })),
+    }));
+    render(
+      <ChangeVaultPasswordDialog
+        vault={{ id: "vault-1", name: "Personal", organizationId: "org-1", createdAt: "2026-01-01" }}
+        userId="user-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Current password"), "old-vault-passphrase");
+    await user.type(screen.getByLabelText("New vault password"), "cedar-river-49-lamp");
+    await user.type(screen.getByLabelText("Confirm new password"), "cedar-river-49-lamp");
+    await user.click(screen.getByRole("button", { name: "Update password" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("No active password wrapper");
+    expect(cryptoMock.unwrapRemoteVaultKeyWithPassword).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("reports an incorrect current password on the current password field without uploading", async () => {
     const existingEnvelope = { version: 2, keyVersion: 1, wrap: { ciphertext: "old" } };
     cryptoMock.unwrapRemoteVaultKeyWithPassword.mockRejectedValue(
