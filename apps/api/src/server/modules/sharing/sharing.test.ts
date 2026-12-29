@@ -390,6 +390,31 @@ describe("organization vault sharing", () => {
 		expect(await store.refreshes()).toEqual([]);
 	});
 
+	it("retires legacy personal password wrappers only after an authorized rotation", async () => {
+		const { db } = await setup();
+		const vaults = createVaultStore(db);
+		const { binding: _, ...legacy } = wrapper("owner");
+		for (const [id, vaultId, userId] of [
+			["legacy", "vault-a", null],
+			["migrated", "vault-a", "owner"],
+			["unrelated", "vault-b", null],
+		] as const) {
+			await db.insert(s.vaultKeyWrapper).values({
+				id, vaultId, userId, keyVersion: 1, kind: "password",
+				envelopeJson: { ...legacy, version: 1 },
+			});
+		}
+		const active = async (vaultId: string) =>
+			(await vaults.readVaultBootstrapForUser("owner", vaultId))?.wrappers;
+		await expect(vaults.upsertPasswordWrapperForUser("alice", "vault-a", wrapper("alice"))).rejects.toThrow();
+		expect(await active("vault-a")).toHaveLength(2);
+
+		const replacement = wrapper("owner");
+		await vaults.upsertPasswordWrapperForUser("owner", "vault-a", replacement);
+		expect(await active("vault-a")).toMatchObject([{ userId: "owner", envelope: replacement }]);
+		expect(await active("vault-b")).toMatchObject([{ id: "unrelated" }]);
+	});
+
 	it("invalidates stale recovery when the user changes their password and retains failed refresh delivery", async () => {
 		const { service, store, db } = await setup();
 		const invite = await service.invite(actor("owner"), "org", {

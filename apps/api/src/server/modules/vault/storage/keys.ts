@@ -60,6 +60,21 @@ export function createKeysStore(db: AppDb) {
 						set: { envelopeJson: envelope, revokedAt: null },
 					})
 					.returning(),
+				// Migration 0007 copied legacy wrappers without removing the originals.
+				// Retire every unscoped password still served for this personal vault.
+				db
+					.update(schema.vaultKeyWrapper)
+					.set({ revokedAt: new Date() })
+					.where(
+						and(
+							eq(schema.vaultKeyWrapper.vaultId, vaultId),
+							eq(schema.vaultKeyWrapper.kind, "password"),
+							isNull(schema.vaultKeyWrapper.userId),
+							isNull(schema.vaultKeyWrapper.revokedAt),
+							sql`exists (select 1 from vault where id=${vaultId} and shared_at is null)`,
+							authorized,
+						),
+					),
 				// An older recovery must not overwrite a password that was just changed.
 				db
 					.update(schema.vaultKeyRequest)
