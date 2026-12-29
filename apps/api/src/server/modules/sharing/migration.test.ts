@@ -63,6 +63,10 @@ it("preserves legacy passwords when migrating existing shared vaults", async () 
 				await client.execute("SELECT access_version FROM vault_membership")
 			).rows.map((row) => row.access_version),
 		).toEqual([1, 1, 1]);
+
+		for (const migration of migrations.slice(8, 15)) await client.migrate(migration.sql);
+		const remaining = await client.execute("SELECT user_id,envelope_json FROM vault_key_wrapper ORDER BY user_id");
+		expect(remaining.rows).toEqual(rows.rows);
 	} finally {
 		client.close();
 	}
@@ -120,6 +124,39 @@ it("migrates organization access without changing existing keys or restoring rev
 		expect((await service.invitation(actor, "pending")).vaults).toHaveLength(2);
 		await service.respond(actor, "pending", true);
 		expect((await service.organization("invited", "org")).vaults).toHaveLength(2);
+	} finally {
+		client.close();
+	}
+});
+
+it("deletes all unscoped passwords and preserves other wrappers", async () => {
+	const client = createClient({ url: ":memory:" });
+	try {
+		const migrations = readMigrationFiles({ migrationsFolder: accountMigrations });
+		for (const migration of migrations.slice(0, 14)) await client.migrate(migration.sql);
+		const db = createLibsqlDb(client);
+		await db.insert(schema.organization).values({ id: "org", name: "Team", slug: "team", createdAt: new Date() });
+		await db.insert(schema.user).values({ id: "owner", name: "Owner", email: "owner@example.com", emailVerified: true });
+		for (const id of ["personal", "shared"]) {
+			await db.insert(schema.vault).values({
+				id, name: id, organizationId: "org", activeKeyVersion: 1, sharedAt: id === "shared" ? new Date(1) : null,
+			});
+		}
+		await client.execute(`INSERT INTO vault_key_wrapper
+			(id, vault_id, user_id, kind, key_version, envelope_json, created_at, revoked_at) VALUES
+			('legacy', 'personal', NULL, 'password', 1, 'old', 1, NULL),
+			('revoked', 'personal', NULL, 'password', 2, 'old', 1, 42),
+			('only', 'shared', NULL, 'password', 1, 'old', 1, NULL),
+			('personal', 'personal', 'owner', 'password', 1, 'current', 1, NULL),
+			('recovery', 'personal', NULL, 'recovery', 1, 'recovery', 1, NULL),
+			('member', 'shared', NULL, 'member', 1, 'member', 1, NULL)`);
+
+		const rows = async () => (await client.execute("SELECT * FROM vault_key_wrapper ORDER BY id")).rows;
+		const preserved = (await rows()).filter((row) => row.id === "personal" || row.id === "recovery" || row.id === "member");
+		await client.migrate(migrations[14]!.sql);
+		expect(await rows()).toEqual(preserved);
+		await client.migrate(migrations[14]!.sql);
+		expect(await rows()).toEqual(preserved);
 	} finally {
 		client.close();
 	}

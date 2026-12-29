@@ -18,15 +18,15 @@ export async function unwrapRemoteVaultKey(
   }
 }
 
+type PersonalPasswordWrapper = RemoteVaultKeyWrapperRecord & { userId: string };
+
 export function findPasswordWrapper(
   wrappers: RemoteVaultKeyWrapperRecord[],
-): RemoteVaultKeyWrapperRecord {
-  const wrapper =
-    wrappers.find(
-      (candidate) =>
-        candidate.kind === "password" && candidate.userId !== null && candidate.revokedAt === null,
-    ) ??
-    wrappers.find((candidate) => candidate.kind === "password" && candidate.revokedAt === null);
+): PersonalPasswordWrapper {
+  const wrapper = wrappers.find(
+    (candidate): candidate is PersonalPasswordWrapper =>
+      candidate.kind === "password" && typeof candidate.userId === "string" && candidate.revokedAt === null,
+  );
 
   if (!wrapper) {
     throw new Error("No active password wrapper found for this vault.");

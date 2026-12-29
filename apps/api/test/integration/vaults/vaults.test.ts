@@ -49,7 +49,7 @@ describe("vault creation and discovery", () => {
 			activeKeyVersion: 1,
 		};
 
-		expect(await readJson(api.get("/v1/vaults"))).toMatchObject({ vaults: [vault] });
+		expect(await readJson(api.get("/v1/vaults"))).toMatchObject({ vaults: [{ ...vault, canChangePassword: true }] });
 		expect(await readJson(api.get(`/v1/vaults/${owner.vaultId}/bootstrap`))).toMatchObject({
 			vault,
 			wrappers: [{ kind: "password", keyVersion: 1, envelope: { kdf: { name: "argon2id" } } }],
@@ -179,7 +179,7 @@ describe("vault access", () => {
 
 		const api = asUser(member);
 		expect(await readJson(api.get("/v1/vaults"))).toMatchObject({
-			vaults: expect.arrayContaining([expect.objectContaining({ id: vaultId })]),
+			vaults: expect.arrayContaining([expect.objectContaining({ id: vaultId, canChangePassword: false })]),
 		});
 		await expectStatus(api.post("/v1/sync/token", { vaultId, localVaultId: testId("pending") }), 403);
 		await expectStatus(asUser(owner).post(`/v1/vaults/${vaultId}/members`, {

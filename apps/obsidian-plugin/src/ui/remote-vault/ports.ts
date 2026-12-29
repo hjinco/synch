@@ -11,6 +11,7 @@ export interface RemoteVaultPort {
   listCreatableOrganizations(): Promise<SharingOrganizationSummary[]>;
   createRemoteVault(
     input: CreateRemoteVaultInput,
+    onCreated?: (vaultId: string) => void,
   ): Promise<RemoteVaultSessionSummary>;
   listRemoteVaults(): Promise<RemoteVaultRecord[]>;
   bootstrapRemoteVault(

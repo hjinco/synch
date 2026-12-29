@@ -130,6 +130,7 @@ describe("SynchSettingTab remote vault settings", () => {
         t("authentication"),
         t("vault.remote"),
         t("vault.manage"),
+        t("vault.changePassword"),
         t("deleted.header"),
       ]),
     );
@@ -144,6 +145,7 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(signOutButton?.destructive).toBe(true);
     expect(disconnectButton?.destructive).toBe(true);
     expect(buttonTexts()).toContain(t("vault.manageRemote"));
+    expect(buttonTexts()).toContain(t("vault.changePassword"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
 
     const accountGroup = tab
@@ -230,6 +232,18 @@ describe("SynchSettingTab remote vault settings", () => {
     conflictCount = 0;
     tab.handleUiEvent({ type: "conflict-count-changed" });
     expect(conflictButton?.buttonEl.classes).not.toContain("mod-cta");
+  });
+
+  it("opens vault password rotation from settings for connected vaults", async () => {
+    const changeVaultPassword = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getOrganizationRole: () => "member",
+      changeVaultPassword,
+    });
+
+    expect(getSettingNames()).toContain(t("vault.changePassword"));
+    await findButton(t("vault.changePassword"))?.click();
+    expect(changeVaultPassword).toHaveBeenCalledOnce();
   });
 
   it("shows an empty deleted files modal", async () => {

@@ -390,6 +390,24 @@ describe("organization vault sharing", () => {
 		expect(await store.refreshes()).toEqual([]);
 	});
 
+	it("never returns unscoped passwords in a personal vault bootstrap", async () => {
+		const { db } = await setup();
+		const vaults = createVaultStore(db);
+		const { binding: _, ...legacy } = wrapper("owner");
+		await db.insert(s.vaultKeyWrapper).values({
+			id: "legacy", vaultId: "vault-a", userId: null, keyVersion: 1, kind: "password",
+			envelopeJson: { ...legacy, version: 1 },
+		});
+		const active = async () => (await vaults.readVaultBootstrapForUser("owner", "vault-a"))?.wrappers;
+		expect(await active()).toEqual([]);
+
+		const replacement = wrapper("owner");
+		await vaults.upsertPasswordWrapperForUser("owner", "vault-a", replacement);
+		expect(await active()).toMatchObject([{ userId: "owner", envelope: replacement }]);
+		const [original] = await db.select().from(s.vaultKeyWrapper).where(eq(s.vaultKeyWrapper.id, "legacy"));
+		expect(original.revokedAt).toBeNull();
+	});
+
 	it("invalidates stale recovery when the user changes their password and retains failed refresh delivery", async () => {
 		const { service, store, db } = await setup();
 		const invite = await service.invite(actor("owner"), "org", {

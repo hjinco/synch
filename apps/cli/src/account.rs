@@ -292,13 +292,6 @@ impl Api {
             .iter()
             .filter(active)
             .find(|w| w.user_id.as_deref() == Some(&user.id))
-            .or_else(|| {
-                result
-                    .wrappers
-                    .iter()
-                    .filter(active)
-                    .find(|w| w.user_id.is_none())
-            })
             .context("No active password wrapper found for this vault.")?;
         let envelope = serde_json::from_value(wrapper.envelope.clone())?;
         let binding = vault_crypto::Binding {

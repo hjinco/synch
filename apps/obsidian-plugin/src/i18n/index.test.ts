@@ -63,12 +63,13 @@ describe("Synch i18n", () => {
     ["de", "de-DE"],
     ["zh-tw", "zh-TW"],
     ["zh-cn", "zh-CN"],
-  ] as const)("maps all 6 documented backend error codes in %s without exposing raw server strings", (_locale, language) => {
+  ] as const)("maps documented backend error codes in %s without exposing raw server strings", (_locale, language) => {
     setLanguage(language);
     const codes = [
       "sync_paused",
       "sharing_suspended",
       "quota_exceeded",
+      "vault_name_exists",
       "vault_limit_exceeded",
       "vault_access_denied",
       "cursor_ahead_of_server",

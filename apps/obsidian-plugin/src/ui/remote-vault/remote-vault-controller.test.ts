@@ -4,6 +4,7 @@ import {
   createMockPlugin,
   findLatestButton,
   getCreatedElementTexts,
+  getCreatedElements,
   getOpenModals,
   getDropdownComponents,
   getTextComponents,
@@ -12,6 +13,7 @@ import {
   setLanguage,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
+import { ApiRequestError } from "@synch/sync-client/http";
 import type { SharingManager } from "@synch/sync-client/remote";
 import type { RemoteVaultPort } from "./ports";
 import {
@@ -55,8 +57,8 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
       adapter: { list: async () => ({ files: [], folders: [] }) },
     },
   });
-  const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate(); });
-  const createRemoteVault = vi.fn(async () => {});
+  const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate?.(); });
+  const createRemoteVault = vi.fn(async (_input: unknown, _onCreated: (id: string) => void) => {});
   const listCreatableOrganizations = vi.fn(async () => []);
   const deps: SynchRemoteVaultControllerDeps = {
     plugin,
@@ -112,14 +114,75 @@ describe("connection flow wiring", () => {
     await nameInput?.change("Personal");
     await passwordInput?.change("correct horse battery staple");
     await confirmInput?.change("correct horse battery staple");
-    void latestButton(t("vault.create")).click();
-    await nextTask();
-    await latestButton(t("vault.backupConfirm")).click();
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
     await result;
     expect(createRemoteVault).toHaveBeenCalledOnce();
     expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
     expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
     expect(deps.notifyError).not.toHaveBeenCalled();
+  });
+
+  it("keeps create vault modal open with inline error when server creation fails", async () => {
+    const { controller, deps, createRemoteVault } = connectionFixture("owner", []);
+    setLanguage("ko");
+    createRemoteVault.mockRejectedValueOnce(new ApiRequestError(403, "vault_limit_exceeded", "Vault limit reached"));
+
+    const flowPromise = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+
+    const [nameInput, passwordInput, confirmInput] = getTextComponents().slice(-3);
+    await nameInput?.change("Personal");
+    await passwordInput?.change("correct horse battery staple");
+    await confirmInput?.change("correct horse battery staple");
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
+
+    expect(createRemoteVault).toHaveBeenCalledOnce();
+    for (const input of [passwordInput, confirmInput]) {
+      expect(input?.inputEl.getAttribute("aria-invalid")).toBeNull();
+    }
+    expect(getOpenModals()).toHaveLength(1);
+    expect(
+      getCreatedElements().some(
+        (el) => el.classes.includes("synch-modal-error") && el.text === t("error.code.vault_limit_exceeded"),
+      ),
+    ).toBe(true);
+    expect(deps.notifyError).not.toHaveBeenCalled();
+
+    getOpenModals().at(-1)?.close();
+    await flowPromise;
+  });
+
+  it("retries connection without creating another vault after the server returned an ID", async () => {
+    const { controller, deps, createRemoteVault, bootstrap } = connectionFixture("owner", []);
+    createRemoteVault.mockImplementationOnce(async (_, onCreated) => {
+      onCreated("created");
+      throw new Error("Bootstrap failed");
+    });
+    bootstrap.mockRejectedValueOnce(new Error("Still offline"));
+    const flow = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+    const [name, password, confirm] = getTextComponents().slice(-3);
+    await name?.change("Notes");
+    await password?.change("correct horse battery staple");
+    await confirm?.change("correct horse battery staple");
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
+
+    const retry = latestButton(t("plugin.retryServer"));
+    expect(getTextComponents().every((input) => input.disabled)).toBe(true);
+    await retry.click();
+    expect(deps.initializeSyncStoreForActiveRemoteVault).not.toHaveBeenCalled();
+    await retry.click();
+    await flow;
+    expect(createRemoteVault).toHaveBeenCalledOnce();
+    expect(bootstrap).toHaveBeenCalledTimes(2);
+    for (const [input] of bootstrap.mock.calls) {
+      expect(input).toEqual({ vaultId: "created", password: "correct horse battery staple" });
+    }
+    expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
+    expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
   });
 
   it("blocks invited vaults before asking for a password", async () => {

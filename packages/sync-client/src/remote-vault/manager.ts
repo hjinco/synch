@@ -132,11 +132,15 @@ export class RemoteVaultManager {
     }
   }
 
-  async createRemoteVault(input: CreateRemoteVaultInput): Promise<RemoteVaultSessionSummary> {
+  async createRemoteVault(
+    input: CreateRemoteVaultInput,
+    onCreated?: (vaultId: string) => void,
+  ): Promise<RemoteVaultSessionSummary> {
     this.ensureAuthenticated();
     validateCreateInput(input);
 
     const wrapper = await createPasswordWrappedRemoteVaultKey(input.password);
+    wrapper.remoteVaultKey.fill(0);
     const { vault } = await this.remoteVaultClient.createRemoteVault(
       this.deps.getApiBaseUrl(),
       this.deps.getAuthSessionToken(),
@@ -150,6 +154,8 @@ export class RemoteVaultManager {
       },
     );
 
+    // After the POST succeeds, a retry must only reconnect to this vault.
+    onCreated?.(vault.id);
     const bootstrap = await this.fetchBootstrap(vault.id);
     await this.loadBootstrapRemoteVaultSession(bootstrap, input.password);
 
@@ -194,7 +200,7 @@ export class RemoteVaultManager {
     const wrapper = findPasswordWrapper(bootstrap.wrappers);
     const remoteVaultKey = await unwrapRemoteVaultKey(password, wrapper.envelope, {
       vaultId: bootstrap.vault.id,
-      userId: wrapper.userId ?? "",
+      userId: wrapper.userId,
     });
     // Network and password derivation may take time. Let the host revalidate
     // local-vault safety and account identity before storing a key or syncing.
@@ -204,8 +210,16 @@ export class RemoteVaultManager {
       remoteVaultKey.fill(0);
       throw error;
     }
-    this.session = { summary: sessionSummary(bootstrap.vault), remoteVaultKey };
-    await this.deps.saveStoredRemoteVaultKeySecret({ remoteVaultKey });
+    const previous = this.session;
+    const session = { summary: sessionSummary(bootstrap.vault), remoteVaultKey };
+    this.session = session;
+    try {
+      await this.deps.saveStoredRemoteVaultKeySecret({ remoteVaultKey });
+    } catch (error) {
+      if (this.session === session) this.session = previous;
+      remoteVaultKey.fill(0);
+      throw error;
+    }
     this.deps.refreshUi();
   }
 

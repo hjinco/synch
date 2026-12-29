@@ -20,6 +20,15 @@ import { createMockPlugin } from "../test-stubs/obsidian";
 
 
 describe("vault-scoped secret storage", () => {
+  it("does not cache an unsaved remote vault key", async () => {
+    const plugin = createPlugin("scope-a");
+    const store = new SynchPluginSessionStore({ plugin, refreshUi: () => {} });
+    plugin.app.secretStorage.setSecret = () => { throw new Error("Storage unavailable"); };
+    await expect(store.saveStoredRemoteVaultKeySecret({ remoteVaultKey: new Uint8Array(32) }))
+      .rejects.toThrow("Storage unavailable");
+    expect(store.getStoredRemoteVaultKeySecret()).toBeNull();
+  });
+
   it("stores remote vault keys separately for each vault", async () => {
     const pluginA = createPlugin("scope-a");
     const pluginB = createPlugin("scope-b");

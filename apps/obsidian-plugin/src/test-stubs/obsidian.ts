@@ -388,6 +388,12 @@ export class MockDropdownComponent {
   options = new Map<string, string>();
   value = "";
   selectEl = new MockElement();
+
+  setDisabled(value: boolean): this {
+    this.selectEl.disabled = value;
+    return this;
+  }
+
   private changeCallback: ((value: string) => void | Promise<void>) | null = null;
 
   addOption(value: string, display: string): this {

@@ -13,9 +13,12 @@
 - **Sync conflicts** and **Version history** entries alongside **Deleted files** in Synch settings.
 - Glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
 - **Exclude from Synch** / **Include in Synch** actions in the file explorer context menu for folders and files.
+- **Change vault password** setting for connected vaults so you can rotate your vault password without changing the vault encryption key.
+- Live seven-rule password requirements checklist and plain-language warning when setting or changing vault passwords.
 
 ## Changed
 
+- Connecting to a vault or changing its password now uses only the encrypted vault key assigned to your account.
 - Finish syncing all pending edits before downgrading. Earlier plugin versions cannot reliably read changes saved offline by this version.
 - Check hidden folders and Obsidian settings every minute without scanning the whole vault when they are unchanged. A full check still runs at least every 15 minutes while polling is active.
 - Reuse scheduled vault scans when background checks fall due at the same time.
@@ -43,6 +46,8 @@
 - Keep the conflict list at the same scroll position when selecting files.
 - Add a loading state and duplicate-click guard on **Resolve…** while conflict previews load.
 - Upgrade the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
+- Replace the second confirmation dialog during remote vault creation with an inline backup acknowledgment and keep the modal open with your entered inputs if creation fails. If the vault was created but the connection failed, retrying connects to that same vault. If the server response is lost, check the Connect vault list before trying again.
+- Show translated vault errors without marking valid passwords as incorrect when a server request fails.
 
 ## Fixed
 
