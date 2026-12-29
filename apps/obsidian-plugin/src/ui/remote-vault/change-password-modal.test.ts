@@ -1,3 +1,4 @@
+import { ApiRequestError } from "@synch/sync-client/http";
 import { App } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -12,7 +13,7 @@ import {
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
-import { openChangeVaultPasswordModal } from "./change-password-modal";
+import { IncorrectCurrentPasswordError, openChangeVaultPasswordModal } from "./change-password-modal";
 
 beforeEach(resetObsidianMocks);
 
@@ -48,11 +49,15 @@ describe("change vault password modal", () => {
 
     await currentInput?.change("old correct horse battery staple");
     await newInput?.change("vault-password");
+    expect(newInput?.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(currentInput?.inputEl.getAttribute("aria-invalid")).toBeNull();
     await confirmInput?.change("vault-password");
     expect(submitButton?.disabled).toBe(true);
 
     await newInput?.change("new correct horse battery staple");
     await confirmInput?.change("mismatch");
+    expect(confirmInput?.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(newInput?.inputEl.getAttribute("aria-invalid")).toBeNull();
     expect(submitButton?.disabled).toBe(true);
 
     await confirmInput?.change("new correct horse battery staple");
@@ -71,7 +76,7 @@ describe("change vault password modal", () => {
   });
 
   it("keeps the modal open and links accessible inline error when current password is wrong", async () => {
-    const onSubmit = vi.fn().mockRejectedValueOnce(new Error(t("vault.currentPasswordIncorrect")));
+    const onSubmit = vi.fn().mockRejectedValueOnce(new IncorrectCurrentPasswordError());
     const result = openChangeVaultPasswordModal(new App(), onSubmit);
 
     const [currentInput, newInput, confirmInput] = getTextComponents();
@@ -93,6 +98,16 @@ describe("change vault password modal", () => {
     expect(errorEl?.text).toBe(t("vault.currentPasswordIncorrect"));
     expect(errorEl?.attributes.role).toBe("alert");
     expect(currentInput?.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(newInput?.inputEl.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmInput?.inputEl.getAttribute("aria-invalid")).toBeNull();
+
+    onSubmit.mockRejectedValueOnce(new ApiRequestError(403, "vault_access_denied", "Raw server error"));
+    await findButton(t("vault.updatePassword"))?.click();
+    expect(getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))?.text)
+      .toBe(t("error.code.vault_access_denied"));
+    for (const input of getTextComponents()) {
+      expect(input.inputEl.getAttribute("aria-invalid")).toBeNull();
+    }
 
     getOpenModals().at(-1)?.close();
     await expect(result).resolves.toBe(false);

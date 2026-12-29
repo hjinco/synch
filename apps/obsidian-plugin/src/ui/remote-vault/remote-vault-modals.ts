@@ -1,5 +1,6 @@
 import { App, ConfirmationModal, Setting, type BaseComponent, type ButtonComponent } from "obsidian";
 
+import { formatSynchErrorNotice } from "../../app/status/error-notices";
 import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import {
@@ -13,8 +14,9 @@ import {
   createPasswordRecoveryWarning,
   createPasswordRulesChecklist,
 } from "./password-field";
-import type {
-  CreateRemoteVaultInput,
+import {
+  VaultCreationUnconfirmedError,
+  type CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
 
@@ -79,18 +81,19 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     const { contentEl } = this;
     contentEl.addClass("synch-create-vault");
     const controls: BaseComponent[] = [];
+    let creationUnconfirmed = false;
     let createdVaultId: string | undefined;
     let createButton: ButtonComponent | null = null;
     const updateCreateButtonState = (): void => {
       const validationError = this.getValidationError();
-      createButton?.setDisabled(this.submitting || validationError !== null || !this.backupConfirmed);
+      createButton?.setDisabled(this.submitting || creationUnconfirmed || validationError !== null || !this.backupConfirmed);
     };
-    let passwordError: FormErrorRegion | null = null;
+    let formError: FormErrorRegion | null = null;
     const updatePasswordError = (): void => {
-      passwordError?.setError(this.getPasswordValidationError());
+      formError?.setError(this.getPasswordValidationError());
     };
     const submitCreate = async (): Promise<void> => {
-      if (this.submitting) {
+      if (this.submitting || creationUnconfirmed) {
         return;
       }
 
@@ -109,7 +112,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
 
       this.submitting = true;
       for (const control of controls) control.setDisabled(true);
-      passwordError?.setError(null);
+      formError?.setError(null);
       updateCreateButtonState();
       try {
         if (createdVaultId !== undefined) {
@@ -122,12 +125,19 @@ class CreateRemoteVaultModal extends ConfirmationModal {
         this.close();
       } catch (error) {
         this.submitting = false;
-        if (createdVaultId !== undefined) {
-          createButton?.setButtonText(t("plugin.retryServer"));
+        if (error instanceof VaultCreationUnconfirmedError) {
+          creationUnconfirmed = true;
+          formError?.setError(t("vault.creationUnconfirmed"), []);
         } else {
-          for (const control of controls) control.setDisabled(false);
+          const connecting = createdVaultId !== undefined;
+          if (connecting) {
+            createButton?.setButtonText(t("plugin.retryServer"));
+          } else {
+            for (const control of controls) control.setDisabled(false);
+          }
+          const context = connecting ? "error.vaultConnection" : "error.vaultCreation";
+          formError?.setError(formatSynchErrorNotice(error, context), []);
         }
-        passwordError?.setError(error instanceof Error ? error.message : String(error));
         updateCreateButtonState();
       }
     };
@@ -223,7 +233,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       });
     });
 
-    passwordError = createFormErrorRegion(contentEl, {
+    formError = createFormErrorRegion(contentEl, {
       cls: "synch-modal-error",
       controls: passwordControls,
     });

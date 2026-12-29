@@ -1,6 +1,7 @@
 import { App, ConfirmationModal, Setting, type BaseComponent, type ButtonComponent } from "obsidian";
 import { validateVaultPassword } from "@synch/vault-crypto";
 
+import { formatSynchErrorNotice } from "../../app/status/error-notices";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import {
   createFormErrorRegion,
@@ -13,6 +14,12 @@ import {
   createPasswordRecoveryWarning,
   createPasswordRulesChecklist,
 } from "./password-field";
+
+export class IncorrectCurrentPasswordError extends Error {
+  constructor() {
+    super(t("vault.currentPasswordIncorrect"));
+  }
+}
 
 export interface ChangeVaultPasswordInput {
   currentPassword: string;
@@ -65,26 +72,36 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
     let submitButton: ButtonComponent | null = null;
     let errorRegion: FormErrorRegion | null = null;
 
-    const updateButtonState = (): void => {
-      submitButton?.setDisabled(this.submitting || this.getValidationError() !== null);
+    const validationError = (inline: boolean) => {
+      if (!inline && !this.currentPassword) {
+        return { message: t("vault.currentPasswordRequired"), input: currentPasswordInputEl };
+      }
+      if (inline && !this.newPassword && !this.confirmPassword) return null;
+      const validation = validateVaultPassword(this.newPassword);
+      if (!validation.ok) {
+        return { message: formatVaultPasswordValidationError(validation), input: newPasswordInputEl };
+      }
+      if ((!inline || this.confirmPassword) && this.newPassword !== this.confirmPassword) {
+        return { message: t("vault.passwordMismatch"), input: confirmPasswordInputEl };
+      }
+      return null;
     };
 
-    const updateValidationError = (): void => {
-      errorRegion?.setError(this.getInlineValidationError());
+    const updateButtonState = (): void => {
+      submitButton?.setDisabled(this.submitting || validationError(false) !== null);
+    };
+
+    const updateValidationError = (inline = true): boolean => {
+      const error = validationError(inline);
+      errorRegion?.setError(error?.message ?? null, error ? [error.input] : []);
+      return error !== null;
     };
 
     const submit = async (): Promise<void> => {
-      if (this.submitting) return;
-      const validationError = this.getValidationError();
-      if (validationError !== null) {
-        errorRegion?.setError(validationError);
-        updateButtonState();
-        return;
-      }
+      if (this.submitting || updateValidationError(false)) return;
 
       this.submitting = true;
       for (const control of controls) control.setDisabled(true);
-      errorRegion?.setError(null);
       updateButtonState();
       try {
         await this.onSubmit({
@@ -98,7 +115,11 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
       } catch (error) {
         this.submitting = false;
         for (const control of controls) control.setDisabled(false);
-        errorRegion?.setError(error instanceof Error ? error.message : String(error));
+        if (error instanceof IncorrectCurrentPasswordError) {
+          errorRegion?.setError(error.message, [currentPasswordInputEl]);
+        } else {
+          errorRegion?.setError(formatSynchErrorNotice(error, "error.vaultPasswordChange"), []);
+        }
         updateButtonState();
       }
     };
@@ -192,39 +213,5 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
     this.contentEl.empty();
     this.resolver?.(this.changed);
     this.resolver = null;
-  }
-
-  private getValidationError(): string | null {
-    if (!this.currentPassword) {
-      return t("vault.currentPasswordRequired");
-    }
-
-    const passwordValidation = validateVaultPassword(this.newPassword);
-    if (!passwordValidation.ok) {
-      return formatVaultPasswordValidationError(passwordValidation);
-    }
-
-    if (this.newPassword !== this.confirmPassword) {
-      return t("vault.passwordMismatch");
-    }
-
-    return null;
-  }
-
-  private getInlineValidationError(): string | null {
-    if (this.newPassword === "" && this.confirmPassword === "") {
-      return null;
-    }
-
-    const passwordValidation = validateVaultPassword(this.newPassword);
-    if (!passwordValidation.ok) {
-      return formatVaultPasswordValidationError(passwordValidation);
-    }
-
-    if (this.confirmPassword !== "" && this.newPassword !== this.confirmPassword) {
-      return t("vault.passwordMismatch");
-    }
-
-    return null;
   }
 }

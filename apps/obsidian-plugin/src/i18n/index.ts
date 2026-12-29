@@ -35,6 +35,7 @@ const ERROR_CODE_KEYS: Readonly<Record<string, SynchMessageKey>> = {
   sync_paused: "error.code.sync_paused",
   sharing_suspended: "error.code.sharing_suspended",
   quota_exceeded: "error.code.quota_exceeded",
+  vault_name_exists: "error.code.vault_name_exists",
   vault_limit_exceeded: "error.code.vault_limit_exceeded",
   vault_access_denied: "error.code.vault_access_denied",
 };

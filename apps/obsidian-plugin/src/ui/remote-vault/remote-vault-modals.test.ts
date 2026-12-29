@@ -1,3 +1,5 @@
+import { ApiRequestError } from "@synch/sync-client/http";
+import { VaultCreationUnconfirmedError } from "@synch/sync-client/remote";
 import { App } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -96,10 +98,32 @@ describe("create vault modal", () => {
     });
   });
 
+  it("blocks resubmission and explains how to check for a vault after a lost create response", async () => {
+    const createRemoteVault = vi.fn().mockRejectedValue(new VaultCreationUnconfirmedError());
+    const result = openCreateRemoteVaultModal(new App(), "Personal", [], {
+      createRemoteVault, bootstrapRemoteVault: vi.fn(),
+    });
+    const [, password, confirm] = getTextComponents();
+    await password?.change("correct horse battery staple");
+    await confirm?.change("correct horse battery staple");
+    await getToggleComponents()[0]?.change(true);
+    const button = findButton(t("vault.create"))!;
+    await button.click();
+    expect(button.disabled).toBe(true);
+    expect(getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))?.text)
+      .toBe(t("vault.creationUnconfirmed"));
+    expect(password?.inputEl.getAttribute("aria-invalid")).toBeNull();
+    await button.click();
+    await confirm?.pressKey("Enter");
+    expect(createRemoteVault).toHaveBeenCalledOnce();
+    getOpenModals().at(-1)?.close();
+    await expect(result).resolves.toBeNull();
+  });
+
   it("keeps the modal open and preserves inputs when onSubmit rejects", async () => {
     const onSubmit = vi
       .fn()
-      .mockRejectedValueOnce(new Error("Vault name already exists"))
+      .mockRejectedValueOnce(new ApiRequestError(409, "vault_name_exists", "Vault name already exists"))
       .mockResolvedValueOnce(undefined);
 
     const modalResult = openCreateRemoteVaultModal(new App(), "Personal", [{ id: "org", name: "Acme" }], {
@@ -125,7 +149,7 @@ describe("create vault modal", () => {
     expect(getOpenModals()).toHaveLength(1);
     expect(
       getCreatedElements().some(
-        (el) => el.classes.includes("synch-modal-error") && el.text === "Vault name already exists",
+        (el) => el.classes.includes("synch-modal-error") && el.text === t("error.code.vault_name_exists"),
       ),
     ).toBe(true);
 

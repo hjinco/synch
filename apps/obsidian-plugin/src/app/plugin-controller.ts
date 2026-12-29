@@ -11,7 +11,7 @@ import { checkServerHealth } from "../adapters/server-health";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
 import type { FileRuleUpdate } from "../settings/store";
 import { SharingModal } from "../ui/sharing/sharing-modal";
-import { openChangeVaultPasswordModal } from "../ui/remote-vault/change-password-modal";
+import { IncorrectCurrentPasswordError, openChangeVaultPasswordModal } from "../ui/remote-vault/change-password-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
@@ -835,8 +835,7 @@ export class SynchPluginController implements SynchSettingsController {
               (error instanceof DOMException && error.name === "OperationError") ||
               (error instanceof Error && error.name === "VaultPasswordError")
             ) {
-              // eslint-disable-next-line preserve-caught-error -- Keep the Web Crypto error out of user-facing diagnostics.
-              throw new Error(t("vault.currentPasswordIncorrect"));
+              throw new IncorrectCurrentPasswordError();
             }
             throw error;
           }

@@ -13,6 +13,7 @@ import {
   setLanguage,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
+import { ApiRequestError } from "@synch/sync-client/http";
 import type { SharingManager } from "@synch/sync-client/remote";
 import type { RemoteVaultPort } from "./ports";
 import {
@@ -124,7 +125,8 @@ describe("connection flow wiring", () => {
 
   it("keeps create vault modal open with inline error when server creation fails", async () => {
     const { controller, deps, createRemoteVault } = connectionFixture("owner", []);
-    createRemoteVault.mockRejectedValueOnce(new Error("Vault limit reached"));
+    setLanguage("ko");
+    createRemoteVault.mockRejectedValueOnce(new ApiRequestError(403, "vault_limit_exceeded", "Vault limit reached"));
 
     const flowPromise = controller.createRemoteVaultFromPrompt();
     await nextTask();
@@ -137,10 +139,13 @@ describe("connection flow wiring", () => {
     await latestButton(t("vault.create")).click();
 
     expect(createRemoteVault).toHaveBeenCalledOnce();
+    for (const input of [passwordInput, confirmInput]) {
+      expect(input?.inputEl.getAttribute("aria-invalid")).toBeNull();
+    }
     expect(getOpenModals()).toHaveLength(1);
     expect(
       getCreatedElements().some(
-        (el) => el.classes.includes("synch-modal-error") && el.text === "Vault limit reached",
+        (el) => el.classes.includes("synch-modal-error") && el.text === t("error.code.vault_limit_exceeded"),
       ),
     ).toBe(true);
     expect(deps.notifyError).not.toHaveBeenCalled();
