@@ -124,3 +124,54 @@ it("migrates organization access without changing existing keys or restoring rev
 		client.close();
 	}
 });
+
+it("retires legacy passwords only when every active member has a current password wrapper", async () => {
+	const client = createClient({ url: ":memory:" });
+	try {
+		const migrations = readMigrationFiles({ migrationsFolder: accountMigrations });
+		for (const migration of migrations.slice(0, 14)) await client.migrate(migration.sql);
+		const db = createLibsqlDb(client);
+		await db.insert(schema.organization).values({ id: "org", name: "Team", slug: "team", createdAt: new Date() });
+		for (const id of ["owner", "member"]) {
+			await db.insert(schema.user).values({ id, name: id, email: `${id}@example.com`, emailVerified: true });
+			await db.insert(schema.member).values({ id, userId: id, organizationId: "org", role: id, createdAt: new Date() });
+		}
+		async function addWrapper(vaultId: string, userId: string | null, kind = "password", version = 1, revokedAt: number | null = null) {
+			await client.execute({
+				sql: `INSERT INTO vault_key_wrapper (id,vault_id,user_id,kind,key_version,envelope_json,created_at,revoked_at)
+					VALUES (?,?,?,?,?,'encrypted',1,?)`,
+				args: [`${vaultId}-${userId ?? "legacy"}-${kind}`, vaultId, userId, kind, version, revokedAt],
+			});
+		}
+		for (const id of ["personal", "shared", "missing", "stale", "revoked", "empty"]) {
+			await db.insert(schema.vault).values({
+				id, name: id, organizationId: "org", activeKeyVersion: 1, sharedAt: id === "shared" ? new Date(1) : null,
+			});
+			await addWrapper(id, null);
+			if (id === "empty") continue;
+			await db.insert(schema.vaultMembership).values({ vaultId: id, userId: "owner", status: "active", isCreator: true });
+			await addWrapper(id, "owner");
+			if (id === "personal") continue;
+			await db.insert(schema.vaultMembership).values({ vaultId: id, userId: "member", status: "active" });
+			if (id === "shared") await addWrapper(id, "member");
+			if (id === "stale") await addWrapper(id, "member", "password", 2);
+			if (id === "revoked") await addWrapper(id, "member", "password", 1, 42);
+		}
+		await addWrapper("personal", null, "recovery");
+		await addWrapper("missing", "member", "recovery");
+
+		const rows = async () => (await client.execute("SELECT * FROM vault_key_wrapper ORDER BY id")).rows;
+		const before = await rows();
+		await client.migrate(migrations[14]!.sql);
+		const after = await rows();
+		expect(after).toEqual(before.map((row) =>
+			row.id === "personal-legacy-password" || row.id === "shared-legacy-password"
+				? { ...row, revoked_at: expect.any(Number) }
+				: row,
+		));
+		await client.migrate(migrations[14]!.sql);
+		expect(await rows()).toEqual(after);
+	} finally {
+		client.close();
+	}
+});

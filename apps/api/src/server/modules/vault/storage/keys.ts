@@ -33,9 +33,15 @@ export function createKeysStore(db: AppDb) {
 				)
 				.orderBy(asc(schema.vaultKeyWrapper.createdAt));
 
+			// Some vaults still need a legacy fallback for members without a personal wrapper.
+			const hasPersonalPassword = wrapperRows.some(
+				(row) => row.kind === "password" && row.userId === userId && row.keyVersion === vault.activeKeyVersion,
+			);
 			return {
 				vault: toVaultRecord(vault),
-				wrappers: wrapperRows.map(toVaultKeyWrapperRecord),
+				wrappers: wrapperRows
+					.filter((row) => !hasPersonalPassword || row.kind !== "password" || row.userId !== null)
+					.map(toVaultKeyWrapperRecord),
 			};
 		},
 
@@ -60,21 +66,6 @@ export function createKeysStore(db: AppDb) {
 						set: { envelopeJson: envelope, revokedAt: null },
 					})
 					.returning(),
-				// Migration 0007 copied legacy wrappers without removing the originals.
-				// Retire every unscoped password still served for this personal vault.
-				db
-					.update(schema.vaultKeyWrapper)
-					.set({ revokedAt: new Date() })
-					.where(
-						and(
-							eq(schema.vaultKeyWrapper.vaultId, vaultId),
-							eq(schema.vaultKeyWrapper.kind, "password"),
-							isNull(schema.vaultKeyWrapper.userId),
-							isNull(schema.vaultKeyWrapper.revokedAt),
-							sql`exists (select 1 from vault where id=${vaultId} and shared_at is null)`,
-							authorized,
-						),
-					),
 				// An older recovery must not overwrite a password that was just changed.
 				db
 					.update(schema.vaultKeyRequest)

@@ -390,29 +390,22 @@ describe("organization vault sharing", () => {
 		expect(await store.refreshes()).toEqual([]);
 	});
 
-	it("retires legacy personal password wrappers only after an authorized rotation", async () => {
+	it("stops serving the legacy fallback once a personal password is set", async () => {
 		const { db } = await setup();
 		const vaults = createVaultStore(db);
 		const { binding: _, ...legacy } = wrapper("owner");
-		for (const [id, vaultId, userId] of [
-			["legacy", "vault-a", null],
-			["migrated", "vault-a", "owner"],
-			["unrelated", "vault-b", null],
-		] as const) {
-			await db.insert(s.vaultKeyWrapper).values({
-				id, vaultId, userId, keyVersion: 1, kind: "password",
-				envelopeJson: { ...legacy, version: 1 },
-			});
-		}
-		const active = async (vaultId: string) =>
-			(await vaults.readVaultBootstrapForUser("owner", vaultId))?.wrappers;
-		await expect(vaults.upsertPasswordWrapperForUser("alice", "vault-a", wrapper("alice"))).rejects.toThrow();
-		expect(await active("vault-a")).toHaveLength(2);
+		await db.insert(s.vaultKeyWrapper).values({
+			id: "legacy", vaultId: "vault-a", userId: null, keyVersion: 1, kind: "password",
+			envelopeJson: { ...legacy, version: 1 },
+		});
+		const active = async () => (await vaults.readVaultBootstrapForUser("owner", "vault-a"))?.wrappers;
+		expect(await active()).toMatchObject([{ id: "legacy" }]);
 
 		const replacement = wrapper("owner");
 		await vaults.upsertPasswordWrapperForUser("owner", "vault-a", replacement);
-		expect(await active("vault-a")).toMatchObject([{ userId: "owner", envelope: replacement }]);
-		expect(await active("vault-b")).toMatchObject([{ id: "unrelated" }]);
+		expect(await active()).toMatchObject([{ userId: "owner", envelope: replacement }]);
+		const [original] = await db.select().from(s.vaultKeyWrapper).where(eq(s.vaultKeyWrapper.id, "legacy"));
+		expect(original.revokedAt).toBeNull();
 	});
 
 	it("invalidates stale recovery when the user changes their password and retains failed refresh delivery", async () => {

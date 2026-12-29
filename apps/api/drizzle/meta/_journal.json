@@ -99,6 +99,13 @@
       "when": 1797777337667,
       "tag": "0013_subscription_expiry_refresh",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798529745311,
+      "tag": "0014_revoke_legacy_password_wrappers",
+      "breakpoints": true
     }
   ]
 }
