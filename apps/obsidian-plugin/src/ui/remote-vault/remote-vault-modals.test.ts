@@ -102,7 +102,10 @@ describe("create vault modal", () => {
       .mockRejectedValueOnce(new Error("Vault name already exists"))
       .mockResolvedValueOnce(undefined);
 
-    const modalResult = openCreateRemoteVaultModal(new App(), "Personal", [], onSubmit);
+    const modalResult = openCreateRemoteVaultModal(new App(), "Personal", [{ id: "org", name: "Acme" }], {
+      createRemoteVault: onSubmit,
+      bootstrapRemoteVault: vi.fn(),
+    });
 
     const createButton = findButton("Create vault");
     const [nameInput, passwordInput, confirmPasswordInput] = getTextComponents();
@@ -112,7 +115,11 @@ describe("create vault modal", () => {
     await passwordInput?.change("correct horse battery staple");
     await confirmPasswordInput?.change("correct horse battery staple");
     await backupToggle?.change(true);
-    await createButton?.click();
+    const controls = [...getTextComponents(), ...getExtraButtonComponents(), ...getToggleComponents(), getDropdownComponents()[0]!.selectEl];
+    const pending = createButton?.click();
+    expect(controls.every((control) => control.disabled)).toBe(true);
+    await pending;
+    expect(controls.every((control) => !control.disabled)).toBe(true);
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(getOpenModals()).toHaveLength(1);
@@ -129,11 +136,13 @@ describe("create vault modal", () => {
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onSubmit).toHaveBeenLastCalledWith({
       name: "Team Vault 2",
+      organizationId: "org",
       password: "correct horse battery staple",
       confirmPassword: "correct horse battery staple",
-    });
+    }, expect.any(Function));
     await expect(modalResult).resolves.toEqual({
       name: "Team Vault 2",
+      organizationId: "org",
       password: "correct horse battery staple",
       confirmPassword: "correct horse battery staple",
     });

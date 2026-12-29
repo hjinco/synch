@@ -1,4 +1,4 @@
-import { App, ConfirmationModal, Setting, type ButtonComponent } from "obsidian";
+import { App, ConfirmationModal, Setting, type BaseComponent, type ButtonComponent } from "obsidian";
 import { validateVaultPassword } from "@synch/vault-crypto";
 
 import { formatVaultPasswordValidationError, t } from "../../i18n";
@@ -61,6 +61,7 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
     const { contentEl } = this;
     contentEl.addClass("synch-change-password");
 
+    const controls: BaseComponent[] = [];
     let submitButton: ButtonComponent | null = null;
     let errorRegion: FormErrorRegion | null = null;
 
@@ -82,6 +83,7 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
       }
 
       this.submitting = true;
+      for (const control of controls) control.setDisabled(true);
       errorRegion?.setError(null);
       updateButtonState();
       try {
@@ -95,6 +97,7 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
         this.close();
       } catch (error) {
         this.submitting = false;
+        for (const control of controls) control.setDisabled(false);
         errorRegion?.setError(error instanceof Error ? error.message : String(error));
         updateButtonState();
       }
@@ -111,6 +114,7 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
     let currentPasswordInputEl!: HTMLInputElement;
     const currentPasswordSetting = new Setting(contentEl).setName(t("vault.currentPassword"));
     currentPasswordSetting.addText((text) => {
+      controls.push(text);
       currentPasswordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
@@ -123,12 +127,13 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
       });
       submitOnEnter(text.inputEl, submit);
     });
-    addPasswordRevealToggle(currentPasswordSetting, currentPasswordInputEl);
+    controls.push(addPasswordRevealToggle(currentPasswordSetting, currentPasswordInputEl));
 
     let checklist: ReturnType<typeof createPasswordRulesChecklist> | null = null;
     let newPasswordInputEl!: HTMLInputElement;
     const newPasswordSetting = new Setting(contentEl).setName(t("vault.newPassword"));
     newPasswordSetting.addText((text) => {
+      controls.push(text);
       newPasswordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
@@ -142,13 +147,14 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
       });
       submitOnEnter(text.inputEl, submit);
     });
-    addPasswordRevealToggle(newPasswordSetting, newPasswordInputEl);
+    controls.push(addPasswordRevealToggle(newPasswordSetting, newPasswordInputEl));
 
     checklist = createPasswordRulesChecklist(contentEl);
 
     let confirmPasswordInputEl!: HTMLInputElement;
     const confirmPasswordSetting = new Setting(contentEl).setName(t("vault.confirmNewPassword"));
     confirmPasswordSetting.addText((text) => {
+      controls.push(text);
       confirmPasswordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
@@ -161,7 +167,7 @@ export class ChangeVaultPasswordModal extends ConfirmationModal {
       });
       submitOnEnter(text.inputEl, submit);
     });
-    addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
+    controls.push(addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl));
 
     createPasswordRecoveryWarning(contentEl);
 

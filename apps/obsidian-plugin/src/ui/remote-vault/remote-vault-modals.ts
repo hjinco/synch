@@ -1,4 +1,4 @@
-import { App, ConfirmationModal, Setting, type ButtonComponent } from "obsidian";
+import { App, ConfirmationModal, Setting, type BaseComponent, type ButtonComponent } from "obsidian";
 
 import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
@@ -18,6 +18,10 @@ import type {
 } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
 
+import type { RemoteVaultPort } from "./ports";
+
+type CreationActions = Pick<RemoteVaultPort, "createRemoteVault" | "bootstrapRemoteVault">;
+
 export async function openVaultLimitModal(
   app: App,
   options: { message: string; billingUrl?: string | null },
@@ -30,9 +34,9 @@ export async function openCreateRemoteVaultModal(
   app: App,
   initialVaultName: string,
   organizations: { id: string; name: string }[] = [],
-  onSubmit?: (input: CreateRemoteVaultInput) => Promise<void>,
+  actions?: CreationActions,
 ): Promise<CreateRemoteVaultInput | null> {
-  const modal = new CreateRemoteVaultModal(app, initialVaultName, organizations, onSubmit);
+  const modal = new CreateRemoteVaultModal(app, initialVaultName, organizations, actions);
   return await modal.openAndWait();
 }
 
@@ -50,7 +54,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     app: App,
     initialVaultName: string,
     private readonly organizations: { id: string; name: string }[],
-    private readonly onSubmit?: (input: CreateRemoteVaultInput) => Promise<void>,
+    private readonly actions?: CreationActions,
   ) {
     super(app);
     this.vaultName = initialVaultName;
@@ -74,6 +78,8 @@ class CreateRemoteVaultModal extends ConfirmationModal {
   private buildForm(): void {
     const { contentEl } = this;
     contentEl.addClass("synch-create-vault");
+    const controls: BaseComponent[] = [];
+    let createdVaultId: string | undefined;
     let createButton: ButtonComponent | null = null;
     const updateCreateButtonState = (): void => {
       const validationError = this.getValidationError();
@@ -102,17 +108,25 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       };
 
       this.submitting = true;
+      for (const control of controls) control.setDisabled(true);
       passwordError?.setError(null);
       updateCreateButtonState();
       try {
-        if (this.onSubmit) {
-          await this.onSubmit(input);
+        if (createdVaultId !== undefined) {
+          await this.actions?.bootstrapRemoteVault({ vaultId: createdVaultId, password: input.password });
+        } else {
+          await this.actions?.createRemoteVault(input, (id) => { createdVaultId = id; });
         }
         this.result = input;
         this.submitting = false;
         this.close();
       } catch (error) {
         this.submitting = false;
+        if (createdVaultId !== undefined) {
+          createButton?.setButtonText(t("plugin.retryServer"));
+        } else {
+          for (const control of controls) control.setDisabled(false);
+        }
         passwordError?.setError(error instanceof Error ? error.message : String(error));
         updateCreateButtonState();
       }
@@ -123,6 +137,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
     if (this.organizations.length > 0) {
       const organizationSetting = new Setting(contentEl).setName(t("sharing.organization"));
       organizationSetting.addDropdown((dropdown) => {
+        controls.push(dropdown);
         for (const org of this.organizations) dropdown.addOption(org.id, org.name);
         dropdown.setValue(this.organizationId ?? "").onChange((value) => {
           this.organizationId = value;
@@ -135,6 +150,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       .setName(t("vault.name"))
       .setDesc(t("vault.nameDesc"));
     vaultNameSetting.addText((text) => {
+      controls.push(text);
       labelSettingControl(vaultNameSetting, text.inputEl);
       text
         .setPlaceholder(t("vault.namePlaceholder"))
@@ -153,6 +169,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       .setName(t("vault.password"))
       .setDesc(t("vault.passwordDescCreate"));
     passwordSetting.addText((text) => {
+      controls.push(text);
       passwordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
@@ -166,7 +183,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       });
       submitOnEnter(text.inputEl, submitCreate);
     });
-    addPasswordRevealToggle(passwordSetting, passwordInputEl);
+    controls.push(addPasswordRevealToggle(passwordSetting, passwordInputEl));
 
     checklist = createPasswordRulesChecklist(contentEl);
 
@@ -175,6 +192,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       .setName(t("vault.confirmPassword"))
       .setDesc(t("vault.confirmPasswordDesc"));
     confirmPasswordSetting.addText((text) => {
+      controls.push(text);
       confirmPasswordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
@@ -189,7 +207,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
         });
       submitOnEnter(text.inputEl, submitCreate);
     });
-    addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
+    controls.push(addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl));
 
     createPasswordRecoveryWarning(contentEl);
 
@@ -197,6 +215,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
       .setName(t("vault.backupAcknowledge"))
       .setDesc(t("vault.backupRisk"));
     backupSetting.addToggle((toggle) => {
+      controls.push(toggle);
       labelSettingControl(backupSetting, toggle.toggleEl);
       toggle.setValue(this.backupConfirmed).onChange((value) => {
         this.backupConfirmed = value;

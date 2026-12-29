@@ -82,7 +82,11 @@ describe("change vault password modal", () => {
     await currentInput?.change("wrong current password");
     await newInput?.change("new correct horse battery staple");
     await confirmInput?.change("new correct horse battery staple");
-    await findButton(t("vault.updatePassword"))?.click();
+    const controls = [...getTextComponents(), ...getExtraButtonComponents()];
+    const pending = findButton(t("vault.updatePassword"))?.click();
+    expect(controls.every((control) => control.disabled)).toBe(true);
+    await pending;
+    expect(controls.every((control) => !control.disabled)).toBe(true);
 
     expect(getOpenModals()).toHaveLength(1);
     const errorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"));

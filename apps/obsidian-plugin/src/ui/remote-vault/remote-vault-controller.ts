@@ -56,9 +56,7 @@ export class SynchRemoteVaultController {
         this.deps.plugin.app,
         getLocalVaultName(this.deps.plugin.app),
         organizations,
-        async (submitted) => {
-          await this.deps.remoteVaultManager.createRemoteVault(submitted);
-        },
+        this.deps.remoteVaultManager,
       );
       if (!input) {
         return;

@@ -70,6 +70,21 @@ describe("RemoteVaultManager bootstrap", () => {
     expect(manager.getRemoteVaultStatus()).toEqual({ state: "loaded", label: "Remote" });
   });
 
+  it("leaves no active session on a failed key write and can retry the same vault", async () => {
+    const input = { vaultId: "vault-remote", password: "vault-password" };
+    const wrapper = await createPasswordWrappedRemoteVaultKey(input.password, {
+      kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
+    });
+    const saveSecret = vi.fn().mockRejectedValueOnce(new Error("Storage unavailable")).mockResolvedValueOnce(undefined);
+    const manager = createManager({ saveSecret, remoteVaultClient: bootstrapClient(wrapper) });
+
+    await expect(manager.bootstrapRemoteVault(input)).rejects.toThrow("Storage unavailable");
+    expect(manager.hasConnectedRemoteVault()).toBe(false);
+    expect(saveSecret.mock.calls[0]![0].remoteVaultKey).toEqual(new Uint8Array(32));
+    await manager.bootstrapRemoteVault(input);
+    expect(manager.getActiveSession()?.remoteVaultKey).toEqual(wrapper.remoteVaultKey);
+  });
+
   it("does not announce a connection if the host clears the session during refresh", async () => {
     const wrapper = await createPasswordWrappedRemoteVaultKey("vault-password", {
       kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },

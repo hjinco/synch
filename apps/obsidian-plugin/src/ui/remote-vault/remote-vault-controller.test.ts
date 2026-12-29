@@ -56,8 +56,8 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
       adapter: { list: async () => ({ files: [], folders: [] }) },
     },
   });
-  const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate(); });
-  const createRemoteVault = vi.fn(async () => {});
+  const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate?.(); });
+  const createRemoteVault = vi.fn(async (_input: unknown, _onCreated: (id: string) => void) => {});
   const listCreatableOrganizations = vi.fn(async () => []);
   const deps: SynchRemoteVaultControllerDeps = {
     plugin,
@@ -147,6 +147,37 @@ describe("connection flow wiring", () => {
 
     getOpenModals().at(-1)?.close();
     await flowPromise;
+  });
+
+  it("retries connection without creating another vault after the server returned an ID", async () => {
+    const { controller, deps, createRemoteVault, bootstrap } = connectionFixture("owner", []);
+    createRemoteVault.mockImplementationOnce(async (_, onCreated) => {
+      onCreated("created");
+      throw new Error("Bootstrap failed");
+    });
+    bootstrap.mockRejectedValueOnce(new Error("Still offline"));
+    const flow = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+    const [name, password, confirm] = getTextComponents().slice(-3);
+    await name?.change("Notes");
+    await password?.change("correct horse battery staple");
+    await confirm?.change("correct horse battery staple");
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
+
+    const retry = latestButton(t("plugin.retryServer"));
+    expect(getTextComponents().every((input) => input.disabled)).toBe(true);
+    await retry.click();
+    expect(deps.initializeSyncStoreForActiveRemoteVault).not.toHaveBeenCalled();
+    await retry.click();
+    await flow;
+    expect(createRemoteVault).toHaveBeenCalledOnce();
+    expect(bootstrap).toHaveBeenCalledTimes(2);
+    for (const [input] of bootstrap.mock.calls) {
+      expect(input).toEqual({ vaultId: "created", password: "correct horse battery staple" });
+    }
+    expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
+    expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
   });
 
   it("blocks invited vaults before asking for a password", async () => {
