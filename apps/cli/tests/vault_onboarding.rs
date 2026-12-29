@@ -70,9 +70,13 @@ fn vault_list_connect_wrong_password_and_disconnect_flow() {
     let bootstrap_path: &'static str =
         Box::leak(format!("/v1/vaults/{vault_id}/bootstrap").into_boxed_str());
 
+    let mut unscoped: serde_json::Value = serde_json::from_str(&bootstrap_body).unwrap();
+    unscoped["wrappers"][0]["userId"] = serde_json::Value::Null;
     let (base, server) = spawn_mock_server(vec![
         // 1. vault list
         ("/v1/vaults", list_body.clone()),
+        ("/v1/auth/get-session", session_body.clone()),
+        (bootstrap_path, unscoped.to_string()),
         // 2. vault connect --vault-id with wrong password
         ("/v1/auth/get-session", session_body.clone()),
         (bootstrap_path, (*bootstrap_body).clone()),
@@ -126,6 +130,10 @@ fn vault_list_connect_wrong_password_and_disconnect_flow() {
         child.stdin.take().unwrap().write_all(password).unwrap();
         child.wait_with_output().unwrap()
     };
+
+    let missing = connect(&["--vault-id", vault_id], b"correct-passphrase\n");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("No active password wrapper"));
 
     // 2. synch vault connect --vault-id with wrong password -> friendly message
     let wrong_out = connect(&["--vault-id", vault_id], b"wrong-passphrase\n");
