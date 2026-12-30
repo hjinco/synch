@@ -35,7 +35,7 @@ export function normalizeLocale(candidate: string | null | undefined): string {
     const locale = new Intl.Locale(candidate);
     if (locale.language === "zh")
       return locale.maximize().script === "Hant" ? "zh-tw" : "zh-cn";
-    return ["en", "ko", "ja", "de"].includes(locale.language)
+    return ["en", "ko", "ja", "de", "uk", "ru"].includes(locale.language)
       ? locale.language
       : "";
   } catch {

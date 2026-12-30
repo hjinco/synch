@@ -184,7 +184,7 @@ describe("OIDC sign-in", () => {
     expect(within(button).getByText(t("lastUsed"))).toBeTruthy();
   });
 
-  it.each(["de", "ja", "ko", "zh-cn", "zh-tw"] as const)("translates the provider label for %s", async (locale) => {
+  it.each(["de", "ja", "ko", "zh-cn", "zh-tw", "uk", "ru"] as const)("translates the provider label for %s", async (locale) => {
     const [english, translated] = await Promise.all([translator("signin", "en"), translator("signin", locale)]);
     const label = translated("continueWithProvider", { name: "Pocket ID" });
     expect(label).toContain("Pocket ID");
@@ -208,7 +208,7 @@ describe("OAuth callback errors", () => {
     expect(screen.queryByText("untrusted-text")).toBeNull();
   });
 
-  it.each(["de", "ja", "ko", "zh-cn", "zh-tw"] as const)("translates the specific callback errors for %s", async (locale) => {
+  it.each(["de", "ja", "ko", "zh-cn", "zh-tw", "uk", "ru"] as const)("translates the specific callback errors for %s", async (locale) => {
     const [english, translated] = await Promise.all([translator("signup", "en"), translator("signup", locale)]);
     for (const key of ["socialEmailNotVerified", "socialAccountNotLinked"] as const) {
       expect(translated(key)).not.toBe(english(key));

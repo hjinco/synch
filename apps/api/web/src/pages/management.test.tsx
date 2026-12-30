@@ -380,7 +380,7 @@ it("links empty organization vault lists directly to Remote vaults for that orga
   expect(link?.getAttribute("href")).toBe("http://localhost:3000/o/org-1/vaults?lang=en");
 });
 
-it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw"] as const)(
+it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw", "uk", "ru"] as const)(
   "uses consistent Synch and Synchrun naming in VaultSetup copy for %s",
   async (locale) => {
     const t = await translator("vaults", locale);
