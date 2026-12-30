@@ -8,8 +8,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: publish-api-image
@@ -21,6 +20,11 @@ jobs:
   publish:
     if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
 
     env:
       IMAGE_REVISION: ${{ inputs.revision }}
@@ -28,6 +32,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        id: checkout
         with:
           ref: ${{ inputs.revision }}
           fetch-depth: 0
@@ -50,7 +55,7 @@ jobs:
         id: release
         run: bun --no-env-file .github/scripts/promote-api-image-release.mjs prepare
 
-      - name: Build and publish commit image
+      - name: Build and push image by digest
         if: steps.release.outputs.digest == ''
         id: build
         uses: docker/build-push-action@v7
@@ -58,9 +63,8 @@ jobs:
           context: .
           file: apps/api/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:sha-${{ inputs.revision }}
+          # A failed attestation must leave no reusable commit tag.
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           annotations: |
             index:org.opencontainers.image.revision=${{ inputs.revision }}
           labels: |
@@ -73,9 +77,46 @@ jobs:
             type=gha,scope=api-ci-arm64
           # Native CI already exports the intermediate layers for both platforms.
           cache-to: type=gha,mode=min,scope=api-image
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest image build provenance
+        if: steps.release.outputs.digest == ''
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+          # The dispatch SHA identifies the workflow, not the release checkout.
+          predicate-type: https://slsa.dev/provenance/v1
+          predicate: |
+            {
+              "buildDefinition": {
+                "buildType": "https://actions.github.io/buildtypes/workflow/v1",
+                "externalParameters": {
+                  "workflow": {
+                    "repository": "https://github.com/hjinco/synch",
+                    "path": ".github/workflows/api-deploy.yml",
+                    "ref": "refs/heads/main"
+                  }
+                },
+                "resolvedDependencies": [
+                  {
+                    "uri": "git+https://github.com/hjinco/synch@refs/heads/main",
+                    "digest": { "gitCommit": "${{ steps.checkout.outputs.commit }}" }
+                  }
+                ]
+              },
+              "runDetails": {
+                "builder": { "id": "https://github.com/hjinco/synch/.github/workflows/api-image.yml@refs/heads/main" },
+                "metadata": { "invocationId": "https://github.com/hjinco/synch/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}" }
+              }
+            }
 
       - name: Publish version tags and advance Docker latest and Cloudflare api-latest
         run: bun --no-env-file .github/scripts/promote-api-image-release.mjs publish
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.release.outputs.version }}
           IMAGE_DIGEST: ${{ steps.release.outputs.digest || steps.build.outputs.digest }}

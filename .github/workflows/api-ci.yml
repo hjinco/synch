@@ -38,14 +38,23 @@ jobs:
       - run: pnpm check:api-lockfile
         if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.lockfile"
 
+      # Keep typecheck (wrangler types -> build:public) serialized from test:unit so both never write apps/api/public concurrently.
       - uses: ./.github/actions/run-turbo
-        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.verify"
+        if: >-
+          !inputs.targets || fromJSON(inputs.targets).apiChecks.typecheck ||
+          fromJSON(inputs.targets).apiChecks.storybook || contains(fromJSON(inputs.targets).apiTests, 'test:web')
         with:
           signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
           tasks: >-
             ${{ (!inputs.targets || fromJSON(inputs.targets).apiChecks.typecheck) && '@synch/api#typecheck' || '' }}
+            ${{ (!inputs.targets || fromJSON(inputs.targets).apiChecks.storybook) && '@synch/api#typecheck:storybook @synch/api#build:storybook' || '' }}
             ${{ (!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:web')) && '@synch/api#test:web' || '' }}
-            ${{ (!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:unit')) && '@synch/api#test:unit' || '' }}
+
+      - uses: ./.github/actions/run-turbo
+        if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:unit')"
+        with:
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+          tasks: "@synch/api#test:unit"
 
   bun-e2e:
     if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:e2e:bun')"

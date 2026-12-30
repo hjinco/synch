@@ -144,7 +144,8 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["packages/sync-runtime/tests/fixtures/README.md", []],
     ["apps/obsidian-plugin/src/app/subscription-service.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/styles.css", ["plugin"]],
-    ["apps/api/web/stories/mocks.ts", ["lint"]],
+    ["apps/api/web/stories/mocks.ts", ["api", "lint"], [], []],
+    ["apps/api/.storybook/main.ts", ["api", "lint"], [], []],
     ["packages/sync-client/src/auth/manager.ts", ["adaptive", "lint", "plugin"], pluginTests],
     ["packages/sync-client/src/remote-vault/manager.create.test.ts", ["lint", "plugin"]],
     ["packages/sync-testkit/src/account.test.ts", ["lint", "plugin"]],
@@ -222,6 +223,10 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
         assert(result.clientChecks.bundle && !result.clientChecks.lint);
         assert.equal(result.clientChecks.wasm, "build:wasm:production");
         assert.deepEqual(result.clientChecks.packages, []);
+      }
+      if (file === "apps/api/web/stories/mocks.ts" || file === "apps/api/.storybook/main.ts") {
+        assert(result.apiChecks.storybook && result.apiChecks.verify);
+        assert(!result.apiChecks.typecheck && !result.apiChecks.lockfile && !result.build);
       }
       if (file === "apps/api/pnpm-lock.yaml") {
         assert(result.apiChecks.lockfile && result.apiChecks.template);

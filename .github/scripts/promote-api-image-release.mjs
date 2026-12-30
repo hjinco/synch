@@ -3,6 +3,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isMissingImageTag, promoteApiImage } from "./promote-api-image.mjs";
 
+const repository = "hjinco/synch";
+const ref = "refs/heads/main";
 const versionPattern = /^\d{4}\.\d{2}\.\d{2}(?:\.[1-9]\d*)?$/;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 
@@ -26,6 +28,19 @@ export function apiRelease({ image, revision, run = spawnSync }) {
 		}
 		return index.digest;
 	};
+	const verifyProvenance = (digest) => {
+		const verified = JSON.parse(execute("gh", [
+			"attestation", "verify", `oci://${image}@${digest}`, "--repo", repository,
+			"--signer-workflow", `${repository}/.github/workflows/api-image.yml`,
+			"--source-ref", ref, "--deny-self-hosted-runners", "--format", "json",
+		]));
+		const matches = verified.some(({ verificationResult }) => {
+			const dependencies = verificationResult.statement.predicate.buildDefinition.resolvedDependencies;
+			return dependencies.some(({ uri, digest: source }) =>
+				uri === `git+https://github.com/${repository}@${ref}` && source.gitCommit === revision);
+		});
+		if (!matches) throw new Error("Missing verified provenance for release revision");
+	};
 	const commitTag = `sha-${revision}`;
 	return {
 		prepare(version) {
@@ -41,12 +56,17 @@ export function apiRelease({ image, revision, run = spawnSync }) {
 			if (!versionPattern.test(version) || !digestPattern.test(digest)) {
 				throw new Error("Invalid API version or digest");
 			}
+			// Verify both fresh and reused images before writing any release refs.
+			verifyProvenance(digest);
+
+			const commit = inspect(commitTag);
+			if (commit && commit !== digest) throw new Error(`Refusing to overwrite ${commitTag}`);
 			const current = inspect(version);
 			if (current && current !== digest) throw new Error(`Refusing to overwrite ${version}`);
+			const tag = (name) => execute("docker", ["buildx", "imagetools", "create", "--tag", `${image}:${name}`, `${image}@${digest}`]);
+			if (!commit) tag(commitTag);
 			execute("git", ["push", "origin", `${revision}:refs/tags/api-${version}`]);
-			if (!current) {
-				execute("docker", ["buildx", "imagetools", "create", "--tag", `${image}:${version}`, `${image}@${digest}`]);
-			}
+			if (!current) tag(version);
 			const status = promoteApiImage({ image, digest, revision, run });
 			if (status === "promoted") {
 				// A normal push creates the channel on first release and rejects rollbacks.

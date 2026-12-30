@@ -308,8 +308,32 @@
     "@synch/api#typecheck": {
       "dependsOn": ["@synch/sync-client#remote", "@synch/cloudflare-test#source"],
       "inputs": [
-        "**/*.{ts,mts,tsx,mjs}", "!web/stories/**", "wrangler.jsonc", "tsconfig.json", "web/tsconfig.json",
+        "**/*.{ts,mts,tsx,mjs}", "!.storybook/**", "!web/stories/**", "wrangler.jsonc", "tsconfig.json", "web/tsconfig.json",
         "metadata.json", "$TURBO_ROOT$/tsconfig.base.json"
+      ],
+      "env": ["SYNCH_BUILD_HOST", "npm_config_user_agent"]
+    },
+    "@synch/api#typecheck:storybook": {
+      "inputs": [
+        ".storybook/**/*.{ts,mts,tsx,json}",
+        "web/src/**", "!web/src/**/*.test.*", "!web/src/**/*.md",
+        "web/stories/**", "!web/stories/**/*.md",
+        "web/tsconfig.json", "web/vendor/**",
+        "src/server/http/public-ui-paths.mjs",
+        "src/server/modules/auth/pages/data.ts",
+        "src/server/modules/account/types.ts",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ],
+      "env": ["SYNCH_BUILD_HOST", "npm_config_user_agent"]
+    },
+    "@synch/api#build:storybook": {
+      "inputs": [
+        ".storybook/**",
+        "web/**", "!web/**/*.test.*", "!web/**/*.md",
+        "src/server/http/public-ui-paths.mjs",
+        "src/server/modules/auth/pages/data.ts",
+        "src/server/modules/account/types.ts",
+        "$TURBO_ROOT$/tsconfig.base.json"
       ],
       "env": ["SYNCH_BUILD_HOST", "npm_config_user_agent"]
     },
