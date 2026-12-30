@@ -2,13 +2,14 @@ import type { Setting as ObsidianSetting, SettingGroup, SettingDefinitionItem } 
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import * as browser from "../../adapters/external-browser";
-import { t } from "../../i18n";
+import { setSynchLanguagePreference, t, type SynchLanguagePreference } from "../../i18n";
 import {
   Setting,
   buttonTexts,
   findButton,
   findLatestButton,
   getButtonComponents,
+  getDropdownComponents,
   getNotices,
   getProgressBarComponents,
   getSettingDescriptions,
@@ -25,7 +26,10 @@ import type { AppWithSettings } from "../contracts";
 import { createSettingsTab, openSettingsTab, openConnectedSettingsTab, createConnectedSettingsTab } from "./__tests__/settings-tab-helpers";
 
 describe("SynchSettingTab", () => {
-  beforeEach(resetObsidianMocks);
+  beforeEach(() => {
+    resetObsidianMocks();
+    setSynchLanguagePreference("auto");
+  });
 
   it("offers to reopen or cancel the sign-in page while device login is in progress", async () => {
     let isDeviceLoginInProgress = true;
@@ -82,6 +86,7 @@ describe("SynchSettingTab", () => {
       t("server.mode"),
       t("diagnostics.groupHeading"),
       t("diagnostics.record"),
+      t("language.label"),
     ]);
     expect(buttonTexts()).toEqual([
       t("auth.signInOnThisDevice"),
@@ -117,6 +122,7 @@ describe("SynchSettingTab", () => {
       t("account"),
       t("diagnostics.groupHeading"),
       t("diagnostics.record"),
+      t("language.label"),
     ]);
     expect(getSettingDescriptions()).toContain(t("network.requiredDesc"));
     expect(buttonTexts()).toEqual([
@@ -175,6 +181,7 @@ describe("SynchSettingTab", () => {
       t("server.url"),
       t("diagnostics.groupHeading"),
       t("diagnostics.record"),
+      t("language.label"),
     ]);
     expect(getSettingDescriptions()).toContain(
       t("network.unreachableDesc", { url: "https://sync.example.com" }),
@@ -275,6 +282,8 @@ describe("SynchSettingTab", () => {
     ["de", "i18n/server-upgrade.de.md"],
     ["zh-CN", "i18n/server-upgrade.zh-CN.md"],
     ["zh-Hant", "i18n/server-upgrade.zh-TW.md"],
+    ["uk-UA", "server-upgrade.md"],
+    ["ru-RU", "server-upgrade.md"],
   ])("links to the server guide for %s without disabling sync", async (locale, path) => {
     setLanguage(locale);
     const open = vi.spyOn(browser, "openExternalUrl").mockImplementation(() => {});
@@ -288,8 +297,8 @@ describe("SynchSettingTab", () => {
     expect(getSettingDescriptions()).toContain(message);
     expect(message).toContain(deadline);
     for (const notice of [message, t("plugin.serverUpdateRequired")]) {
-      expect(notice).toMatch(/latest version|최신 버전|最新版|neueste Version/);
-      expect(notice).not.toMatch(/\bv[23]\b|CLI|plugin|플러그인|\d{4}\.\d{2}\.\d{2}/i);
+      expect(notice).toMatch(/latest version|최신 버전|最新版|neueste Version|останньої версії|последней версии/);
+      expect(notice).not.toMatch(/\bv[23]\b|CLI|plugin|플러그인|плагін|плагин|\d{4}\.\d{2}\.\d{2}/i);
     }
     expect(buttonTexts()).toContain(t("sync.stop"));
     expect(buttonTexts()).not.toContain(t("plugin.retryServer"));
@@ -742,8 +751,51 @@ describe("SynchSettingTab", () => {
         t("images"),
         t("sync.frequency"),
         t("diagnostics.record"),
+        t("language.label"),
       ]),
     );
+  });
+
+  it("shows a language selector at the bottom of settings and refreshes labels on change", async () => {
+    let selected: SynchLanguagePreference = "auto";
+    const setPluginLanguage = vi.fn(async (value: SynchLanguagePreference) => {
+      selected = value;
+      setSynchLanguagePreference(value);
+    });
+    const tab = openSettingsTab({
+      getLanguage: () => selected,
+      setLanguage: setPluginLanguage,
+    });
+
+    expect(getSettingNames().at(-1)).toBe("Language");
+    const dropdown = getDropdownComponents().at(-1)!;
+    expect(dropdown.value).toBe("auto");
+    expect([...dropdown.options.entries()]).toEqual([
+      ["auto", "Follow Obsidian"],
+      ["en", "English"],
+      ["ko", "한국어"],
+      ["ja", "日本語"],
+      ["zh-cn", "简体中文"],
+      ["zh-tw", "繁體中文"],
+      ["de", "Deutsch"],
+      ["uk", "Українська"],
+      ["ru", "Русский"],
+    ]);
+
+    const beforeChange = getSettingNames().length;
+    await dropdown.change("uk");
+    expect(setPluginLanguage).toHaveBeenCalledWith("uk");
+    expect(getSettingNames().slice(beforeChange).at(-1)).toBe("Мова");
+    expect(getDropdownComponents().at(-1)?.options.get("auto")).toBe("Як в Obsidian");
+
+    const beforeRussian = getSettingNames().length;
+    await getDropdownComponents().at(-1)?.change("ru");
+    expect(setPluginLanguage).toHaveBeenCalledWith("ru");
+    expect(getSettingNames().slice(beforeRussian).at(-1)).toBe("Язык");
+    expect(getDropdownComponents().at(-1)?.options.get("auto")).toBe("Как в Obsidian");
+
+    await tab.setControlValue("language", "invalid");
+    expect(setPluginLanguage).toHaveBeenLastCalledWith("auto");
   });
 });
 

@@ -35,7 +35,14 @@ import {
   isRemoteVaultUnavailableError,
 } from "@synch/sync-client/remote";
 
-import { getSynchLocale, t, type SynchErrorContextKey } from "../i18n";
+import {
+  getSynchLocale,
+  normalizeSynchLanguagePreference,
+  setSynchLanguagePreference,
+  t,
+  type SynchErrorContextKey,
+  type SynchLanguagePreference,
+} from "../i18n";
 import { formatSynchErrorNotice } from "./status/error-notices";
 import { formatAuthNotice, formatAuthStatusLabel } from "./status/auth-status-label";
 import {
@@ -561,6 +568,25 @@ export class SynchPluginController implements SynchSettingsController {
     if (this.isSyncEnabled()) {
       await this.ensureAutoSyncState();
     }
+  }
+
+  getLanguage(): SynchLanguagePreference {
+    return this.settingsStore.getSnapshot().language;
+  }
+
+  async setLanguage(value: SynchLanguagePreference): Promise<void> {
+    const changed = await this.settingsStore.updateLanguage(
+      normalizeSynchLanguagePreference(value),
+    );
+    if (!changed) {
+      return;
+    }
+
+    setSynchLanguagePreference(this.settingsStore.getSnapshot().language);
+    this.refreshUi();
+    this.refreshConflictViews();
+    this.refreshVersionHistoryViews();
+    this.emitUiEvent({ type: "blocked-file-changed" });
   }
 
   syncNow(): Promise<void> {

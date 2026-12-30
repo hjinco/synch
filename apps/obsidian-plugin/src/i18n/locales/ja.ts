@@ -484,5 +484,8 @@ export const ja = {
     "error.vaultDisconnect": "Vaultの切断に失敗しました",
     "error.vaultPasswordChange": "Vaultパスワードの更新に失敗しました",
     "error.vaultRestore": "Vaultの復元に失敗しました",
+    "language.auto": "Obsidian の言語に従う",
+    "language.desc": "このデバイスでの Synch の表示言語を選択します。",
+    "language.label": "言語",
     videos: "動画",
 };

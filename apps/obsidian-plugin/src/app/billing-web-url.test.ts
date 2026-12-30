@@ -44,4 +44,13 @@ describe("billing web URL helpers", () => {
       "https://synch.run/de/upgrade",
     );
   });
+
+  it("falls back to default English paths for plugin-only locales", () => {
+    expect(buildBillingWebPageUrl("https://api.synch.run", "billing", "uk")).toBe(
+      "https://synch.run/billing",
+    );
+    expect(buildBillingWebPageUrl("https://api.synch.run", "upgrade", "ru")).toBe(
+      "https://synch.run/upgrade",
+    );
+  });
 });

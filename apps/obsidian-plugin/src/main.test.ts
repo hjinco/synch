@@ -10,7 +10,7 @@ import { SyncController } from "./app/sync-controller";
 import { createDexieSyncStore } from "./adapters/dexie-store";
 import { storedConnection } from "./app/__tests__/readiness-helpers";
 import { createTestPlugin } from "./test-support/test-plugin";
-import { t } from "./i18n";
+import { getSynchLocale, setSynchLanguagePreference, t, type SynchLanguagePreference } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
@@ -24,6 +24,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetObsidianMocks();
+  setSynchLanguagePreference("auto");
 });
 
 function createPlugin() {
@@ -106,8 +107,20 @@ it("wires file-open, active-leaf-change, and layout-change to version history re
 async function loadPlugin({
   syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0,
   apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787", deferToken = false,
+  language,
+}: {
+  syncEnabled?: boolean;
+  connected?: boolean;
+  plugin?: SynchPlugin;
+  cursor?: number;
+  apiVersion?: string;
+  apiBaseUrl?: string;
+  deferToken?: boolean;
+  language?: SynchLanguagePreference;
 } = {}) {
-  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl } });
+  vi.spyOn(plugin, "loadData").mockResolvedValue({
+    [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl, ...(language ? { language } : {}) },
+  });
   const layout = Promise.withResolvers<void>();
   const workspace = {
     onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
@@ -650,4 +663,28 @@ it("reports an earlier failed exclusion even when the next one saves", async () 
   } finally {
     plugin.onunload();
   }
+});
+
+it("applies a saved plugin language on startup, updates it from settings, and resets on unload", async () => {
+  setLanguage("en");
+  const app = await loadPlugin({ syncEnabled: false, connected: false, language: "uk" });
+  try {
+    expect(getSynchLocale()).toBe("uk");
+    expect(app.commands.get("sync-now")?.name).toBe("Синхронізувати зараз");
+    expect(app.settings.getControlValue("language")).toBe("uk");
+
+    const saveData = vi.spyOn(app.plugin, "saveData").mockResolvedValue(undefined);
+    const refresh = vi.spyOn(app.settings, "refresh");
+    await app.settings.setControlValue("language", "ru");
+
+    expect(getSynchLocale()).toBe("ru");
+    expect(app.settings.getControlValue("language")).toBe("ru");
+    expect(saveData).toHaveBeenCalledWith(expect.objectContaining({
+      [SYNCH_SETTINGS_KEY]: expect.objectContaining({ language: "ru" }),
+    }));
+    expect(refresh).toHaveBeenCalled();
+  } finally {
+    app.plugin.onunload();
+  }
+  expect(getSynchLocale()).toBe("en");
 });

@@ -28,6 +28,7 @@ describe("normalizeSynchPluginSettings", () => {
     expect(settings.apiBaseUrl).toBe(defaultApiBaseUrl);
     expect(settings.syncEnabled).toBe(true);
     expect(settings.syncIntervalMs).toBe(0);
+    expect(settings.language).toBe("auto");
     expect(settings.vaultConfigSync).toEqual(DEFAULT_VAULT_CONFIG_SYNC_RULES);
   });
 
@@ -97,5 +98,18 @@ describe("normalizeSynchPluginSettings", () => {
     );
 
     expect(valid.fileRules.excludedPatterns).toEqual(["*.tmp", "exports/**"]);
+  });
+
+  it("preserves supported language overrides and defaults invalid values to auto", () => {
+    for (const [language, expected] of [
+      ["auto", "auto"],
+      ["uk", "uk"],
+      ["ru", "ru"],
+      ["ko", "ko"],
+      ["fr", "auto"],
+      [null, "auto"],
+    ] as const) {
+      expect(normalizeSynchPluginSettings({ language }, defaultApiBaseUrl).language).toBe(expected);
+    }
   });
 });

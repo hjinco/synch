@@ -2,15 +2,54 @@ import { getLanguage } from "obsidian";
 import type { VaultPasswordValidation } from "@synch/vault-crypto";
 
 import { messages } from "./messages";
-import type { SynchErrorContextKey, SynchLocale, SynchMessageKey } from "./types";
+import type {
+  SynchErrorContextKey,
+  SynchLanguagePreference,
+  SynchLocale,
+  SynchMessageKey,
+} from "./types";
 
-export type { SynchErrorContextKey, SynchLocale, SynchMessageKey } from "./types";
+export type {
+  SynchErrorContextKey,
+  SynchLanguagePreference,
+  SynchLocale,
+  SynchMessageKey,
+} from "./types";
+
+let languagePreference: SynchLanguagePreference = "auto";
+
+export function normalizeSynchLanguagePreference(
+  value: unknown,
+): SynchLanguagePreference {
+  if (
+    typeof value === "string" &&
+    (value === "auto" || Object.prototype.hasOwnProperty.call(messages, value))
+  ) {
+    return value as SynchLanguagePreference;
+  }
+  return "auto";
+}
+
+export function getSynchLanguagePreference(): SynchLanguagePreference {
+  return languagePreference;
+}
+
+export function setSynchLanguagePreference(
+  value: SynchLanguagePreference,
+): void {
+  languagePreference = normalizeSynchLanguagePreference(value);
+}
 
 export function getSynchLocale(): SynchLocale {
+  if (languagePreference !== "auto") {
+    return languagePreference;
+  }
   const language = getLanguage().toLowerCase();
   if (language === "ko" || language.startsWith("ko-")) return "ko";
   if (language === "ja" || language.startsWith("ja-")) return "ja";
   if (language === "de" || language.startsWith("de-")) return "de";
+  if (language === "uk" || language.startsWith("uk-")) return "uk";
+  if (language === "ru" || language.startsWith("ru-")) return "ru";
   if (language === "zh-tw" || language === "zh-hk" || language === "zh-hant" || language.startsWith("zh-hant-")) return "zh-tw";
   if (language === "zh" || language === "zh-cn" || language === "zh-sg" || language === "zh-hans" || language.startsWith("zh-hans-")) return "zh-cn";
   return "en";

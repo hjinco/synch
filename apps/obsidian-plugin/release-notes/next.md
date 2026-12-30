@@ -15,6 +15,7 @@
 - **Exclude from Synch** / **Include in Synch** actions in the file explorer context menu for folders and files.
 - **Change vault password** setting for connected vaults so you can rotate your vault password without changing the vault encryption key.
 - Live seven-rule password requirements checklist and plain-language warning when setting or changing vault passwords.
+- Ukrainian and Russian plugin translations and a Language selector at the bottom of Synch settings.
 
 ## Changed
 

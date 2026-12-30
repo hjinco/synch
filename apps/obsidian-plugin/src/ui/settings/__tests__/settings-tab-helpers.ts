@@ -106,6 +106,8 @@ export function createSettingsTab(
     setConflictPolicy: vi.fn(async () => {}),
     getSyncIntervalMs: () => 0,
     setSyncIntervalMs: vi.fn(async () => {}),
+    getLanguage: () => "auto",
+    setLanguage: vi.fn(async () => {}),
     syncNow: vi.fn(async () => {}),
     getCommunityPluginUpdateStatus: () => ({
       state: "up_to_date",
