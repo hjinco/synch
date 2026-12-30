@@ -203,8 +203,10 @@ mod archive_tests {
     use crate::archive::*;
 
     fn fixture() -> Segment {
-        let mut state = State::default();
-        state.store_epoch = (1 << 54) + 37;
+        let mut state = State {
+            store_epoch: (1 << 54) + 37,
+            ..State::default()
+        };
         let recorder = Recorder::new(state);
         recorder.record(step(&mut state, Operation::Start).unwrap(), state);
         let observer = recorder.observer();

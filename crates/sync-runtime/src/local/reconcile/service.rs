@@ -203,17 +203,22 @@ pub(crate) async fn attempt<S: Scan>(
     let mut owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
     check()?;
     owners.track_moves(&entries, &watch);
-    let (requested, hashes, mut summary) = observation::observe(
+    let observation::Observed {
+        requested,
+        hashes,
+        mut summary,
+        possible_rename: observed_rename,
+    } = observation::observe(
         io,
         files,
         &entries,
         &owners,
         options.concurrency,
         &check,
-        &mut possible_rename,
         trace,
     )
     .await?;
+    possible_rename |= observed_rename;
     let reserved = owners.recover_moves(&entries, &requested, &hashes, possible_rename, &watch);
     #[cfg(feature = "test-support")]
     io.phase("prepareChangesMs")?;
@@ -422,87 +427,99 @@ impl Snapshot<'_> {
         }
         drop(pending);
 
-        missing(
-            io,
+        Missing {
             entries,
-            &owners,
-            &matches,
+            owners: &owners,
+            matches: &matches,
             now,
-            changes,
-            summary,
-            watch.coordinator().trace(),
-        )
+            trace: watch.coordinator().trace(),
+        }
+        .apply(io, changes, summary)
         .await
     }
 }
 
-async fn missing<S: Scan>(
-    io: &S,
-    entries: &[Entry],
-    owners: &owners::Owners,
-    matches: &Matches<'_>,
+struct Missing<'a, 'm> {
+    entries: &'a [Entry],
+    owners: &'a owners::Owners,
+    matches: &'a Matches<'m>,
     now: f64,
-    changes: &mut Changes,
-    summary: &mut Summary,
-    trace: &sync_trace::Scope,
-) -> Result<(), S::Error> {
-    for &i in &owners.missing {
-        let e = &entries[i];
-        let draft = e.local.as_ref().filter(|l| l.v3.is_some());
-        let moved = owners.deleted_moves.contains(&i);
-        let published = server_backed(e.remote.as_ref());
-        let reused = matches.reused(i);
-        let possible_rename = matches.possible_rename();
-        let decision = Absence::decide(reused, possible_rename, moved, published, draft.is_some());
-        if trace.enabled() {
-            trace.local(
-                Subject {
-                    path: e.local.as_ref().and_then(|r| r.path.as_deref()),
-                    ..Subject::file(&e.entry_id)
-                },
-                Local::Missing {
-                    reused,
-                    possible_rename,
-                    moved,
-                    published,
-                    draft: draft.is_some(),
-                    result: decision.cast(),
-                },
-            );
-        }
-        match decision {
-            Absence::Keep => continue,
-            Absence::Delete => {
-                let path = e
-                    .local
-                    .as_ref()
-                    .and_then(|r| r.path.as_deref())
-                    .ok_or_else(|| S::Local::invalid("Missing local deletion path"))?;
-                let mut update = mutation::EditIntent {
-                    entry_id: &e.entry_id,
-                    remote_path: path,
-                    base: e.remote.as_ref(),
-                    edit: Edit::Delete,
-                }
-                .prepare(io.local(), None)
-                .await?;
-                update.local.updated_at = now;
-                changes.push(update.into());
-                summary.queued_deletes += 1;
-            }
-            Absence::CancelCreate => {
-                let local = draft.unwrap();
-                // Only cancel the unsent create observed by this scan.
-                changes.push(Update {
-                    entry_id: e.entry_id.clone(),
-                    local: Some(local.clone()),
-                    delete_entry: true,
-                    ..Default::default()
-                });
-            }
-            Absence::ClearPending => changes.clear_pending(e),
-        }
-    }
+    trace: &'a sync_trace::Scope,
+}
 
-    Ok(())
+impl Missing<'_, '_> {
+    async fn apply<S: Scan>(
+        self,
+        io: &S,
+        changes: &mut Changes,
+        summary: &mut Summary,
+    ) -> Result<(), S::Error> {
+        let Self {
+            entries,
+            owners,
+            matches,
+            now,
+            trace,
+        } = self;
+        for &i in &owners.missing {
+            let e = &entries[i];
+            let draft = e.local.as_ref().filter(|l| l.v3.is_some());
+            let moved = owners.deleted_moves.contains(&i);
+            let published = server_backed(e.remote.as_ref());
+            let reused = matches.reused(i);
+            let possible_rename = matches.possible_rename();
+            let decision =
+                Absence::decide(reused, possible_rename, moved, published, draft.is_some());
+            if trace.enabled() {
+                trace.local(
+                    Subject {
+                        path: e.local.as_ref().and_then(|r| r.path.as_deref()),
+                        ..Subject::file(&e.entry_id)
+                    },
+                    Local::Missing {
+                        reused,
+                        possible_rename,
+                        moved,
+                        published,
+                        draft: draft.is_some(),
+                        result: decision.cast(),
+                    },
+                );
+            }
+            match decision {
+                Absence::Keep => continue,
+                Absence::Delete => {
+                    let path = e
+                        .local
+                        .as_ref()
+                        .and_then(|r| r.path.as_deref())
+                        .ok_or_else(|| S::Local::invalid("Missing local deletion path"))?;
+                    let mut update = mutation::EditIntent {
+                        entry_id: &e.entry_id,
+                        remote_path: path,
+                        base: e.remote.as_ref(),
+                        edit: Edit::Delete,
+                    }
+                    .prepare(io.local(), None)
+                    .await?;
+                    update.local.updated_at = now;
+                    changes.push(update.into());
+                    summary.queued_deletes += 1;
+                }
+                Absence::CancelCreate => {
+                    let local = draft.unwrap();
+                    // Only cancel the unsent create observed by this scan.
+                    changes.push(Update {
+                        entry_id: e.entry_id.clone(),
+                        local: Some(local.clone()),
+                        delete_entry: true,
+                        ..Default::default()
+                    });
+                }
+                Absence::ClearPending => changes.clear_pending(e),
+            }
+        }
+
+        Ok(())
+    }
 }

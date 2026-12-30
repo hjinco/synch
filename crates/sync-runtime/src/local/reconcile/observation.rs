@@ -46,6 +46,13 @@ pub(super) async fn list<S: Scan>(
     Ok(files)
 }
 
+pub(super) struct Observed {
+    pub(super) requested: Vec<Listed>,
+    pub(super) hashes: Vec<String>,
+    pub(super) summary: Summary,
+    pub(super) possible_rename: bool,
+}
+
 pub(super) async fn observe<S: Scan>(
     io: &S,
     files: owners::Files,
@@ -53,11 +60,11 @@ pub(super) async fn observe<S: Scan>(
     owners: &owners::Owners,
     concurrency: usize,
     check: &impl Fn() -> Result<(), S::Error>,
-    possible_rename: &mut bool,
     trace: &Scope,
-) -> Result<(Vec<Listed>, Vec<String>, Summary), S::Error> {
+) -> Result<Observed, S::Error> {
     let mut summary = Summary::default();
     let mut requested = vec![];
+    let mut possible_rename = false;
     for file in files.ordered() {
         if summary.files_scanned != 0 && summary.files_scanned % BATCH == 0 {
             io.yield_if_needed().await?;
@@ -78,7 +85,7 @@ pub(super) async fn observe<S: Scan>(
         match crate::local::evidence::read(trace, subject, source, cached, || io.can_hash(&file)) {
             Read::Cached => {}
             Read::Hash => requested.push(file),
-            Read::Defer { possible_move } => *possible_rename |= possible_move,
+            Read::Defer { possible_move } => possible_rename |= possible_move,
         }
     }
     #[cfg(feature = "test-support")]
@@ -93,12 +100,17 @@ pub(super) async fn observe<S: Scan>(
             return true;
         }
         summary.deferred_reads = true;
-        *possible_rename |= owners.source(entries, &file.path).0.could_hide_move();
+        possible_rename |= owners.source(entries, &file.path).0.could_hide_move();
         false
     });
     let hashes: Vec<_> = hashes.into_iter().flatten().collect();
 
-    Ok((requested, hashes, summary))
+    Ok(Observed {
+        requested,
+        hashes,
+        summary,
+        possible_rename,
+    })
 }
 
 async fn hashes<S: Scan>(

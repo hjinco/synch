@@ -23,6 +23,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.152
+      - run: pnpm fmt:rust:check
+      - run: pnpm lint:rust
       - run: pnpm test:rust
         env:
           # Unoptimized async recovery tests exceed libtest's default thread stack on Linux.
