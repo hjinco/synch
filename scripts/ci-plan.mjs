@@ -13,7 +13,7 @@ function affectedTasks(base, head) {
 
   const config = JSON.parse(readFileSync("turbo.json", "utf8"));
   const targets = Object.keys(config.tasks).filter(name =>
-    name.startsWith("//#ci:") || name.startsWith("@synch/sync-tests#") || name.startsWith("@synch/api#test:"));
+    name.startsWith("//#ci:") || name.startsWith("@synch/sync-tests#") || name.startsWith("@synch/api#test:") || name.endsWith(":storybook"));
   const turbo = fileURLToPath(import.meta.resolve("turbo"));
   const result = JSON.parse(execFileSync(process.execPath, [
     "--no-env-file", turbo, "query", "affected", "--base", base, "--head", head,
@@ -74,13 +74,14 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
     .filter(test => vault || names.has("@synch/api#" + test));
   const apiChecks = {
     typecheck: vault || names.has("@synch/api#typecheck"),
+    storybook: vault || names.has("@synch/api#typecheck:storybook") || names.has("@synch/api#build:storybook"),
     lockfile: all || names.has("//#check:api-lockfile"),
     bun: vault || selected("bun"),
     community: vault || selected("community"),
     managed: vault || selected("managed"),
   };
   apiChecks.template = apiChecks.community || apiChecks.lockfile;
-  apiChecks.verify = apiChecks.typecheck || apiTests.includes("test:web") || apiTests.includes("test:unit");
+  apiChecks.verify = apiChecks.typecheck || apiChecks.storybook || apiTests.includes("test:web") || apiTests.includes("test:unit");
   const build = apiChecks.bun || apiChecks.template || apiChecks.managed;
   const api = build || apiChecks.verify || apiTests.length > 0;
 
