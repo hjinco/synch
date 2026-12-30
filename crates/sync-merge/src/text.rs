@@ -4,22 +4,21 @@ use std::ops::Range;
 const BOM: char = '\u{feff}';
 const MAX_LINES: usize = 250_000;
 const MAX_EDIT_DISTANCE: usize = 4_096;
-const INVALID_X: u32 = u32::MAX;
+// Preserve the old work budget for highly asymmetric inputs.
+const LEGACY_CELLS: usize = 2_000_000;
 
-// One diff at a time. Even a one-byte newline can take an entire slice
-// descriptor, while the Myers frontier buffers and emitted hunks scale
-// linearly with the edit-distance bound rather than N * M.
+// Both hunk lists survive the second diff. The Myers frontier and the
+// reconstruction row (indexed by the shorter input) are used sequentially.
 pub(super) fn scratch_bytes(input_bytes: u64) -> u64 {
+    if input_bytes == 0 {
+        return 0;
+    }
     let lines = input_bytes.min(3 * MAX_LINES as u64);
-    let max_edits = input_bytes.min(MAX_EDIT_DISTANCE as u64);
-    let max_d = max_edits.div_ceil(2);
-    let frontiers = if max_d == 0 {
-        0
-    } else {
-        2 * (2 * max_d + 1) * size_of::<u32>() as u64
-    };
-    let replacements = 2 * max_edits * size_of::<Replacement<'_>>() as u64;
-    lines * size_of::<&str>() as u64 + frontiers + replacements
+    let edits = input_bytes.min(MAX_EDIT_DISTANCE as u64);
+    let frontier = (2 * edits + 1) * size_of::<usize>() as u64;
+    let row = edits.min(input_bytes / 2) + 1;
+    let replacements = 2 * edits.max(4).next_power_of_two() * size_of::<Replacement<'_>>() as u64;
+    lines * size_of::<&str>() as u64 + frontier.max(row * size_of::<Cell>() as u64) + replacements
 }
 
 /// Invalid UTF-8 falls back to the conflict policy. Preserve BOMs as content.
@@ -207,269 +206,220 @@ impl<'a> DiffCollector<'a> {
     }
 }
 
-fn trim_common<'a, 'b>(
-    base: &'a [&'a str],
-    variant: &'b [&'b str],
-) -> (usize, &'a [&'a str], &'b [&'b str]) {
-    let prefix = base
-        .iter()
-        .zip(variant.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let base_rest = &base[prefix..];
-    let variant_rest = &variant[prefix..];
-    let suffix = base_rest
-        .iter()
-        .rev()
-        .zip(variant_rest.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    (
-        prefix,
-        &base_rest[..base_rest.len() - suffix],
-        &variant_rest[..variant_rest.len() - suffix],
-    )
-}
-
 fn diff<'a>(base: &[&str], variant: &'a [&'a str]) -> Result<Vec<Replacement<'a>>, MergeFailure> {
-    let (prefix, base_mid, variant_mid) = trim_common(base, variant);
-    if base_mid.is_empty() && variant_mid.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut collector = DiffCollector::new(variant);
-    if base_mid.is_empty() || variant_mid.is_empty() {
-        if base_mid.len() + variant_mid.len() > MAX_EDIT_DISTANCE {
-            return Err(MergeFailure::Capacity);
-        }
-        collector.push(
-            prefix..prefix + base_mid.len(),
-            prefix..prefix + variant_mid.len(),
-        );
+    // A common suffix may also match earlier repeated lines. Only the prefix is forced.
+    let prefix = base.iter().zip(variant).take_while(|(a, b)| a == b).count();
+    let (base, variant) = (&base[prefix..], &variant[prefix..]);
+    let (n, m) = (base.len(), variant.len());
+    let fits_legacy = n < LEGACY_CELLS / (m + 1);
+    let distance = if n == 0 || m == 0 {
+        collector.push(prefix..prefix + n, prefix..prefix + m);
         return Ok(collector.changes);
+    } else if n + m > MAX_EDIT_DISTANCE && fits_legacy {
+        // The full rectangle is affordable even if D exceeds the search limit.
+        n + m
+    } else if n.abs_diff(m) > MAX_EDIT_DISTANCE {
+        // Only a pure insertion or deletion can bypass the search limit.
+        n.abs_diff(m)
+    } else {
+        myers_distance(base, variant)?
+    };
+    if distance == n.abs_diff(m) {
+        collector.trace_subsequence(base, variant, prefix)?;
+    } else {
+        let mut row = vec![Cell::default(); n.min(m).min(distance) + 1];
+        collector.trace(base, variant, prefix, prefix, distance, &mut row);
     }
-    if base_mid.len().abs_diff(variant_mid.len()) > MAX_EDIT_DISTANCE {
-        return Err(MergeFailure::Capacity);
-    }
-    let max_d = MAX_EDIT_DISTANCE
-        .min(base_mid.len() + variant_mid.len())
-        .div_ceil(2);
-    let frontier_len = 2 * max_d + 1;
-    let mut vf = vec![INVALID_X; frontier_len];
-    let mut vr = vec![INVALID_X; frontier_len];
-    myers_recurse(
-        base_mid,
-        variant_mid,
-        prefix,
-        prefix,
-        MAX_EDIT_DISTANCE,
-        &mut vf,
-        &mut vr,
-        &mut collector,
-    )?;
     Ok(collector.changes)
 }
 
-struct MiddleSnake {
-    x_start: usize,
-    y_start: usize,
-    x_end: usize,
-    y_end: usize,
-    d_left: usize,
-    d_right: usize,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn myers_recurse<'a>(
-    base: &[&str],
-    variant: &[&str],
-    base_offset: usize,
-    variant_offset: usize,
-    max_edit: usize,
-    vf: &mut [u32],
-    vr: &mut [u32],
-    collector: &mut DiffCollector<'a>,
-) -> Result<(), MergeFailure> {
-    let prefix = base
-        .iter()
-        .zip(variant.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let base = &base[prefix..];
-    let variant = &variant[prefix..];
-    let base_offset = base_offset + prefix;
-    let variant_offset = variant_offset + prefix;
-    if base.is_empty() && variant.is_empty() {
-        return Ok(());
-    }
-    if base.is_empty() || variant.is_empty() {
-        if base.len() + variant.len() > max_edit {
-            return Err(MergeFailure::Capacity);
-        }
-        collector.push(
-            base_offset..base_offset + base.len(),
-            variant_offset..variant_offset + variant.len(),
-        );
-        return Ok(());
-    }
-    if base.len().abs_diff(variant.len()) > max_edit {
-        return Err(MergeFailure::Capacity);
-    }
-
-    let snake = find_middle_snake(base, variant, max_edit, vf, vr)?;
-    myers_recurse(
-        &base[..snake.x_start],
-        &variant[..snake.y_start],
-        base_offset,
-        variant_offset,
-        snake.d_left,
-        vf,
-        vr,
-        collector,
-    )?;
-    myers_recurse(
-        &base[snake.x_end..],
-        &variant[snake.y_end..],
-        base_offset + snake.x_end,
-        variant_offset + snake.y_end,
-        snake.d_right,
-        vf,
-        vr,
-        collector,
-    )
-}
-
-fn find_middle_snake(
-    base: &[&str],
-    variant: &[&str],
-    max_edit: usize,
-    vf: &mut [u32],
-    vr: &mut [u32],
-) -> Result<MiddleSnake, MergeFailure> {
-    let n = base.len();
-    let m = variant.len();
-    let delta = n as isize - m as isize;
-    let odd = (delta & 1) != 0;
-    let max_d = max_edit.min(n + m).div_ceil(2);
-    let offset = max_d as isize;
-
-    for d in 0..=max_d {
-        let d_isize = d as isize;
-
-        // Forward step: iterate k descending so equal-length alignments consume
-        // the base line before the variant line.
-        let mut k = d_isize;
-        while k >= -d_isize {
-            let x_opt = if d == 0 {
-                Some(0u32)
+// The farthest point on a diagonal determines the distance, but discards
+// alternative shortest paths. Never use it to decide which repeated line won.
+fn myers_distance(base: &[&str], variant: &[&str]) -> Result<usize, MergeFailure> {
+    let limit = MAX_EDIT_DISTANCE.min(base.len() + variant.len());
+    let mut frontier = vec![0; 2 * limit + 1];
+    for d in 0..=limit {
+        for k in (limit - d..=limit + d).step_by(2) {
+            let mut x = if d == 0 {
+                0
+            } else if k == limit - d {
+                frontier[k + 1]
+            } else if k == limit + d {
+                frontier[k - 1] + 1
             } else {
-                let from_delete = (k > -d_isize)
-                    .then(|| vf[(k - 1 + offset) as usize])
-                    .filter(|&x| x != INVALID_X && (x as usize) < n)
-                    .map(|x| x + 1);
-                let from_insert = (k < d_isize)
-                    .then(|| vf[(k + 1 + offset) as usize])
-                    .filter(|&x| x != INVALID_X && (x as isize - (k + 1)) < m as isize);
-                match (from_delete, from_insert) {
-                    (Some(xd), Some(xi)) => Some(xd.max(xi)),
-                    (Some(xd), None) => Some(xd),
-                    (None, Some(xi)) => Some(xi),
-                    (None, None) => None,
-                }
+                (frontier[k - 1] + 1).max(frontier[k + 1])
             };
-            let Some(x_start_u32) = x_opt else {
-                vf[(k + offset) as usize] = INVALID_X;
-                k -= 2;
-                continue;
-            };
-            let x_start = x_start_u32 as usize;
-            let mut x = x_start;
-            let mut y = (x as isize - k) as usize;
-            while x < n && y < m && base[x] == variant[y] {
+            let mut y = x + limit - k;
+            while x < base.len() && y < variant.len() && base[x] == variant[y] {
                 x += 1;
                 y += 1;
             }
-            vf[(k + offset) as usize] = x as u32;
-
-            if odd && d > 0 {
-                let r = k - delta;
-                let prev_d = d_isize - 1;
-                if r >= -prev_d && r <= prev_d {
-                    let x_rev = vr[(r + offset) as usize];
-                    if x_rev != INVALID_X && x >= x_rev as usize {
-                        let y_start = (x_start as isize - k) as usize;
-                        return Ok(MiddleSnake {
-                            x_start,
-                            y_start,
-                            x_end: x,
-                            y_end: y,
-                            d_left: d,
-                            d_right: d - 1,
-                        });
-                    }
-                }
+            frontier[k] = x;
+            if x == base.len() && y == variant.len() {
+                return Ok(d);
             }
-            k -= 2;
-        }
-
-        if (!odd && 2 * d > max_edit) || (odd && d == max_d) {
-            break;
-        }
-
-        // Reverse step: iterate r descending (larger forward diagonal k first)
-        // to preserve base-first tie-breaking.
-        let mut r = d_isize;
-        while r >= -d_isize {
-            let k = delta + r;
-            let x_opt = if d == 0 {
-                Some(n as u32)
-            } else {
-                let from_delete = (r < d_isize)
-                    .then(|| vr[(r + 1 + offset) as usize])
-                    .filter(|&x| x != INVALID_X && x > 0)
-                    .map(|x| x - 1);
-                let from_insert = (r > -d_isize)
-                    .then(|| vr[(r - 1 + offset) as usize])
-                    .filter(|&x| x != INVALID_X && (x as isize - (k - 1)) > 0);
-                match (from_delete, from_insert) {
-                    (Some(xd), Some(xi)) => Some(xd.min(xi)),
-                    (Some(xd), None) => Some(xd),
-                    (None, Some(xi)) => Some(xi),
-                    (None, None) => None,
-                }
-            };
-            let Some(x_end_u32) = x_opt else {
-                vr[(r + offset) as usize] = INVALID_X;
-                r -= 2;
-                continue;
-            };
-            let x_end = x_end_u32 as usize;
-            let mut x = x_end;
-            let mut y = (x as isize - k) as usize;
-            while x > 0 && y > 0 && base[x - 1] == variant[y - 1] {
-                x -= 1;
-                y -= 1;
-            }
-            vr[(r + offset) as usize] = x as u32;
-
-            if !odd && k >= -d_isize && k <= d_isize {
-                let x_fwd = vf[(k + offset) as usize];
-                if x_fwd != INVALID_X && x_fwd as usize >= x {
-                    let y_end = (x_end as isize - k) as usize;
-                    return Ok(MiddleSnake {
-                        x_start: x,
-                        y_start: y,
-                        x_end,
-                        y_end,
-                        d_left: d,
-                        d_right: d,
-                    });
-                }
-            }
-            r -= 2;
         }
     }
-
     Err(MergeFailure::Capacity)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    cost: usize,
+    column: usize,
+    remaining: usize,
+}
+
+// Propagate the first crossing of the middle row along the canonical
+// shortest path. Only diagonals reachable with the available insertions
+// and deletions can contribute. A match always wins, then a base deletion.
+fn crossing(
+    rows: &[&str],
+    cols: &[&str],
+    distance: usize,
+    base_rows: bool,
+    row: &mut [Cell],
+) -> Cell {
+    let (n, m) = (rows.len(), cols.len());
+    let down = (distance + n - m) / 2;
+    let right = distance - down;
+    // Each active band holds at most D + 1 columns. Save the diagonal
+    // before overwriting its slot as the band moves left.
+    let width = row.len();
+    for i in (0..=n).rev() {
+        let lo = i.saturating_sub(down);
+        let hi = m.min(i + right);
+        let mut diagonal = row[(hi + 1) % width];
+        for j in (lo..=hi).rev() {
+            let below = row[j % width];
+            let mut cell = if i == n {
+                Cell {
+                    cost: m - j,
+                    ..Cell::default()
+                }
+            } else if j == m {
+                Cell {
+                    cost: below.cost + 1,
+                    ..below
+                }
+            } else if rows[i] == cols[j] {
+                diagonal
+            } else {
+                let can_down = i < j + down;
+                let can_right = j < hi;
+                let across = row[(j + 1) % width];
+                let mut next = if can_down
+                    && (!can_right
+                        || below.cost < across.cost
+                        || (base_rows && below.cost == across.cost))
+                {
+                    below
+                } else {
+                    across
+                };
+                next.cost += 1;
+                next
+            };
+            if i == n / 2 {
+                cell.column = j;
+                cell.remaining = cell.cost;
+            }
+            diagonal = below;
+            row[j % width] = cell;
+        }
+    }
+    row[0]
+}
+
+impl DiffCollector<'_> {
+    // If the shorter input is a subsequence, matching its lines at their
+    // earliest positions is exactly the base-first path. Only the number
+    // of gaps needs a bound, even when one gap spans thousands of lines.
+    fn trace_subsequence(
+        &mut self,
+        base: &[&str],
+        variant: &[&str],
+        prefix: usize,
+    ) -> Result<(), MergeFailure> {
+        let deleting = base.len() > variant.len();
+        let (long, short) = if deleting {
+            (base, variant)
+        } else {
+            (variant, base)
+        };
+        let mut start = 0;
+        for (j, line) in short.iter().map(Some).chain([None]).enumerate() {
+            let end = match line {
+                Some(line) => {
+                    start
+                        + long[start..]
+                            .iter()
+                            .position(|s| s == line)
+                            .ok_or(MergeFailure::Capacity)?
+                }
+                None => long.len(),
+            };
+            if start < end {
+                if self.changes.len() == MAX_EDIT_DISTANCE {
+                    return Err(MergeFailure::Capacity);
+                }
+                let gap = prefix + start..prefix + end;
+                let at = prefix + j..prefix + j;
+                if deleting {
+                    self.push(gap, at);
+                } else {
+                    self.push(at, gap);
+                }
+            }
+            start = end + 1;
+        }
+        Ok(())
+    }
+
+    fn trace(
+        &mut self,
+        base: &[&str],
+        variant: &[&str],
+        x: usize,
+        y: usize,
+        distance: usize,
+        row: &mut [Cell],
+    ) {
+        if distance == 0 {
+            return;
+        }
+        let (n, m) = (base.len(), variant.len());
+        if n == 0 || m == 0 || (n == 1 && m == 1) {
+            if base != variant {
+                self.push(x..x + n, y..y + m);
+            }
+            return;
+        }
+        let (split, i, j) = if n >= m {
+            let split = crossing(base, variant, distance, true, row);
+            (split, n / 2, split.column)
+        } else {
+            let split = crossing(variant, base, distance, false, row);
+            (split, split.column, m / 2)
+        };
+        self.trace(
+            &base[..i],
+            &variant[..j],
+            x,
+            y,
+            split.cost - split.remaining,
+            row,
+        );
+        self.trace(
+            &base[i..],
+            &variant[j..],
+            x + i,
+            y + j,
+            split.remaining,
+            row,
+        );
+    }
 }
 
 #[cfg(test)]

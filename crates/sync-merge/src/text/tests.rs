@@ -68,7 +68,7 @@ fn unilateral_bom_changes_are_independent_of_first_line_edits() {
 }
 
 #[test]
-fn crlf_counts_once_at_the_exact_edit_distance_limit() {
+fn large_crlf_appends_and_prepends_merge_with_independent_edits() {
     let base = format!("first\r\n{}", "a\r\n".repeat(998));
     let local = format!("{base}{}", "b\r\n".repeat(super::MAX_EDIT_DISTANCE));
     let remote = base.replace("first", "edited");
@@ -76,34 +76,25 @@ fn crlf_counts_once_at_the_exact_edit_distance_limit() {
         merge(&base, &local, &remote),
         Some(local.replace("first", "edited"))
     );
-    assert_eq!(
-        MergeStrategy::Text.merge(
-            base.as_bytes(),
-            remote.as_bytes(),
-            (local + "last").as_bytes()
-        ),
-        Err(MergeFailure::Capacity)
-    );
+    for local in [local + "last", format!("{}{base}", "b\r\n".repeat(4097))] {
+        assert_eq!(
+            merge(&base, &local, &remote),
+            Some(local.replace("first", "edited"))
+        );
+    }
 }
 
 #[test]
 fn scratch_budget_reflects_linear_frontiers_and_bounded_line_descriptors() {
     let max_lines = 3 * super::MAX_LINES as u64;
     let max_edits = super::MAX_EDIT_DISTANCE as u64;
-    let max_d = max_edits.div_ceil(2);
     let line = size_of::<&str>() as u64;
-    let u32_size = size_of::<u32>() as u64;
     let repl = size_of::<super::Replacement<'_>>() as u64;
     let strategy = MergeStrategy::Text;
-
     assert_eq!(strategy.scratch_bytes(0), 0);
     assert_eq!(
-        strategy.scratch_bytes(1),
-        line + 2 * 3 * u32_size + 2 * repl
-    );
-    assert_eq!(
         strategy.scratch_bytes(u64::MAX),
-        max_lines * line + 2 * (2 * max_d + 1) * u32_size + 2 * max_edits * repl
+        max_lines * line + (max_edits + 1) * size_of::<super::Cell>() as u64 + 2 * max_edits * repl
     );
     // Typical ~10 KB note (30 KB across base/local/remote) stays well under 1 MB.
     assert!(strategy.scratch_bytes(30_000) < 1_000_000);
@@ -307,46 +298,6 @@ fn reference_lcs_len(base: &[&str], variant: &[&str]) -> usize {
     lcs[0] as usize
 }
 
-fn has_unique_lcs(base: &[&str], variant: &[&str]) -> bool {
-    let n = base.len();
-    let m = variant.len();
-    let width = m + 1;
-    let mut lcs = vec![0u32; (n + 1) * width];
-    let mut ways = vec![0u32; (n + 1) * width];
-    for i in 0..=n {
-        ways[i * width + m] = 1;
-    }
-    for j in 0..=m {
-        ways[n * width + j] = 1;
-    }
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            let cell = i * width + j;
-            let diag = if base[i] == variant[j] {
-                Some(lcs[cell + width + 1] + 1)
-            } else {
-                None
-            };
-            let down = lcs[cell + width];
-            let right = lcs[cell + 1];
-            let best = down.max(right).max(diag.unwrap_or(0));
-            lcs[cell] = best;
-            let mut count = 0u32;
-            if diag == Some(best) {
-                count = count.saturating_add(ways[cell + width + 1]);
-            }
-            if down == best {
-                count = count.saturating_add(ways[cell + width]);
-            }
-            if right == best {
-                count = count.saturating_add(ways[cell + 1]);
-            }
-            ways[cell] = count;
-        }
-    }
-    ways[0] == 1
-}
-
 #[test]
 fn line_splitting_preserves_mixed_terminators_and_three_byte_utf8() {
     let text = "a\r\nb\rc\nd\u{2028}e\u{2029}f—g€h\r\r\ni";
@@ -370,17 +321,17 @@ fn line_splitting_preserves_mixed_terminators_and_three_byte_utf8() {
 #[test]
 fn edit_distance_boundary_accepts_max_and_rejects_max_plus_one() {
     let half = super::MAX_EDIT_DISTANCE / 2;
-    let base = "a\n".repeat(half);
-    let exact_max = "b\n".repeat(half);
-    let remote = base.clone();
-    // Exact MAX_EDIT_DISTANCE (half deletions + half insertions) succeeds.
-    assert_eq!(merge(&base, &exact_max, &remote), Some(exact_max.clone()));
-    // MAX_EDIT_DISTANCE + 1 fails with Capacity.
-    let over_by_one = format!("{exact_max}b\n");
-    assert_eq!(
-        MergeStrategy::Text.merge(base.as_bytes(), over_by_one.as_bytes(), b"c\n"),
+    let base = vec!["a\n"; half];
+    let mut variant = vec!["b\n"; half];
+    let changes = super::diff(&base, &variant).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].range, 0..half);
+    assert_eq!(changes[0].lines, variant);
+    variant.push("b\n");
+    assert!(matches!(
+        super::diff(&base, &variant),
         Err(MergeFailure::Capacity)
-    );
+    ));
 }
 
 #[test]
@@ -404,6 +355,13 @@ fn randomized_myers_diff_is_optimal_and_round_trips() {
         let base = gen_lines(&mut next_u64);
         let variant = gen_lines(&mut next_u64);
         let changes = super::diff(&base, &variant).expect("small inputs fit within capacity");
+
+        let expected = reference_lcs_diff(&base, &variant);
+        assert_eq!(changes.len(), expected.len(), "hunk count in case {case}");
+        for (actual, expected) in changes.iter().zip(expected) {
+            assert_eq!(actual.range, expected.range, "alignment in case {case}");
+            assert_eq!(actual.lines, expected.lines, "replacement in case {case}");
+        }
 
         // Verify hunk invariants and exact reconstruction of variant from base.
         let mut rebuilt = Vec::new();
@@ -459,28 +417,73 @@ fn randomized_equivalence_with_reference_lcs_on_small_inputs() {
         s
     };
 
-    let mut compared = 0;
     for case in 0..4_000 {
         let base = gen_doc(&mut next_u64);
         let local = gen_doc(&mut next_u64);
         let remote = gen_doc(&mut next_u64);
-        let base_lines: Vec<_> = super::lines(&base).collect();
-        let local_lines: Vec<_> = super::lines(&local).collect();
-        let remote_lines: Vec<_> = super::lines(&remote).collect();
-        if has_unique_lcs(&base_lines, &local_lines) && has_unique_lcs(&base_lines, &remote_lines) {
-            let got = super::merge_text3(&base, &local, &remote);
-            let expected = reference_merge_text3(&base, &local, &remote);
-            assert_eq!(
-                got, expected,
-                "mismatch on case {case}:\nbase={base:?}\nlocal={local:?}\nremote={remote:?}"
-            );
-            compared += 1;
+        assert_eq!(
+            super::merge_text3(&base, &local, &remote),
+            reference_merge_text3(&base, &local, &remote),
+            "case {case}: {base:?} {local:?} {remote:?}"
+        );
+    }
+}
+
+#[test]
+fn repeated_lines_preserve_conflicts_and_merged_bytes() {
+    let docs: Vec<String> = (1..32)
+        .map(|mut bits| {
+            let mut doc = String::new();
+            while bits > 1 {
+                doc.push_str(if bits % 2 == 0 { "a\n" } else { "b\n" });
+                bits /= 2;
+            }
+            doc
+        })
+        .collect();
+    for base in &docs {
+        for local in &docs {
+            for remote in &docs {
+                assert_eq!(
+                    super::merge_text3(base, local, remote),
+                    reference_merge_text3(base, local, remote),
+                    "{base:?} {local:?} {remote:?}"
+                );
+            }
         }
     }
-    assert!(
-        compared > 500,
-        "expected substantial unique-LCS coverage, got {compared}"
+}
+
+#[test]
+fn large_subsequence_edits_bound_gaps_in_both_directions() {
+    let limit = super::MAX_EDIT_DISTANCE;
+    let short = vec!["a"; limit];
+    let mut long = ["b", "a"].repeat(limit);
+    long.insert(0, "b");
+    for (a, b) in [(&short, &long), (&long, &short)] {
+        let changes = super::diff(a, b).unwrap();
+        assert_eq!(changes.len(), limit);
+        assert_eq!(changes[0].range.len() + changes[0].lines.len(), 2);
+    }
+    long.push("b");
+    for (a, b) in [(&short, &long), (&long, &short)] {
+        assert!(matches!(super::diff(a, b), Err(MergeFailure::Capacity)));
+    }
+}
+
+#[test]
+fn asymmetric_inputs_within_previous_budget_still_merge() {
+    let local = "b\n".repeat(4097) + "a\n";
+    assert_eq!(
+        merge("a\n", &local, "c\n"),
+        Some("b\n".repeat(4097) + "c\n")
     );
+    for (base, variant) in [("a\nb\n", &local[..]), (&local[..], "a\nb\n")] {
+        assert_eq!(
+            super::merge_text3(base, variant, "a\nc\n"),
+            reference_merge_text3(base, variant, "a\nc\n")
+        );
+    }
 }
 
 #[test]
