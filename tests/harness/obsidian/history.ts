@@ -441,7 +441,7 @@ export function history({ setup, baseUrl }: Context) {
     const mine = encode("mine\ntwo\nthree\n");
     const theirs = encode("one\ntwo\ntheirs\n");
     await seedLegacy(baseUrl(), sender.remote, { [name]: base });
-    const peer = await setup(8 * MiB, { remote: sender.remote });
+    const peer = await setup(1 * MiB, { remote: sender.remote });
     for (const client of [sender, peer]) {
       await client.runtime.syncOnce(undefined);
       await client.vault.save(name, client === sender ? theirs : mine);

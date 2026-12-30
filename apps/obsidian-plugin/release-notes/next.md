@@ -48,6 +48,7 @@
 - Upgrade the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 - Replace the second confirmation dialog during remote vault creation with an inline backup acknowledgment and keep the modal open with your entered inputs if creation fails. If the vault was created but the connection failed, retrying connects to that same vault. If the server response is lost, check the Connect vault list before trying again.
 - Show translated vault errors without marking valid passwords as incorrect when a server request fails.
+- Merge independent edits in larger notes without reserving 8 MB of memory for every text merge.
 
 ## Fixed
 
