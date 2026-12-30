@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, test } from "bun:test";
 import { apiRelease } from "./promote-api-image-release.mjs";
 
+const workflow = Bun.YAML.parse(readFileSync(new URL("../workflows/api-image.yml", import.meta.url), "utf8"));
+const steps = workflow.jobs.publish.steps;
+const attestation = steps.find(step => step.uses === "actions/attest@v4").with;
 const image = "ghcr.io/hjinco/synch-api";
 const digest = `sha256:${"a".repeat(64)}`;
 function fixture({ rejectBranch = false } = {}) {
@@ -18,7 +21,7 @@ function fixture({ rejectBranch = false } = {}) {
 	const revision = git("rev-parse", "HEAD");
 	const tags = new Map();
 	const writes = [];
-	const registry = { latestRevision: revision };
+	const registry = { latestRevision: revision, source: revision };
 	const run = (name, args, options) => {
 		if (name === "git") {
 			if (args.at(-1)?.endsWith(":refs/heads/api-latest")) {
@@ -29,6 +32,16 @@ function fixture({ rejectBranch = false } = {}) {
 				}
 			}
 			return spawnSync(name, args, { ...options, cwd });
+		}
+		if (name === "gh") {
+			assert.deepEqual(args, [
+				"attestation", "verify", `oci://${image}@${digest}`, "--repo", "hjinco/synch",
+				"--signer-workflow", "hjinco/synch/.github/workflows/api-image.yml",
+				"--source-ref", "refs/heads/main", "--deny-self-hosted-runners", "--format", "json",
+			]);
+			if (!registry.source) return { status: 1, stderr: "no attestations" };
+			const predicate = JSON.parse(attestation.predicate.replace("${{ steps.checkout.outputs.commit }}", registry.source));
+			return { status: 0, stdout: JSON.stringify([{ verificationResult: { statement: { predicate } } }]) };
 		}
 		assert.equal(name, "docker");
 		if (args[2] === "inspect") {
@@ -81,6 +94,7 @@ test("registry failures and Git tag races never overwrite a version", () => {
 	const version = "2026.12.13";
 	tags.set(`${image}:sha-${revision}`, new Error("403 Forbidden"));
 	assert.throws(() => release.prepare(version), /403 Forbidden/);
+	tags.set(`${image}:sha-${revision}`, digest);
 	git("tag", "api-2026.12.13", "HEAD^{tree}");
 	assert.throws(() => release.prepare(version), /Conflicting tag/);
 	assert.throws(() => release.publish("2026.12.13", digest), /git failed/);
@@ -114,4 +128,38 @@ test("an older retry cannot publish a stale Cloudflare branch", () => {
 	tags.set(`${image}:latest`, digest);
 	assert.equal(release.publish("2026.12.13", digest), "kept-newer");
 	assert.equal(git("branch", "--list", "api-latest"), "");
+});
+
+test("only verified builds get a reusable commit tag", () => {
+	const { git, tags, revision, registry, release, writes } = fixture();
+	const version = "2026.12.13";
+	const commit = `${image}:sha-${revision}`;
+	assert.match(steps.find(step => step.id === "build").with.outputs, /push-by-digest=true/);
+	assert.equal(attestation["predicate-type"], "https://slsa.dev/provenance/v1");
+	registry.source = null;
+	assert.throws(() => release.publish(version, digest), /no attestations/);
+	assert.equal(release.prepare(version).digest, null);
+	assert.deepEqual(writes, []);
+	assert.equal(git("tag", "--list"), "");
+	registry.source = revision;
+	release.publish(version, digest);
+	assert.deepEqual(writes, [commit, `${image}:${version}`, `${image}:latest`]);
+	assert.equal(tags.get(commit), digest);
+});
+
+test("retry rejects unsigned, wrong-revision and replaced commit images", () => {
+	const { git, revision, registry, release, tags, writes } = fixture();
+	const version = "2026.12.13";
+	const commit = `${image}:sha-${revision}`;
+	tags.set(commit, digest);
+	const existing = release.prepare(version).digest;
+	registry.source = null;
+	assert.throws(() => release.publish(version, existing), /no attestations/);
+	registry.source = "b".repeat(40);
+	assert.throws(() => release.publish(version, existing), /Missing verified provenance/);
+	registry.source = revision;
+	tags.set(commit, `sha256:${"c".repeat(64)}`);
+	assert.throws(() => release.publish(version, existing), /Refusing to overwrite sha-/);
+	assert.deepEqual(writes, []);
+	assert.equal(git("tag", "--list"), "");
 });
