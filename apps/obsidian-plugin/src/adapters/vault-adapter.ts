@@ -15,6 +15,7 @@ import {
 import { adapterFile, PATH_BATCH_SIZE, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { createDirect, finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { hasMoveCapture, moveVerified } from "./verified-move";
+import { hasDifferentParentFolder, pruneEmptyParentFolders } from "./empty-folders";
 import { writeMode } from "./replacements/host-files";
 import { copyIfAbsent, readCheckedFile, StorageCheckError } from "./replacements/files";
 
@@ -24,6 +25,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     private readonly getSyncFileRules: () => SyncFileRules,
     private readonly connection?: () => AbortSignal | null,
     private readonly syncConfig?: (path: string) => boolean,
+    private readonly shouldRemoveEmptyFolders?: () => boolean,
   ) {}
 
   // A rule change may arrive while Obsidian is verifying a private copy.
@@ -375,16 +377,26 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean> {
     if (this.isProtectedVaultPath(from) || (to !== null && this.isProtectedVaultPath(to))) return false;
-    return moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.(),
+    const moved = await moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.(),
       () => this.allowed(from) && (to === null || this.allowed(to)));
+    if (moved && this.shouldRemoveEmptyFolders?.() === true && hasDifferentParentFolder(from, to)) {
+      await pruneEmptyParentFolders(this.plugin.app.vault.adapter, from, this.configDir(), this.connection?.());
+    }
+    return moved;
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {
     await this.plugin.app.vault.adapter.rename(oldPath, newPath);
+    if (this.shouldRemoveEmptyFolders?.() === true && hasDifferentParentFolder(oldPath, newPath)) {
+      await pruneEmptyParentFolders(this.plugin.app.vault.adapter, oldPath, this.configDir(), this.connection?.());
+    }
   }
 
   async remove(path: string): Promise<void> {
     await this.plugin.app.vault.adapter.remove(path);
+    if (this.shouldRemoveEmptyFolders?.() === true) {
+      await pruneEmptyParentFolders(this.plugin.app.vault.adapter, path, this.configDir(), this.connection?.());
+    }
   }
 
   private configDir(): string {

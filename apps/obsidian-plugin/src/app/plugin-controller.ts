@@ -547,6 +547,16 @@ export class SynchPluginController implements SynchSettingsController {
     }
   }
 
+  getRemoveEmptyFolders(): boolean {
+    return this.settingsStore.getSnapshot().removeEmptyFolders;
+  }
+
+  async setRemoveEmptyFolders(enabled: boolean): Promise<void> {
+    if (await this.settingsStore.updateRemoveEmptyFolders(enabled)) {
+      this.refreshUi();
+    }
+  }
+
   getSyncIntervalMs(): number {
     return this.settingsStore.getSnapshot().syncIntervalMs;
   }

@@ -389,6 +389,8 @@ export const zhTw = {
     "sync.conflictPolicyDesc": "先嘗試自動合併。如果無法解決衝突，則保留衝突副本或優先使用遠端版本。遠端優先會捨棄衝突的本機變更，不保留副本。",
     "sync.conflictPolicyCopy": "保留衝突副本（預設）",
     "sync.conflictPolicyRemote": "遠端優先",
+    "sync.removeEmptyFolders": "刪除空資料夾",
+    "sync.removeEmptyFoldersDesc": "在遠端刪除或移動檔案後，刪除變為空的本機資料夾。包含任何剩餘檔案（包括已排除檔案、隱藏檔案或非 Markdown 檔案）的資料夾絕不會被刪除。",
     "sync.conflictLocalSaved": ({ path }: { path: string }) => `偵測到同步衝突。你的本機變更已儲存至「${path}」。`,
     "sync.conflictRemoteKept": ({ path }: { path: string }) => `偵測到「${path}」的同步衝突。將保留遠端版本。`,
     "sync.pathCollision": ({ path }: { path: string }) => `偵測到同步路徑衝突。遠端檔案已儲存至「${path}」。`,

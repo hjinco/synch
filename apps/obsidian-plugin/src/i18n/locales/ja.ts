@@ -389,6 +389,8 @@ export const ja = {
     "sync.conflictPolicyDesc": "まず自動マージを試みます。解決できない場合は競合コピーを作成するか、リモート版を優先します。リモート優先では、競合したローカルの変更をコピーせずに破棄します。",
     "sync.conflictPolicyCopy": "競合コピーを作成（既定）",
     "sync.conflictPolicyRemote": "リモートを優先",
+    "sync.removeEmptyFolders": "空のフォルダーを削除",
+    "sync.removeEmptyFoldersDesc": "リモートでの削除や移動のあとに空になったローカルフォルダーを削除します。除外されたファイル、隠しファイル、非Markdownファイルなど、ファイルが1つでも残っているフォルダーは削除されません。",
     "sync.conflictLocalSaved": ({ path }: { path: string }) => `同期の競合を検出しました。ローカルの変更を「${path}」に保存しました。`,
     "sync.conflictRemoteKept": ({ path }: { path: string }) => `「${path}」で同期の競合を検出しました。リモート版を保持します。`,
     "sync.pathCollision": ({ path }: { path: string }) => `同期パスの衝突を検出しました。リモートファイルを「${path}」に保存しました。`,

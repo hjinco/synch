@@ -389,6 +389,8 @@ export const zhCn = {
     "sync.conflictPolicyDesc": "先尝试自动合并。如果无法解决冲突，则保留冲突副本或优先使用远程版本。远程优先会丢弃冲突的本地更改，不保留副本。",
     "sync.conflictPolicyCopy": "保留冲突副本（默认）",
     "sync.conflictPolicyRemote": "远程优先",
+    "sync.removeEmptyFolders": "删除空文件夹",
+    "sync.removeEmptyFoldersDesc": "在远程删除或移动文件后，删除变为空的本地文件夹。包含任何剩余文件（包括已排除文件、隐藏文件或非 Markdown 文件）的文件夹绝不会被删除。",
     "sync.conflictLocalSaved": ({ path }: { path: string }) => `检测到同步冲突。你的本地更改已保存到“${path}”。`,
     "sync.conflictRemoteKept": ({ path }: { path: string }) => `检测到“${path}”的同步冲突。将保留远程版本。`,
     "sync.pathCollision": ({ path }: { path: string }) => `检测到同步路径冲突。远程文件已保存到“${path}”。`,

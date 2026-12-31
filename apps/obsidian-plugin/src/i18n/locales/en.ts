@@ -251,6 +251,8 @@ export const en = {
     "sync.conflictPolicyDesc": "Try automatic merging first. If it cannot resolve a conflict, keep a conflict copy or prefer the remote version. Prefer remote discards conflicting local changes without a copy.",
     "sync.conflictPolicyCopy": "Keep a conflict copy (default)",
     "sync.conflictPolicyRemote": "Prefer remote",
+    "sync.removeEmptyFolders": "Remove empty folders",
+    "sync.removeEmptyFoldersDesc": "Remove local folders left empty after remote deletions or moves. Folders containing any remaining files (including excluded, hidden, or non-markdown files) are never removed.",
     "sync.conflictLocalSaved": ({ path }: { path: string }) => `Sync conflict detected. Your local changes were saved to "${path}".`,
     "sync.conflictRemoteKept": ({ path }: { path: string }) => `Sync conflict detected for "${path}". The remote version will be kept.`,
     "sync.incompatiblePathBlocked": "Synch cannot sync this file because its path is incompatible. Rename the file or folder to continue.",

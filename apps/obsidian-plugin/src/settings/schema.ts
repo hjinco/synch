@@ -31,6 +31,7 @@ export interface SynchPluginSettings {
   syncEnabled: boolean;
   syncIntervalMs: number;
   conflictPolicy: SyncConflictPolicy;
+  removeEmptyFolders: boolean;
 }
 
 export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
@@ -40,6 +41,7 @@ export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
   syncEnabled: true,
   syncIntervalMs: REALTIME_SYNC_INTERVAL_MS,
   conflictPolicy: "conflict-copy",
+  removeEmptyFolders: false,
 };
 
 export function normalizeSynchPluginSettings(
@@ -58,6 +60,7 @@ export function normalizeSynchPluginSettings(
     syncEnabled: typeof record.syncEnabled === "boolean" ? record.syncEnabled : true,
     syncIntervalMs: normalizeSyncIntervalMs(record.syncIntervalMs),
     conflictPolicy: normalizeSyncConflictPolicy(record.conflictPolicy),
+    removeEmptyFolders: record.removeEmptyFolders === true,
   };
 }
 

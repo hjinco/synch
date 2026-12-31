@@ -80,7 +80,7 @@ export class SyncController {
   private serverPaused = false;
 
   constructor(private readonly deps: SyncControllerDeps) {
-    const { access, rules, session, transport } = deps.runtime;
+    const { access, rules, session, transport, shouldRemoveEmptyFolders } = deps.runtime;
     this.vaultEvents = new VaultEventReadiness(deps.plugin);
     this.syncRuntime = createObsidianSyncRuntime({
       vaultEvents: this.vaultEvents,
@@ -88,6 +88,7 @@ export class SyncController {
       access,
       rules,
       transport,
+      shouldRemoveEmptyFolders,
       trace: deps.diagnostics,
       session: {
         getRemoteVaultKey: () => session.getRemoteVaultKey(),

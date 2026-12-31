@@ -15,6 +15,7 @@
 - **Exclude from Synch** / **Include in Synch** actions in the file explorer context menu for folders and files.
 - **Change vault password** setting for connected vaults so you can rotate your vault password without changing the vault encryption key.
 - Live seven-rule password requirements checklist and plain-language warning when setting or changing vault passwords.
+- Optional **Remove empty folders** setting (off by default) to remove local parent folders left completely empty after remote file deletions or moves. Folders containing any remaining files are never removed.
 
 ## Changed
 

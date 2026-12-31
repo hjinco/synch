@@ -103,6 +103,10 @@ export class SynchSettingsStore {
     return this.update("conflictPolicy", () => normalizeSyncConflictPolicy(value));
   }
 
+  updateRemoveEmptyFolders(enabled: boolean): Promise<boolean> {
+    return this.update("removeEmptyFolders", () => enabled);
+  }
+
   updateSyncIntervalMs(value: number): Promise<boolean> {
     return this.update("syncIntervalMs", () => normalizeSyncIntervalMs(value));
   }

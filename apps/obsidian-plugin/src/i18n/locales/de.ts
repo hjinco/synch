@@ -257,6 +257,8 @@ export const de = {
     "sync.conflictPolicyDesc": "Zuerst wird automatisch zusammengeführt. Bleibt ein Konflikt bestehen, wird eine Konfliktkopie erstellt oder die Remote-Version bevorzugt. Bei Remote-Vorrang werden lokale Änderungen im Konflikt ohne Kopie verworfen.",
     "sync.conflictPolicyCopy": "Konfliktkopie behalten (Standard)",
     "sync.conflictPolicyRemote": "Remote-Version bevorzugen",
+    "sync.removeEmptyFolders": "Leere Ordner entfernen",
+    "sync.removeEmptyFoldersDesc": "Entfernt lokale Ordner, die nach Remote-Löschungen oder -Verschiebungen leer bleiben. Ordner mit verbleibenden Dateien (einschließlich ausgeschlossener, versteckter oder Nicht-Markdown-Dateien) werden niemals entfernt.",
     "sync.conflictLocalSaved": ({ path }: { path: string }) => `Sync-Konflikt erkannt. Ihre lokalen Änderungen wurden in „${path}“ gespeichert.`,
     "sync.conflictRemoteKept": ({ path }: { path: string }) => `Sync-Konflikt für „${path}“ erkannt. Die Remote-Version wird behalten.`,
     "sync.incompatiblePathBlocked": "Der Pfad dieser Datei ist nicht kompatibel und kann nicht synchronisiert werden. Benennen Sie die Datei oder den Ordner um.",

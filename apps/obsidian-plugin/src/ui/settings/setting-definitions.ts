@@ -49,6 +49,7 @@ type BooleanKeys<T> = Extract<
 export type SynchSettingControlKey =
   | "syncIntervalMs"
   | "conflictPolicy"
+  | "removeEmptyFolders"
   | `fileRules.${BooleanKeys<SyncFileRules>}`
   | `vaultConfigSync.${BooleanKeys<VaultConfigSyncRules>}`;
 
@@ -334,6 +335,14 @@ export function buildSynchSettingDefinitions(
         },
       },
     });
+    definitions.push({
+      name: t("sync.removeEmptyFolders"),
+      desc: t("sync.removeEmptyFoldersDesc"),
+      control: {
+        type: "toggle",
+        key: "removeEmptyFolders",
+      },
+    });
   }
 
   definitions.push(...diagnosticsDefinitions(host));
@@ -347,6 +356,10 @@ export function getSynchSettingControlValue(
 ): unknown {
   if (key === "conflictPolicy") {
     return controller.getConflictPolicy();
+  }
+
+  if (key === "removeEmptyFolders") {
+    return controller.getRemoveEmptyFolders();
   }
 
   if (key === "syncIntervalMs") {
@@ -375,6 +388,11 @@ export async function setSynchSettingControlValue(
 ): Promise<void> {
   if (key === "conflictPolicy") {
     await controller.setConflictPolicy(normalizeSyncConflictPolicy(value));
+    return;
+  }
+
+  if (key === "removeEmptyFolders") {
+    await controller.setRemoveEmptyFolders(value === true);
     return;
   }
 

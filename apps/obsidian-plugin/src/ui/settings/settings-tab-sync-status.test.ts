@@ -13,6 +13,7 @@ import {
   getSettingClasses,
   getSettingDescriptions,
   getSettingNames,
+  getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
@@ -185,12 +186,34 @@ describe("SynchSettingTab sync status", () => {
     expect(setConflictPolicy).toHaveBeenLastCalledWith("conflict-copy");
   });
 
+  it("offers an opt-in remove empty folders toggle and persists changes through the controller", async () => {
+    const setRemoveEmptyFolders = vi.fn(async () => {});
+    const tab = openConnectedSettingsTab({
+      getRemoveEmptyFolders: () => false,
+      setRemoveEmptyFolders,
+    });
+
+    expect(getSettingNames()).toContain(t("sync.removeEmptyFolders"));
+    expect(getSettingDescriptions()).toContain(t("sync.removeEmptyFoldersDesc"));
+    expect(tab.getControlValue("removeEmptyFolders")).toBe(false);
+
+    // Toggle sits directly before the diagnostics recording toggle.
+    const toggles = getToggleComponents();
+    const removeEmptyToggle = toggles.at(-2);
+    expect(removeEmptyToggle?.value).toBe(false);
+    await removeEmptyToggle?.change(true);
+    expect(setRemoveEmptyFolders).toHaveBeenCalledWith(true);
+
+    await tab.setControlValue("removeEmptyFolders", false);
+    expect(setRemoveEmptyFolders).toHaveBeenLastCalledWith(false);
+  });
+
   it("shows sync diagnostics after the sync frequency section", async () => {
     const setSyncIntervalMs = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
-    expect(getSettingNames().slice(-4)).toEqual([
-      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.groupHeading"), t("diagnostics.record"),
+    expect(getSettingNames().slice(-5)).toEqual([
+      t("sync.frequency"), t("sync.conflictPolicy"), t("sync.removeEmptyFolders"), t("diagnostics.groupHeading"), t("diagnostics.record"),
     ]);
     expect(buttonTexts().at(-1)).toBe(t("diagnostics.open"));
     const dropdown = getDropdownComponents()[0];

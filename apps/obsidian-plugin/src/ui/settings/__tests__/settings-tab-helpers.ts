@@ -104,6 +104,8 @@ export function createSettingsTab(
     setSyncEnabled: vi.fn(async () => {}),
     getConflictPolicy: () => "conflict-copy",
     setConflictPolicy: vi.fn(async () => {}),
+    getRemoveEmptyFolders: () => false,
+    setRemoveEmptyFolders: vi.fn(async () => {}),
     getSyncIntervalMs: () => 0,
     setSyncIntervalMs: vi.fn(async () => {}),
     syncNow: vi.fn(async () => {}),

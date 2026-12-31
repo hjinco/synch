@@ -170,6 +170,29 @@ export function createTestPlugin(
           async mkdir(path: string): Promise<void> {
             directories.add(path);
           },
+          async rmdir(path: string, recursive: boolean): Promise<void> {
+            const prefix = `${path}/`;
+            const hasFile = [...files.keys()].some((filePath) => filePath.startsWith(prefix));
+            const hasSubdir = [...directories].some((dirPath) => dirPath !== path && dirPath.startsWith(prefix));
+            if (!directories.has(path) && !hasFile && !hasSubdir) {
+              throw Object.assign(new Error(`missing test folder: ${path}`), { code: "ENOENT" });
+            }
+            if (!recursive && (hasFile || hasSubdir)) {
+              throw Object.assign(new Error(`folder not empty: ${path}`), { code: "ENOTEMPTY" });
+            }
+            directories.delete(path);
+            if (recursive) {
+              for (const dirPath of directories) {
+                if (dirPath.startsWith(prefix)) directories.delete(dirPath);
+              }
+              for (const filePath of files.keys()) {
+                if (filePath.startsWith(prefix)) {
+                  files.delete(filePath);
+                  options.onFileChange?.(filePath, null);
+                }
+              }
+            }
+          },
         },
       },
     },

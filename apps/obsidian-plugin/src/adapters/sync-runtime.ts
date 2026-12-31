@@ -28,6 +28,7 @@ export interface ObsidianSyncConfig {
   rules: SyncRuntimeDeps["rules"];
   session: Omit<SyncRuntimeDeps["session"], "canSync" | "isOffline">;
   transport?: ObsidianSyncTransport;
+  shouldRemoveEmptyFolders?: () => boolean;
 }
 
 interface ObsidianSyncRuntimeDeps extends ObsidianSyncConfig {
@@ -49,6 +50,7 @@ export function createObsidianSyncRuntime(deps: ObsidianSyncRuntimeDeps): SyncRu
     () => rules.getSyncFileRules(),
     () => vaultEvents.activeConnection,
     path => vaultConfigSource.isSyncablePath(path),
+    deps.shouldRemoveEmptyFolders,
   );
 
   return new SyncRuntime({

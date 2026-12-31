@@ -45,6 +45,8 @@ export interface SynchSettingsController {
   setSyncEnabled(enabled: boolean): Promise<void>;
   getConflictPolicy(): SyncConflictPolicy;
   setConflictPolicy(value: SyncConflictPolicy): Promise<void>;
+  getRemoveEmptyFolders(): boolean;
+  setRemoveEmptyFolders(enabled: boolean): Promise<void>;
   getSyncIntervalMs(): number;
   setSyncIntervalMs(value: number): Promise<void>;
   syncNow(): Promise<void>;

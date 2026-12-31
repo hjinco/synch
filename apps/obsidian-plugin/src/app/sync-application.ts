@@ -130,6 +130,7 @@ export class ObsidianSyncApplication {
           getConflictPolicy: () => this.settings.getSnapshot().conflictPolicy,
           immutableRuleSnapshots: true,
         },
+        shouldRemoveEmptyFolders: () => this.settings.getSnapshot().removeEmptyFolders,
         session: {
           getSyncIntervalMs: () => this.settings.getSnapshot().syncIntervalMs,
           getRemoteVaultKey: () => {

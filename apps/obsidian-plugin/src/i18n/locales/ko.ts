@@ -383,6 +383,8 @@ export const ko = {
     "sync.conflictPolicyDesc": "자동 병합을 먼저 시도합니다. 해결할 수 없는 충돌은 충돌 복사본을 만들거나 원격 버전을 우선합니다. 원격 우선은 충돌한 로컬 변경 사항을 복사본 없이 버립니다.",
     "sync.conflictPolicyCopy": "충돌 복사본 만들기 (기본값)",
     "sync.conflictPolicyRemote": "원격 우선",
+    "sync.removeEmptyFolders": "빈 폴더 삭제",
+    "sync.removeEmptyFoldersDesc": "원격 삭제 또는 이동 후 비어 있게 된 로컬 폴더를 삭제합니다. 제외된 파일, 숨김 파일, non-markdown 파일을 포함해 파일이 하나라도 남아 있는 폴더는 절대 삭제되지 않습니다.",
     "sync.conflictLocalSaved": ({ path }: { path: string }) => `동기화 충돌이 감지되었습니다. 로컬 변경 사항을 "${path}"에 저장했습니다.`,
     "sync.conflictRemoteKept": ({ path }: { path: string }) => `"${path}"에서 동기화 충돌이 감지되었습니다. 원격 버전을 유지합니다.`,
     "sync.pathCollision": ({ path }: { path: string }) => `동기화 경로 충돌이 감지되었습니다. 원격 파일을 "${path}"에 저장했습니다.`,

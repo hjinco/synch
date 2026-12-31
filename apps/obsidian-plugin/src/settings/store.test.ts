@@ -22,6 +22,7 @@ const customSettings = {
   vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
   syncIntervalMs: 0,
   conflictPolicy: "conflict-copy",
+  removeEmptyFolders: false,
 } satisfies SynchPluginSettings;
 
 describe("SynchSettingsStore", () => {
@@ -31,6 +32,7 @@ describe("SynchSettingsStore", () => {
     vaultConfigSync: (store: SynchSettingsStore) => store.updateVaultConfigSyncRules({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
     syncEnabled: (store: SynchSettingsStore) => store.updateSyncEnabled(false),
     conflictPolicy: (store: SynchSettingsStore) => store.updateConflictPolicy("prefer-remote"),
+    removeEmptyFolders: (store: SynchSettingsStore) => store.updateRemoveEmptyFolders(true),
     syncIntervalMs: (store: SynchSettingsStore) => store.updateSyncIntervalMs(180_000),
   };
 
@@ -97,6 +99,23 @@ describe("SynchSettingsStore", () => {
     expect(new SynchSettingsStore(pluginDataStore).initialize().conflictPolicy).toBe("prefer-remote");
 
     expect(await store.updateConflictPolicy("conflict-copy")).toBe(true);
+    expect(store.getSnapshot()).toEqual(initial);
+  });
+
+  it("persists removeEmptyFolders changes and skips unchanged saves", async () => {
+    const pluginDataStore = new MemoryPluginDataStore({});
+    const store = new SynchSettingsStore(pluginDataStore);
+    const initial = store.initialize();
+    expect(initial.removeEmptyFolders).toBe(false);
+
+    expect(await store.updateRemoveEmptyFolders(false)).toBe(false);
+    expect(pluginDataStore.saveCount).toBe(0);
+
+    expect(await store.updateRemoveEmptyFolders(true)).toBe(true);
+    expect(pluginDataStore.saveCount).toBe(1);
+    expect(new SynchSettingsStore(pluginDataStore).initialize().removeEmptyFolders).toBe(true);
+
+    expect(await store.updateRemoveEmptyFolders(false)).toBe(true);
     expect(store.getSnapshot()).toEqual(initial);
   });
 

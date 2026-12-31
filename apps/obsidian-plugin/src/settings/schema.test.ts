@@ -28,6 +28,7 @@ describe("normalizeSynchPluginSettings", () => {
     expect(settings.apiBaseUrl).toBe(defaultApiBaseUrl);
     expect(settings.syncEnabled).toBe(true);
     expect(settings.syncIntervalMs).toBe(0);
+    expect(settings.removeEmptyFolders).toBe(false);
     expect(settings.vaultConfigSync).toEqual(DEFAULT_VAULT_CONFIG_SYNC_RULES);
   });
 
@@ -48,6 +49,13 @@ describe("normalizeSynchPluginSettings", () => {
     expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: false }).syncEnabled).toBe(false);
 
     expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: "false" }).syncEnabled).toBe(true);
+  });
+
+  it("normalizes the persisted removeEmptyFolders opt-in flag", () => {
+    expect(normalize({ removeEmptyFolders: true }).removeEmptyFolders).toBe(true);
+    for (const invalid of [undefined, null, false, "true", 1, {}]) {
+      expect(normalize({ removeEmptyFolders: invalid }).removeEmptyFolders).toBe(false);
+    }
   });
 
   it("normalizes vault configuration sync settings", () => {
