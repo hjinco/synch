@@ -1,6 +1,7 @@
 # Next Obsidian plugin release
 
 ## Added
+- Moving or deleting a file can remove empty parent folders created by Synch during this session. Existing folders and folders with hidden files are preserved.
 - Sync logging is off by default, including after upgrades. Turn on **Record sync activity** before reproducing an issue. It stays on for this vault and device until you turn it off. In **View logs**, search English events, expand details or export the full `.synctrace` file. Logs use aliases and omit file paths and contents. Stopping preserves history. Clearing also deletes logs from earlier versions.
 - Add an early 80% storage warning tier before the 95% near-limit warning and over-quota pause.
 - Add an `Upgrade to Plus` button in the Subscription settings row.

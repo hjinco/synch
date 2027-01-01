@@ -14,6 +14,35 @@ function createAdapter() {
 }
 
 describe("ObsidianSyncVaultAdapter", () => {
+  it("stops at pre-existing folders and never removes a replacement folder", async () => {
+    const { adapter, plugin } = createAdapter();
+    const disk = plugin.app.vault.adapter;
+    await disk.mkdir("Manual");
+    await adapter.mkdir("Manual");
+    await adapter.mkdir("Manual/Auto");
+    await adapter.pruneParents("Manual/Auto/note.md");
+    expect(await disk.exists("Manual/Auto")).toBe(false);
+    expect(await disk.exists("Manual")).toBe(true);
+    await adapter.mkdir("Reused");
+    adapter.forgetFolder("Reused");
+    await adapter.pruneParents("Reused/note.md");
+    expect(await disk.exists("Reused")).toBe(true);
+  });
+
+  it("leaves a hidden child created between the listing and removal intact", async () => {
+    const { adapter, plugin } = createAdapter();
+    const disk = plugin.app.vault.adapter;
+    await adapter.mkdir("Notes");
+    const remove = disk.rmdir.bind(disk);
+    const spy = vi.spyOn(disk, "rmdir").mockImplementationOnce(async (path, recursive) => {
+      await disk.write("Notes/.keep", "secret");
+      await remove(path, recursive);
+    });
+    await adapter.pruneParents("Notes/note.md");
+    expect(spy).toHaveBeenCalledWith("Notes", false);
+    expect(await adapter.readBytes("Notes/.keep")).toEqual(new TextEncoder().encode("secret"));
+  });
+
   it("allows sibling downloads to create the same parent folder", async () => {
     const { plugin, adapter } = createAdapter();
     const storage = plugin.app.vault.adapter;

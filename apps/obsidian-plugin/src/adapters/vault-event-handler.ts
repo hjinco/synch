@@ -29,7 +29,7 @@ export class SyncVaultEventHandler {
 
     plugin.registerEvent(
       plugin.app.vault.on("rename", (file, oldPath) => {
-        if (!(file instanceof TFile)) return;
+        if (!(file instanceof TFile)) return this.deps.vaultAdapter.forgetFolder(oldPath);
         this.pathChanged({ operation: "rename", oldPath, path: file.path }, file);
       }),
     );
@@ -37,6 +37,7 @@ export class SyncVaultEventHandler {
     plugin.registerEvent(
       plugin.app.vault.on("delete", (file) => {
         if (file instanceof TFile) this.pathChanged({ operation: "delete", path: file.path }, file);
+        else this.deps.vaultAdapter.forgetFolder(file.path);
       }),
     );
   }
@@ -64,6 +65,7 @@ export class SyncVaultEventHandler {
         path,
         inspect: async () => await isInternalDelete(app, path) ? null : "missing",
       } : change, current);
+      if (current() && !recentlyReplaced(app, path)) await vaultAdapter.pruneParents(path);
       return;
     }
 
@@ -75,6 +77,7 @@ export class SyncVaultEventHandler {
       ? this.changedFile(file) : null;
     if (!fromIncluded && !destination) return;
     await this.deps.handleLocalChange({ ...change, fromIncluded, file: destination }, current);
+    if (current() && fromIncluded && !isReplacementPath(change.path)) await vaultAdapter.pruneParents(change.oldPath);
   }
 
   private changedFile(file: TFile): ChangedFile {

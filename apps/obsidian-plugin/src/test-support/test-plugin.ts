@@ -170,6 +170,13 @@ export function createTestPlugin(
           async mkdir(path: string): Promise<void> {
             directories.add(path);
           },
+          async rmdir(path: string, recursive: boolean): Promise<void> {
+            if (recursive || !path || !directories.has(path)) throw new Error("Invalid directory removal");
+            for (const item of [...directories, ...files.keys()]) {
+              if (item.startsWith(path + "/")) throw new Error("Directory not empty");
+            }
+            directories.delete(path);
+          },
         },
       },
     },

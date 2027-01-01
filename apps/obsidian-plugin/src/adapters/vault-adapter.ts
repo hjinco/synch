@@ -19,6 +19,9 @@ import { writeMode } from "./replacements/host-files";
 import { copyIfAbsent, readCheckedFile, StorageCheckError } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
+  // Scope creation evidence to this adapter. After restart, ownership is unknown.
+  private readonly createdFolders = new Map<string, number>();
+
   constructor(
     private readonly plugin: Plugin,
     private readonly getSyncFileRules: () => SyncFileRules,
@@ -243,11 +246,54 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async mkdir(path: string): Promise<void> {
     const adapter = this.plugin.app.vault.adapter;
+    const track = this.canPrune(path) && !await adapter.exists(path);
     try {
       await adapter.mkdir(path);
     } catch (error) {
       // Sibling downloads can both observe a missing parent before either creates it.
       if (await this.statKind(path) !== "folder" || await this.storedPath(path, false) !== path) throw error;
+      return;
+    }
+    if (track) {
+      const stat = await adapter.stat(path).catch(() => null);
+      if (stat?.type === "folder" && Number.isFinite(stat.ctime) && stat.ctime > 0) {
+        this.createdFolders.set(path, stat.ctime);
+      }
+    }
+  }
+
+  forgetFolder(path: string): void {
+    for (const folder of this.createdFolders.keys()) {
+      if (folder === path || folder.startsWith(path + "/")) this.createdFolders.delete(folder);
+    }
+  }
+
+  private canPrune(path: string): boolean {
+    const key = vaultPathAliasKey(path);
+    const config = vaultPathAliasKey(this.configDir());
+    return !path.split("/").some(part => !part || part.startsWith(".")) &&
+      key !== config && !key.startsWith(config + "/") && this.isSyncablePath(path + "/note.md");
+  }
+
+  async pruneParents(path: string): Promise<void> {
+    const adapter = this.plugin.app.vault.adapter;
+    try {
+      if (!this.isSyncablePath(path)) return;
+      while (path.includes("/")) {
+        path = path.slice(0, path.lastIndexOf("/"));
+        const created = this.createdFolders.get(path);
+        if (created === undefined || !this.canPrune(path)) return;
+        const { files, folders } = await adapter.list(path);
+        if (files.length || folders.length || await this.storedPath(path, false) !== path) return;
+        const stat = await adapter.stat(path);
+        if (this.connection?.()?.aborted || this.createdFolders.get(path) !== created ||
+            stat?.type !== "folder" || stat.ctime !== created || !this.canPrune(path)) return;
+        // The storage operation must also reject a child added after list().
+        await adapter.rmdir(path, false);
+        this.createdFolders.delete(path);
+      }
+    } catch {
+      // Cleanup is optional. Never retry recursively or fail an applied file change.
     }
   }
 
@@ -375,16 +421,20 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean> {
     if (this.isProtectedVaultPath(from) || (to !== null && this.isProtectedVaultPath(to))) return false;
-    return moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.(),
+    const moved = await moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.(),
       () => this.allowed(from) && (to === null || this.allowed(to)));
+    if (moved) await this.pruneParents(from);
+    return moved;
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {
     await this.plugin.app.vault.adapter.rename(oldPath, newPath);
+    await this.pruneParents(oldPath);
   }
 
   async remove(path: string): Promise<void> {
     await this.plugin.app.vault.adapter.remove(path);
+    await this.pruneParents(path);
   }
 
   private configDir(): string {
