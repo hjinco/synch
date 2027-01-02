@@ -1,5 +1,8 @@
 use super::*;
-use crate::execution::selection::{Marker, PullStore};
+use crate::execution::{
+    mutation::Writer,
+    selection::{Marker, PullStore},
+};
 
 impl PullStore for Client {
     async fn markers(&self) -> Result<Vec<Marker>, String> {
@@ -32,6 +35,88 @@ impl PullStore for Client {
 
 fn exclude(client: &Client, prefix: &str) {
     client.0.excluded.replace(vec![prefix.to_owned()]);
+}
+
+fn prepend_tombstone(reader: &Client, path: &str) {
+    let mut deleted = tombstone(31);
+    deleted["encryptedMetadata"] = json!(
+        block_on(Local(reader).seal_draft(
+            Revision {
+                entry_id: id(3),
+                revision: 2,
+                op: Operation::Delete,
+                content_ref: None,
+            },
+            &Metadata {
+                path: path.into(),
+                content_key_version: None,
+                length: None,
+                sha256: None,
+            },
+        ))
+        .unwrap()
+    );
+    reader.0.server.pages.borrow_mut()[0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, deleted);
+}
+
+#[test]
+fn untracked_nonportable_tombstone_does_not_block_following_file() {
+    let reader = Client::scheduled_reader();
+    let original = "parent/folder /note.md";
+    let sibling = "parent/folder/note.md";
+    for path in [original, sibling] {
+        reader
+            .writer()
+            .files
+            .borrow_mut()
+            .insert(path.into(), b"keep".to_vec());
+    }
+    prepend_tombstone(&reader, original);
+
+    block_on(reader.queue().pull(None)).unwrap();
+
+    let files = reader.writer().files.borrow();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[original], b"keep");
+    assert_eq!(files[sibling], b"keep");
+    assert_eq!(files[PATH], b"from scheduler");
+    assert_eq!(reader.0.cursor.get(), 33);
+    assert!(reader.0.markers.borrow().is_empty());
+}
+
+#[test]
+fn nonportable_tombstone_does_not_retire_a_tracked_local_edit() {
+    let reader = Client::scheduled_reader();
+    reader.edit_at(id(3), "local.md", b"pending edit");
+    let key = id(3).to_string();
+    let before = reader.0.tables.get(&key).unwrap().state();
+    prepend_tombstone(&reader, "parent/folder /note.md");
+
+    assert!(
+        block_on(reader.queue().pull(None))
+            .unwrap_err()
+            .contains("Invalid block path")
+    );
+    assert_eq!(reader.0.tables.get(&key).unwrap().state(), before);
+    assert_eq!(reader.writer().files.borrow()["local.md"], b"pending edit");
+    assert_eq!(reader.0.cursor.get(), 0);
+}
+
+#[test]
+fn malformed_tombstone_still_rejects_the_page() {
+    let reader = Client::scheduled_reader();
+    prepend_tombstone(&reader, "parent/../folder /note.md");
+
+    assert!(
+        block_on(reader.queue().pull(None))
+            .unwrap_err()
+            .contains("Invalid block path")
+    );
+    assert_eq!(reader.0.cursor.get(), 0);
+    assert!(reader.writer().files.borrow().is_empty());
 }
 
 #[test]

@@ -165,6 +165,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let record = store::by_id(blocks.tables, &row.entry_id)
             .await
             .map_err(Into::into)?;
+        if !settings_only && record.is_none() && !replay.marked(item.entry_id) {
+            let violations = rules::violations(path);
+            // A historical spelling with trailing spaces or dots cannot be
+            // installed. With no local state to reconcile, consume only the
+            // authenticated tombstone; never resolve or rewrite its path.
+            if !violations.is_empty()
+                && violations
+                    .iter()
+                    .all(|v| v.code == rules::Code::WindowsTrailingSpaceOrDot)
+                && rules::normalize(path) == path
+            {
+                self.check()?;
+                return Ok(true);
+            }
+        }
         if settings_only
             && (blocks.host.config_path(path)? != rules::ConfigPath::Enabled
                 || record
