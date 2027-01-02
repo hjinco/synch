@@ -57,6 +57,7 @@ export function createState(
     getSyncPercent: () => percent,
     getConflictCount: () => 0,
     getStorageDisplayState: () => "normal",
+    hasStorageQuotaIssue: () => false,
     isSyncEnabled: () => syncState !== "paused",
     hasConnectedRemoteVault: () => syncState !== "not_ready",
     setSyncEnabled: vi.fn(async () => {}),

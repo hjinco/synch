@@ -1,89 +1,86 @@
-import { setIcon, type Plugin } from "obsidian";
-
+import type { Command, Menu, Plugin } from "obsidian";
 import { t } from "../../i18n";
-import {
-  setSyncStateClass,
-  updateStatusAttributes,
-  type SynchStatusBarController,
-} from "./status-bar";
+import type { SynchStorageDisplayState } from "../contracts";
+import { openSynchSettings, type SynchStatusBarController } from "./status-bar";
 import { openSynchStatusMenu } from "./status-menu";
+import { statusButtonPlacement } from "./navigation";
+import { showActionNotice } from "./action-notice";
+
+const storageMessages = {
+  approaching_limit: "status.storageApproachingLimit",
+  near_limit: "status.storageAlmostFull",
+  needs_more_storage: "storage.needsMore",
+} as const;
 
 export class SynchMobileStatusIndicator {
-  private indicator: HTMLElement | null = null;
-  private icon: HTMLElement | null = null;
-  private conflictsOnly = false;
-  private conflictBadge: HTMLElement | null = null;
+  private command?: Command;
+  private menu?: Menu;
+  private loadingTimer?: number;
+  private storage: SynchStorageDisplayState = "normal";
 
   constructor(
     private readonly plugin: Plugin,
-    private readonly state: SynchStatusBarController,
-    private readonly rootEl: HTMLElement | null = null,
+    private readonly source: SynchStatusBarController,
   ) {}
 
-  initialize(): void {
-    const rootEl = this.rootEl ?? activeDocument.body;
-    this.indicator = rootEl.createEl("button", {
-      cls: "synch-mobile-status-indicator",
-    });
-    this.indicator.setAttribute("type", "button");
-    this.indicator.setAttribute("role", "button");
-    this.indicator.setAttribute("aria-haspopup", "menu");
-    this.icon = this.indicator.createSpan({
-      cls: "synch-mobile-status-indicator-icon",
-    });
-    this.icon.setAttribute("aria-hidden", "true");
-    this.plugin.registerDomEvent(this.indicator, "click", () => {
-      if (!this.indicator) {
-        return;
-      }
-      if (this.conflictsOnly) {
-        void this.state.openConflictPane();
-        return;
-      }
-      openSynchStatusMenu(this.plugin, this.state, this.indicator);
-    });
+  initialize(command: Command): void {
+    this.command = command;
     this.plugin.register(() => {
-      this.indicator?.remove();
-      this.indicator = null;
-      this.icon = null;
-      this.conflictBadge = null;
+      this.cancelLoadingTimer();
+      this.command = undefined;
+      const menu = this.menu;
+      this.menu = undefined;
+      menu?.hide();
     });
     this.refresh();
   }
 
+  readonly showMenu = (): void => {
+    if (this.menu) return;
+    const menu = openSynchStatusMenu(this.plugin, this.source);
+    this.menu = menu;
+    menu.onHide(() => {
+      if (this.menu !== menu) return;
+      this.menu = undefined;
+      this.refresh();
+    });
+  };
+
   refresh(): void {
-    if (!this.indicator) {
-      return;
-    }
-
-    const { state, hasStorageWarning, icon, conflictCount, recording } = updateStatusAttributes(
-      this.indicator,
-      this.state,
-    );
-    const hasConflicts = conflictCount > 0;
-    const isIdleState = !recording && (state === "up_to_date" || state === "not_ready");
-    const shouldHide = !hasStorageWarning && !hasConflicts && isIdleState;
-    this.indicator.toggleClass("synch-mobile-status-indicator-hidden", shouldHide);
-    setSyncStateClass(this.indicator, hasStorageWarning ? null : state);
-    this.conflictsOnly = !hasStorageWarning && isIdleState && hasConflicts;
-    if (this.icon) {
-      setIcon(this.icon, this.conflictsOnly ? "git-merge" : icon);
-    }
-
-    if (this.conflictsOnly) {
-      this.indicator.setAttribute("aria-label", t("conflict.badge", { count: conflictCount }));
-    }
-
-    if (hasConflicts) {
-      if (!this.conflictBadge) {
-        this.conflictBadge = this.indicator.createSpan({
-          cls: "synch-mobile-status-indicator-badge",
-        });
+    if (!this.command) return;
+    const state = this.source.getSyncState();
+    if (state === "syncing" || state === "reconciling") {
+      // Avoid flashing the icon and redrawing navigation for very short transfers.
+      if (this.command.icon !== "loader" && this.loadingTimer === undefined) {
+        this.loadingTimer = window.setTimeout(() => {
+          this.loadingTimer = undefined;
+          this.setIcon("loader");
+        }, 250);
       }
-      this.conflictBadge.setText(String(conflictCount));
-    } else if (this.conflictBadge) {
-      this.conflictBadge.remove();
-      this.conflictBadge = null;
+    } else {
+      this.cancelLoadingTimer();
+      this.setIcon("cloud");
+    }
+    if (this.menu) return;
+    const storage = this.source.getStorageDisplayState();
+    if (storage === this.storage) return;
+    this.storage = storage;
+    // A rejected upload has its own pause notice. A full snapshot can arrive without one.
+    if (storage === "normal" || this.source.hasStorageQuotaIssue()) return;
+    showActionNotice(t(storageMessages[storage]), t("status.openSettings"), () => openSynchSettings(this.plugin));
+  }
+
+  private cancelLoadingTimer(): void {
+    if (this.loadingTimer !== undefined) window.clearTimeout(this.loadingTimer);
+    this.loadingTimer = undefined;
+  }
+
+  private setIcon(icon: "cloud" | "loader"): void {
+    if (!this.command || this.command.icon === icon) return;
+    this.command.icon = icon;
+    // Android caches the command icon until the native navigation bar redraws.
+    if (statusButtonPlacement(this.plugin.app) === "pinned") {
+      window.dispatchEvent(new Event("resize"));
     }
   }
 }

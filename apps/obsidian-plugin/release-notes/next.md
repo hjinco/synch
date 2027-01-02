@@ -9,7 +9,8 @@
 - Interactive per-hunk conflict merge in the conflict preview modal (`Keep original`, `Keep copy`, `Keep both`), with a merged preview toggle and one-step apply.
 - Multi-select checkboxes, `Select all`, and one-confirmation bulk `Keep original` / `Keep copy` resolution in the Sync conflicts view. When keeping copies, select only one per original file. Files changed during confirmation or with unsaved edits are skipped.
 - Show sync conflict notices for 10 seconds. Include an **Open conflict view** button only when a conflict copy was saved.
-- Unresolved conflict count badge in the desktop status bar and mobile status indicator that opens the Sync conflicts view on click.
+- Click the unresolved conflict count in the desktop status bar to open Sync conflicts.
+- On mobile, use **Show sync status** from the command palette to check progress, review unresolved conflicts, or manage sync. On supported phones with Obsidian 1.16 or later and Native interface enabled, **Navigation bar → Show steps** appears below Sync after you connect a vault and disappears when you add the cloud button.
 - **Sync conflicts** and **Version history** entries alongside **Deleted files** in Synch settings.
 - Glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
 - **Exclude from Synch** / **Include in Synch** actions in the file explorer context menu for folders and files.
@@ -19,6 +20,8 @@
 
 ## Changed
 
+- On mobile, show a storage warning when a vault is already full, even before an upload fails.
+- On mobile, the sync progress notice appears only at startup. The navigation button switches from a cloud to a loading icon while checking for changes or syncing. The floating sync button no longer covers the navigation bar.
 - Connecting to a vault or changing its password now uses only the encrypted vault key assigned to your account.
 - Finish syncing all pending edits before downgrading. Earlier plugin versions cannot reliably read changes saved offline by this version.
 - Check hidden folders and Obsidian settings every minute without scanning the whole vault when they are unchanged. A full check still runs at least every 15 minutes while polling is active.

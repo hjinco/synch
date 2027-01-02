@@ -21,9 +21,9 @@ async function setSyncEnabledWithNotice(
 export function openSynchStatusMenu(
   plugin: Plugin,
   controller: SynchStatusBarController,
-  anchorEl: HTMLElement,
+  anchorEl?: HTMLElement,
 ): Menu {
-  const { label, icon, recording } = getStatusSummary(controller);
+  const { label, icon, recording, conflictCount } = getStatusSummary(controller);
   const enabled = controller.isSyncEnabled();
   const canSyncNow = enabled && controller.hasConnectedRemoteVault();
   const menu = new Menu();
@@ -85,7 +85,9 @@ export function openSynchStatusMenu(
 
   menu.addItem((item) => {
     item
-      .setTitle(t("status.openConflicts"))
+      .setTitle(!anchorEl && conflictCount > 0
+        ? `${t("status.openConflicts")} · ${t("conflict.badge", { count: conflictCount })}`
+        : t("status.openConflicts"))
       .setIcon("git-compare")
       .onClick(() => {
         void controller.openConflictPane();
@@ -103,13 +105,12 @@ export function openSynchStatusMenu(
       });
   });
 
-  const rect = anchorEl.getBoundingClientRect();
-  menu.showAtPosition(
-    {
-      x: rect.right,
-      y: rect.top,
-    },
-    anchorEl.ownerDocument,
-  );
+  const doc = anchorEl?.ownerDocument ?? activeDocument;
+  const rect = anchorEl?.getBoundingClientRect();
+  // Mobile commands have no DOM anchor. Leave room for the menu above navigation.
+  menu.showAtPosition({
+    x: rect?.right ?? doc.documentElement.clientWidth / 3,
+    y: rect?.top ?? doc.documentElement.clientHeight / 3,
+  }, doc);
   return menu;
 }

@@ -22,6 +22,7 @@ interface SynchStatusBarState {
 }
 
 export interface SynchStatusBarController extends SynchStatusBarState {
+  hasStorageQuotaIssue(): boolean;
   isSyncEnabled(): boolean;
   hasConnectedRemoteVault(): boolean;
   setSyncEnabled(enabled: boolean): Promise<void>;
@@ -48,11 +49,6 @@ const STATUS_STYLES: Record<SynchSyncState, { className: string; icon: string }>
 
 const statusClasses = Object.values(STATUS_STYLES).map(({ className }) => className);
 
-export function setSyncStateClass(element: HTMLElement, state: SynchSyncState | null): void {
-  for (const className of statusClasses) element.removeClass(className);
-  if (state) element.addClass(STATUS_STYLES[state].className);
-}
-
 export function openSynchSettings(plugin: Plugin): void {
   const settings = (plugin.app as AppWithSettings).setting;
   settings?.open();
@@ -78,13 +74,15 @@ export function getStatusSummary(source: SynchStatusBarState) {
   return { state, percent, storage, hasStorageWarning, conflictCount, label, icon, recording };
 }
 
-export function updateStatusAttributes(
+function updateStatusAttributes(
   element: HTMLElement,
   source: SynchStatusBarState,
-  labelTarget: HTMLElement = element,
+  labelTarget: HTMLElement,
 ) {
   const summary = getStatusSummary(source);
 
+  for (const className of statusClasses) element.removeClass(className);
+  element.addClass(STATUS_STYLES[summary.state].className);
   element.toggleClass("synch-status-storage-approaching", summary.storage === "approaching_limit");
   element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
@@ -136,12 +134,11 @@ export class SynchStatusBar {
       return;
     }
 
-    const { state, icon, conflictCount } = updateStatusAttributes(
+    const { icon, conflictCount } = updateStatusAttributes(
       this.statusBar,
       this.state,
       this.button,
     );
-    setSyncStateClass(this.statusBar, state);
     this.statusBar.removeAttribute("title");
     this.button.removeAttribute("title");
     if (this.icon) {

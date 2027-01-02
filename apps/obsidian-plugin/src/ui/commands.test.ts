@@ -199,13 +199,20 @@ it("relabels existing commands without replacing callbacks or losing the Obsidia
   const controller = createCommandController();
   try {
     setSynchLanguagePreference("en");
-    const refresh = registerSynchCommands(plugin, controller);
+    const showStatus = vi.fn();
+    const initialize = vi.fn();
+    const refresh = registerSynchCommands(plugin, controller, { initialize, showMenu: showStatus });
+    expect(initialize).toHaveBeenCalledWith(commands.get("show-sync-status"));
+    expect(commands.get("show-sync-status")?.icon).toBe("cloud");
+    commands.get("show-sync-status")?.callback?.();
+    expect(showStatus).toHaveBeenCalledOnce();
     const refreshAccount = registerSynchAccountCommands(plugin, controller);
     const callback = commands.get("sync-now")?.callback;
     for (const locale of ["uk", "ru", "auto"] as const) {
       setSynchLanguagePreference(locale);
       refresh();
       refreshAccount();
+      expect(commands.get("show-sync-status")?.name).toBe("Synchrun: " + t("status.show"));
       expect(commands.get("sync-now")?.name).toBe("Synchrun: " + t("sync.now"));
       expect(commands.get("sync-now")?.callback).toBe(callback);
       expect(commands.get("disconnect-vault")?.name).toBe("Synchrun: " + t("vault.disconnect"));

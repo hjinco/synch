@@ -14,13 +14,16 @@ import { getSynchLocale, setSynchLanguagePreference, t, type SynchLanguagePrefer
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, TFile, TFolder, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setLanguage, setRequestUrlMock,
+  Notice, Platform, TFile, TFolder, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setLanguage, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import { DeletedFilesModal } from "./ui/settings/modals";
 import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
+const defaultMobile = Platform.isMobile;
+
 afterEach(() => {
+  Platform.isMobile = defaultMobile;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetObsidianMocks();
@@ -190,7 +193,8 @@ async function loadPlugin({
   await plugin.onload();
   const syncNow = commands.get("sync-now")?.callback;
   if (!syncNow) throw new Error("Missing sync command");
-  expect(addStatusBarItem).toHaveBeenCalledOnce();
+  expect(addStatusBarItem).toHaveBeenCalledTimes(Platform.isMobile ? 0 : 1);
+  expect(commands.has("show-sync-status")).toBe(Platform.isMobile);
   expect(commands.has("disconnect-vault")).toBe(false);
   expect(settingTabs[0]?.getSettingDefinitions()).toEqual([
     { name: t("authentication"), desc: t("loading") },
@@ -206,7 +210,8 @@ const verified = { status: 200, json: { user: { id: "user", email: "test@example
 
 const startupNotice = { message: t("sync.state.syncing"), timeout: 0 };
 
-it("shows the startup notice before layout and hides it when the first sync finishes", async () => {
+it.each(["desktop", "mobile"])("shows the startup notice until the first sync finishes on %s", async platform => {
+  Platform.isMobile = platform === "mobile";
   const app = await loadPlugin();
   try {
     expect(getNotices()).toEqual([startupNotice]);

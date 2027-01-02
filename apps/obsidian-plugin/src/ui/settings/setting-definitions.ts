@@ -13,6 +13,8 @@ import {
   type SynchLanguagePreference,
 } from "../../i18n";
 import { confirmSignOut } from "../modals/confirm-modal";
+import { statusButtonPlacement } from "../status/navigation";
+import { NavigationGuide } from "./modals/navigation-guide";
 import { isBillingManagerRole } from "./format";
 import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
@@ -211,6 +213,21 @@ export function buildSynchSettingDefinitions(
         host.setSyncRowControls(populateSyncStatusSetting(setting, controller));
       },
     });
+    if (statusButtonPlacement(host.app) === "available") {
+      definitions.push({
+        type: "group",
+        heading: t("navigation.heading"),
+        items: [{
+          name: t("navigation.title"),
+          aliases: [t("status.show")],
+          render: setting => {
+            setting.addButton(button => button
+              .setButtonText(t("navigation.guide"))
+              .onClick(() => new NavigationGuide(host.app).open()));
+          },
+        }],
+      });
+    }
     definitions.push({
       name: t("storage.label"),
       render: (setting) => {

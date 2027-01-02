@@ -230,8 +230,7 @@ button.synch-status-bar-button.synch-recording {
   position: relative;
 }
 
-.synch-status-bar-button.synch-recording::after,
-.synch-mobile-status-indicator.synch-recording::after {
+.synch-status-bar-button.synch-recording::after {
   background: var(--color-red);
   border: 1px solid var(--background-primary);
   border-radius: 50%;
@@ -281,27 +280,6 @@ button.synch-status-bar-conflicts:focus-visible {
   outline-offset: 2px;
 }
 
-.synch-mobile-status-indicator-badge {
-  align-items: center;
-  background: var(--text-warning);
-  border-radius: 999px;
-  color: var(--background-primary);
-  display: inline-flex;
-  font-size: 0.7rem;
-  font-weight: var(--font-semibold);
-  height: 1.1rem;
-  justify-content: center;
-  min-width: 1.1rem;
-  padding: 0 0.25rem;
-  position: absolute;
-  right: -0.2rem;
-  top: -0.2rem;
-}
-
-.synch-mobile-status-indicator.synch-status-has-conflicts:not(.synch-status-storage-approaching):not(.synch-status-storage-warning):not(.synch-status-storage-needs-more):not(.synch-status-attention-needed):not(.synch-status-update-required) {
-  color: var(--text-warning);
-}
-
 .synch-status-bar.synch-status-up-to-date {
   color: var(--text-success);
 }
@@ -334,59 +312,6 @@ button.synch-status-bar-conflicts:focus-visible {
 
 .synch-status-bar.synch-status-not-ready .synch-status-bar-icon {
   opacity: 0.45;
-}
-
-.synch-mobile-status-indicator {
-  align-items: center;
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 50%;
-  bottom: calc(1rem + env(safe-area-inset-bottom));
-  box-shadow: 0 2px 8px var(--background-modifier-box-shadow);
-  color: var(--text-muted);
-  cursor: pointer;
-  display: inline-flex;
-  height: 2.5rem;
-  justify-content: center;
-  padding: 0;
-  position: fixed;
-  right: calc(1rem + env(safe-area-inset-right));
-  width: 2.5rem;
-  z-index: var(--layer-popover);
-}
-
-.synch-mobile-status-indicator.synch-mobile-status-indicator-hidden {
-  display: none;
-}
-
-.synch-mobile-status-indicator.synch-status-up-to-date {
-  color: var(--text-success);
-}
-
-.synch-mobile-status-indicator.synch-status-offline,
-.synch-mobile-status-indicator.synch-status-attention-needed,
-.synch-mobile-status-indicator.synch-status-update-required {
-  color: var(--text-error);
-}
-
-.synch-mobile-status-indicator.synch-status-storage-approaching,
-.synch-mobile-status-indicator.synch-status-storage-warning {
-  color: var(--text-warning);
-}
-
-.synch-mobile-status-indicator.synch-status-storage-needs-more {
-  color: var(--text-error);
-}
-
-.synch-mobile-status-indicator-icon {
-  display: inline-flex;
-  height: 1.25rem;
-  width: 1.25rem;
-}
-
-.synch-mobile-status-indicator-icon svg {
-  height: 1.25rem;
-  width: 1.25rem;
 }
 
 .synch-blocked-file-icon,
@@ -1550,10 +1475,31 @@ button.synch-conflict-refresh:disabled {
   min-width: 0;
 }
 
+.synch-navigation-steps {
+  padding-inline-start: 1.5em;
+  line-height: var(--line-height-normal);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.synch-navigation-steps li + li {
+  margin-block-start: var(--size-4-2);
+}
+
+.synch-notice-message {
+  flex: 1;
+  min-width: 0;
+}
+
+.synch-action-notice,
 .synch-conflict-notice {
   display: flex;
   flex-direction: column;
   gap: var(--size-4-2);
+}
+
+.synch-action-notice button {
+  align-self: flex-end;
 }
 
 .synch-conflict-notice-message {

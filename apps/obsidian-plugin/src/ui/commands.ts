@@ -1,6 +1,7 @@
 import { Notice, type Command, type Plugin } from "obsidian";
 
 import { t, type SynchMessageKey } from "../i18n";
+import type { SynchMobileStatusIndicator } from "./status/mobile-status-indicator";
 import { confirmDisconnectVault, confirmSignOut } from "./modals/confirm-modal";
 
 export interface SynchCommandController {
@@ -41,6 +42,7 @@ function localizedCommands(plugin: Plugin) {
       // Obsidian prefixes the registered name with the plugin name.
       const prefix = command.name.slice(0, -name.length);
       labels.push({ command, prefix, key });
+      return command;
     },
     refresh: () => {
       for (const { command, prefix, key } of labels) command.name = prefix + t(key);
@@ -51,8 +53,13 @@ function localizedCommands(plugin: Plugin) {
 export function registerSynchCommands(
   plugin: Plugin,
   controller: SynchCommandController,
+  mobileStatus?: Pick<SynchMobileStatusIndicator, "initialize" | "showMenu">,
 ): () => void {
   const { add, refresh } = localizedCommands(plugin);
+  if (mobileStatus) {
+    const command = add("status.show", { id: "show-sync-status", icon: "cloud", callback: mobileStatus.showMenu });
+    mobileStatus.initialize(command);
+  }
   add("sync.now", {
     id: "sync-now",
     callback: () => controller.syncNow(),

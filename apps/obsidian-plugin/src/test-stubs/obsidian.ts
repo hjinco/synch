@@ -463,7 +463,15 @@ export class MockExtraButtonComponent {
   }
 }
 
-export const apiVersion = "1.13.0";
+export let apiVersion = "1.13.0";
+
+export function setApiVersion(version: string): void {
+  apiVersion = version;
+}
+
+export function requireApiVersion(version: string): boolean {
+  return apiVersion.localeCompare(version, "en", { numeric: true }) >= 0;
+}
 
 export class App {
   private readonly secrets = new Map<string, string>();
@@ -497,6 +505,7 @@ export class App {
 export const Platform = {
   isDesktop: true,
   isMobile: false,
+  isPhone: false,
   isDesktopApp: false,
   isMobileApp: false,
 };
@@ -770,6 +779,17 @@ export class MockMenuItem {
 
 export class Menu {
   items: MockMenuItem[] = [];
+  private onHidden?: () => void;
+
+  onHide(callback: () => void): void {
+    this.onHidden = callback;
+  }
+
+  hide(): this {
+    this.onHidden?.();
+    return this;
+  }
+
   shownAtPosition: {
     position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean };
     doc?: Document;

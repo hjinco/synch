@@ -68,7 +68,7 @@ export default class SynchPlugin extends Plugin {
   private waitingForStartupTransfer = false;
   private blockedFileDecorator: SynchBlockedFileDecorator | null = null;
   private openFilePresence: SynchOpenFilePresence | null = null;
-  private mobileStatusIndicator: SynchMobileStatusIndicator | null = null;
+  private mobileStatusIndicator?: SynchMobileStatusIndicator;
   private statusBar: SynchStatusBar | null = null;
   private settingsTab: SynchSettingTab | null = null;
 
@@ -155,7 +155,6 @@ export default class SynchPlugin extends Plugin {
 
     if (Platform.isMobile) {
       this.mobileStatusIndicator = new SynchMobileStatusIndicator(this, controller);
-      this.mobileStatusIndicator.initialize();
     } else {
       this.statusBar = new SynchStatusBar(this, controller);
       this.statusBar.initialize();
@@ -167,7 +166,7 @@ export default class SynchPlugin extends Plugin {
 
     this.settingsTab = new SynchSettingTab(this.app, this, controller);
     this.addSettingTab(this.settingsTab);
-    this.refreshCommands = registerSynchCommands(this, controller);
+    this.refreshCommands = registerSynchCommands(this, controller, this.mobileStatusIndicator);
     this.registerVersionHistoryMenus(controller);
     this.registerFileMenu(controller);
     this.registerQuitGrace(controller);

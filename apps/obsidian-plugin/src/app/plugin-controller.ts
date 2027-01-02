@@ -15,7 +15,9 @@ import { IncorrectCurrentPasswordError, openChangeVaultPasswordModal } from "../
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
-import { Notice, type Plugin, TFolder } from "obsidian";
+import { Notice, Platform, type Plugin, TFolder } from "obsidian";
+import { showActionNotice } from "../ui/status/action-notice";
+import { openSynchSettings } from "../ui/status/status-bar";
 
 import { ObsidianSyncApplication } from "./sync-application";
 import { SynchVaultSettingsService } from "./vault-settings-service";
@@ -133,7 +135,12 @@ export class SynchPluginController implements SynchSettingsController {
     sync: {
       diagnostics: this.diagnostics,
       notifyError: (error, phase) => {
-        this.notifyError(error, getErrorContextKeyForPhase(phase));
+        const context = getErrorContextKeyForPhase(phase);
+        if (Platform.isMobile) {
+          showActionNotice(formatSynchErrorNotice(error, context), t("diagnostics.open"), () => this.openSyncLogs());
+        } else {
+          this.notifyError(error, context);
+        }
       },
       formatSyncConflictNotice: (event, hideNotice) => {
         if (!event.conflictPath) {
@@ -168,7 +175,11 @@ export class SynchPluginController implements SynchSettingsController {
         if (this.storageIssue !== issue) return;
         void this.refreshPausedStorage();
         this.emitUiEvent({ type: "storage-status-changed" });
-        new Notice(t("storage.quotaExceeded"));
+        if (Platform.isMobile) {
+          showActionNotice(t("storage.quotaExceeded"), t("status.openSettings"), () => openSynchSettings(this.plugin));
+        } else {
+          new Notice(t("storage.quotaExceeded"));
+        }
       },
     },
     onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
@@ -597,10 +608,14 @@ export class SynchPluginController implements SynchSettingsController {
     return this.syncController.getStorageStatus() ?? this.storageIssue?.status ?? null;
   }
 
+  hasStorageQuotaIssue(): boolean {
+    return this.storageIssue !== null;
+  }
+
   getStorageDisplayState(): SynchStorageDisplayState {
     return resolveStorageDisplayState(
       this.getStorageStatus(),
-      this.storageIssue !== null,
+      this.hasStorageQuotaIssue(),
     );
   }
 
