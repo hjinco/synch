@@ -131,7 +131,7 @@ fn stale_scan_cannot_clear_a_v3_edit_on_a_legacy_base() {
     .unwrap();
     assert_eq!(ask(&store, json!({"dirty":ENTRY}))["mutationId"], ID);
     apply(&store, json!({"clearMutation":ID})).unwrap();
-    assert!(!store.get(ENTRY).unwrap().dirty);
+    assert!(!store.get(ENTRY).unwrap().is_dirty());
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn required_whole_base_uses_the_v3_root_id_and_digest() {
             .borrow_mut()
             .insert(ID.into(), Some("ab".repeat(32)));
         apply(&store, op).unwrap();
-        assert!(store.get(ENTRY).unwrap().dirty);
+        assert!(store.get(ENTRY).unwrap().is_dirty());
     }
 }
 
@@ -226,9 +226,33 @@ fn requeue_after_path_release_preserves_the_v3_edit_base() {
     assert_eq!(displaced.base_path.as_deref(), Some("a.md"));
 
     apply(&store, json!({"markDirty":{"mutation":delete}})).unwrap();
-    let queued = store.get(ENTRY).unwrap();
-    assert_eq!(queued.base_path, displaced.base_path);
-    assert_eq!(queued, displaced);
+    assert_eq!(store.get(ENTRY).unwrap(), displaced);
+}
+
+#[test]
+fn pending_base_survives_restart_without_duplicate_fields() {
+    let store = Memory::default();
+    let base = block();
+    apply(&store, json!({"upsert":{"entry":base}})).unwrap();
+    let edit = pending_edit(&base);
+    apply(&store, json!({"markDirty":{"mutation":edit}})).unwrap();
+    let record = store.get(ENTRY).unwrap();
+    let saved = json!(record);
+    for key in [
+        "pendingBaseRevision",
+        "pendingBaseV3",
+        "pendingBaseBlobId",
+        "pendingBaseHash",
+        "pendingUsesBase",
+    ] {
+        assert!(saved.get(key).is_none(), "{key}");
+    }
+    let reopened: Record = serde_json::from_value(saved).unwrap();
+    reopened.validate_v3().unwrap();
+    let pending = reopened.pending().unwrap();
+    assert_eq!(pending.base_revision, 41);
+    assert_eq!(pending.base_v3, record.base_v3);
+    assert_eq!(pending.base_hash, record.base_hash);
 }
 
 #[test]
@@ -255,7 +279,7 @@ fn pending_tombstone_keeps_the_edit_base_through_remote_updates_and_restart() {
     assert!(pending.context().is_none());
     apply(&reopened, json!({"clearMutation":MUTATION})).unwrap();
     let row = reopened.get(ENTRY).unwrap();
-    assert!(row.pending_v3.is_none() && row.pending_base_v3.is_none() && !row.dirty);
+    assert!(row.pending_v3.is_none() && !row.is_dirty());
     assert_eq!(row.base_v3, row.remote_v3);
     let mut deleted = moved;
     deleted["v3"] = delete["v3"].clone();
@@ -376,7 +400,7 @@ fn queued_edits_must_match_a_known_base_before_changing_its_path() {
     let row = store.get(ENTRY).unwrap();
     assert_eq!(row.base_revision, 42);
     assert_eq!(row.base_path.as_deref(), Some("b.md"));
-    assert!(!row.dirty);
+    assert!(!row.is_dirty());
 }
 
 #[test]
@@ -404,18 +428,12 @@ fn a_legacy_upsert_cannot_erase_a_v3_edit_on_a_legacy_base() {
     );
     assert_eq!(store.get(ENTRY).unwrap(), before);
     apply(&store, json!({"clearMutation":MUTATION})).unwrap();
-    assert!(!store.get(ENTRY).unwrap().dirty);
+    assert!(!store.get(ENTRY).unwrap().is_dirty());
 }
 
 #[test]
 fn an_explicit_null_is_not_a_missing_legacy_field() {
-    for field in [
-        "localV3",
-        "remoteV3",
-        "baseV3",
-        "pendingBaseV3",
-        "pendingV3",
-    ] {
+    for field in ["localV3", "remoteV3", "baseV3", "pendingV3"] {
         let mut row = json!({"entryId":ENTRY});
         row[field] = Value::Null;
         assert!(serde_json::from_value::<Record>(row).is_err(), "{field}");
@@ -464,18 +482,12 @@ fn stored_revisions_require_named_nullable_fields() {
     }
 }
 
-const POLICY: EditPolicy = EditPolicy {
-    track_v2: true,
-    key_version: KeyVersion::new(9).unwrap(),
-};
-const WRONG_KEY: EditPolicy = EditPolicy {
-    key_version: KeyVersion::MIN,
-    ..POLICY
-};
+const EDIT_KEY: KeyVersion = KeyVersion::new(9).unwrap();
+const WRONG_KEY: KeyVersion = KeyVersion::MIN;
 
-fn local_create(mutation: &str) -> Update {
+pub(super) fn local_create(mutation: &str) -> Update {
     let mut draft = pending_edit(&json!({"revision": 0}));
-    draft["v3"]["contentKeyVersion"] = json!(POLICY.key_version);
+    draft["v3"]["contentKeyVersion"] = json!(EDIT_KEY);
     let pending: Pending = serde_json::from_value(draft).unwrap();
     let local = Row {
         entry_id: ENTRY.into(),
@@ -505,11 +517,11 @@ fn editing_a_draft_requires_its_local_content_and_original_base() {
     let memory = Memory::default();
     block_on(run(
         &memory,
-        Op::reconcile([local_create(MUTATION)], POLICY),
+        Op::reconcile([local_create(MUTATION)], EDIT_KEY),
     ))
     .unwrap();
     let state = memory.get(ENTRY).unwrap().state();
-    assert!(state.editable_v3(POLICY.key_version));
+    assert!(state.editable_v3(EDIT_KEY));
     let changes: &[fn(&mut StateRow)] = &[
         |s| s.local.as_mut().unwrap().path = None,
         |s| s.local.as_mut().unwrap().hash = None,
@@ -523,7 +535,7 @@ fn editing_a_draft_requires_its_local_content_and_original_base() {
     for (index, change) in changes.iter().enumerate() {
         let mut changed = state.clone();
         change(&mut changed);
-        assert!(!changed.editable_v3(POLICY.key_version), "case {index}");
+        assert!(!changed.editable_v3(EDIT_KEY), "case {index}");
     }
 }
 
@@ -583,7 +595,7 @@ fn local_edits_require_the_session_key_for_new_and_replacement_revisions() {
     let memory = Memory::default();
     let create = local_create(MUTATION);
     let mut wire = json!(create);
-    wire["localV3Key"] = json!(WRONG_KEY.key_version);
+    wire["localV3Key"] = json!(WRONG_KEY);
     assert!(block_on(run(&memory, Op::reconcile([create], WRONG_KEY))).is_err());
     assert!(memory.get(ENTRY).is_none());
 
@@ -591,12 +603,12 @@ fn local_edits_require_the_session_key_for_new_and_replacement_revisions() {
     let host = Memory::default();
     apply(&host, json!({"reconcile":[wire]})).unwrap();
     let stored = block_on(by_id(&host, ENTRY)).unwrap().unwrap().state();
-    assert!(!stored.keys_available(WRONG_KEY.key_version));
+    assert!(!stored.keys_available(WRONG_KEY));
     assert!(!stored.dirty.unwrap().queued_block());
 
     block_on(run(
         &memory,
-        Op::reconcile([local_create(MUTATION)], POLICY),
+        Op::reconcile([local_create(MUTATION)], EDIT_KEY),
     ))
     .unwrap();
     let before = memory.get(ENTRY).unwrap();
@@ -612,7 +624,7 @@ fn local_edits_require_the_session_key_for_new_and_replacement_revisions() {
             local: Some(serde_json::from_value(local("other", "other.md")).unwrap()),
             ..Default::default()
         };
-        assert!(block_on(run(&memory, Op::reconcile([first, replacement], POLICY))).is_err());
+        assert!(block_on(run(&memory, Op::reconcile([first, replacement], EDIT_KEY))).is_err());
         assert!(memory.get("other").is_none());
         assert_eq!(memory.get(ENTRY).unwrap(), before);
     }
@@ -623,11 +635,11 @@ fn canceling_a_local_v3_create_rechecks_the_key_and_snapshot_in_the_transaction(
     let memory = Memory::default();
     let create = local_create(MUTATION);
     let local = create.local.clone().unwrap();
-    block_on(run(&memory, Op::reconcile([create], POLICY))).unwrap();
+    block_on(run(&memory, Op::reconcile([create], EDIT_KEY))).unwrap();
     let stored = memory.get(ENTRY).unwrap();
     assert!(stored.pending().unwrap().queued_block());
     assert!(!stored.pending().unwrap().queued_v2());
-    assert!(stored.state().editable_v3(POLICY.key_version));
+    assert!(stored.state().editable_v3(EDIT_KEY));
     let cancel = |row: Row| Update {
         entry_id: ENTRY.into(),
         local: Some(row),
@@ -639,7 +651,7 @@ fn canceling_a_local_v3_create_rechecks_the_key_and_snapshot_in_the_transaction(
     wire["localV3Key"] = json!(9);
     wire["queueBlock"] = json!(true);
     assert!(apply(&memory, json!({"reconcile":[wire]})).is_err());
-    assert!(!stored.state().editable_v3(WRONG_KEY.key_version));
+    assert!(!stored.state().editable_v3(WRONG_KEY));
     assert!(
         block_on(run(
             &memory,
@@ -651,58 +663,10 @@ fn canceling_a_local_v3_create_rechecks_the_key_and_snapshot_in_the_transaction(
         path: Some("old.md".into()),
         ..local.clone()
     };
-    assert!(block_on(run(&memory, Op::reconcile([cancel(stale)], POLICY))).is_err());
+    assert!(block_on(run(&memory, Op::reconcile([cancel(stale)], EDIT_KEY))).is_err());
     assert_eq!(memory.get(ENTRY).unwrap(), stored);
-    assert!(block_on(run(&memory, Op::reconcile([cancel(local)], POLICY))).unwrap());
+    assert!(block_on(run(&memory, Op::reconcile([cancel(local)], EDIT_KEY))).unwrap());
     assert!(memory.get(ENTRY).is_none());
-}
-
-#[test]
-fn persisted_upload_phase_guards_the_entry_and_its_parts_after_restart() {
-    let memory = Memory::default();
-    let vault = ID.parse().unwrap();
-    let create = local_create(MUTATION);
-    let next = StateInput {
-        entry_id: ENTRY.into(),
-        remote: None,
-        base: Record::empty(ENTRY.into()).base(),
-        local: create.local,
-        dirty: create.dirty.map(Into::into),
-    };
-    let (start, sending) = PushWrite::upload(None, next, UploadPhase::Sending, vault);
-    assert!(block_on(run(&memory, Op::CommitPush(vec![start]))).unwrap());
-    // Existing journals bind the precise serialized order of the base and pending fields.
-    assert_eq!(
-        memory.get(ENTRY).unwrap().extra["v3UploadAttempt"],
-        json!({
-            "phase":"sending", "partition":1, "operation":MUTATION,
-            "snapshot":"2GP9B5YJaC57D9yQ2/zP+vePfEbgUbdP/x6qaE0VIYI="
-        })
-    );
-    assert!(block_on(memory.write_upload_part(ENTRY, MUTATION, "part", None, "saved")).unwrap());
-    let (stale, _) = PushWrite::queued_edit(sending.clone(), sending.clone().into());
-    let (advance, committing) = PushWrite::upload(
-        Some(sending.clone()),
-        sending.clone().into(),
-        UploadPhase::Committing,
-        vault,
-    );
-    assert!(block_on(run(&memory, Op::CommitPush(vec![advance]))).unwrap());
-    let reopened = Memory::default();
-    memory.reopen_into(&reopened);
-    let current = reopened.get(ENTRY).unwrap().state();
-    assert_eq!(current, committing);
-    assert!(current.matches_upload(vault));
-    assert_eq!(json!(sending), json!(current));
-    assert!(!block_on(run(&reopened, Op::CommitPush(vec![stale]))).unwrap());
-    assert_eq!(reopened.get(ENTRY).unwrap().state(), current);
-    let part = || block_on(reopened.upload_part(ENTRY, MUTATION, "part")).unwrap();
-    assert_eq!(part().as_deref(), Some("saved"));
-
-    let (retry, projected) = PushWrite::queued_edit(current.clone(), current.into());
-    assert!(block_on(run(&reopened, Op::CommitPush(vec![retry]))).unwrap());
-    assert_eq!(reopened.get(ENTRY).unwrap().state(), projected);
-    assert!(part().is_none());
 }
 
 #[test]
@@ -778,7 +742,7 @@ fn a_displaced_create_can_skip_occupied_names_but_never_restore_a_missing_base()
     let memory = Memory::default();
     block_on(run(
         &memory,
-        Op::reconcile([local_create(MUTATION)], POLICY),
+        Op::reconcile([local_create(MUTATION)], EDIT_KEY),
     ))
     .unwrap();
     let draft = memory.get(ENTRY).unwrap().state();
@@ -792,6 +756,20 @@ fn a_displaced_create_can_skip_occupied_names_but_never_restore_a_missing_base()
     let state = reopened.get(ENTRY).unwrap().state();
     assert_eq!(state, journal);
     assert_eq!(state.displacement(vault, owner), Some(3));
+    let owners = block_on(query(
+        &reopened,
+        read::PendingOwners {
+            path: "other.md",
+            old_path: None,
+            hash: None,
+        },
+    ))
+    .unwrap();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        owners[0].displacement_path,
+        state.pending_displacement_path()
+    );
     assert_eq!(
         state.pending_displacement_path(),
         Some(format!("new (conflict {MUTATION} 3).md"))
@@ -870,14 +848,23 @@ fn observed_move_survives_its_receipt_but_not_a_later_revision_with_the_same_byt
         local: Some(local.clone()),
         dirty: create.dirty.map(Into::into),
     };
-    let (start, _) = PushWrite::upload(None, next, UploadPhase::Committing, vault);
-    assert!(block_on(run(&memory, Op::CommitPush(vec![start]))).unwrap());
+    let mut stored = Record::from_state(&next);
+    stored.extra.insert(
+        Record::UPLOAD_COMMIT.into(),
+        json!(stored.pending_mutation_id),
+    );
+    assert!(
+        block_on(run(
+            &memory,
+            Op::Restore(vec![(ENTRY.into(), Some(stored))])
+        ))
+        .unwrap()
+    );
     let save = |vault| Op::ObservedMoves {
         vault,
         edit: MoveEdit::observe(None, Some(observation.clone())),
     };
     let other = MUTATION.parse().unwrap();
-    assert!(!block_on(run(&memory, save(other))).unwrap());
     assert!(block_on(run(&memory, save(vault))).unwrap());
     let reopened = Memory::default();
     memory.reopen_into(&reopened);

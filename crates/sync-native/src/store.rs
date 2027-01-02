@@ -2,9 +2,11 @@
 //! mutations inside the same transaction that supplied their input records.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, rc::Rc};
-use sync_runtime::SessionStore;
-use sync_runtime::application::pull::PullStore;
-use sync_runtime::pull::Marker;
+use sync_runtime::{
+    SessionStore,
+    execution::selection::{Marker, PullStore},
+    transfer::v2::push::Backend,
+};
 use sync_vault_store::{self as store, Lookup, Plan, Record, RemoteBlob, RemoteBlobs, Tables};
 
 use crate::{
@@ -19,13 +21,16 @@ mod inspection;
 mod plan_index;
 pub use plan_index::PlanIndex;
 
-const SCHEMA: &str = include_str!("store/schema.sql");
 const SCHEMA_VERSION: u32 = 1;
+const UPSERT_BLOB: &str = "INSERT INTO blobs VALUES(?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET hash=excluded.hash, bytes=excluded.bytes,
+    entry_id=excluded.entry_id, cached_at=excluded.cached_at";
 
 /// The OS releases the advisory lock even when the process is killed. Keep its
 /// inode in place so successive openers contend for the same lock.
 struct Inner {
     db: Connection,
+    edits: store::Edits,
     replica: Replica,
     _lock: Option<fs::File>,
 }
@@ -78,7 +83,7 @@ impl Store {
         db.pragma_update(None, "synchronous", "FULL")?;
         let tx = db.transaction()?;
         if create {
-            tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(entries::SCHEMA)?;
             tx.execute(
                 "INSERT INTO metadata(singleton,local_id,server,remote_id) VALUES(1,?,?,?)",
                 params![replica.id().to_string(), server, remote],
@@ -95,12 +100,10 @@ impl Store {
                 "Replica belongs to another server or vault".into(),
             ));
         }
-        // Additive indexes also stay current when an older writer opens a
-        // v1 replica. Read-only inspection never needs to install them.
-        tx.execute_batch(entries::WATCH_INDEXES)?;
         tx.commit()?;
         Ok(Self(Rc::new(Inner {
             db,
+            edits: Default::default(),
             replica: replica.clone(),
             _lock: Some(lock),
         })))
@@ -114,9 +117,13 @@ impl Store {
         check_version(&db, SCHEMA_VERSION)?;
         Ok(Self(Rc::new(Inner {
             db,
+            edits: Default::default(),
             replica: replica.clone(),
             _lock: None,
         })))
+    }
+    pub(crate) fn edits(&self) -> &store::Edits {
+        &self.0.edits
     }
     pub(crate) fn app_data(&self) -> &crate::app_data::AppData {
         &self.0.replica.data
@@ -141,13 +148,19 @@ impl Store {
             })?)
     }
     pub fn progress(&self) -> Result<(store::Progress, bool)> {
-        Ok(self.db().query_row(
+        let (mut progress, pending): (_, bool) = self.db().query_row(
             "SELECT completed, total, EXISTS(SELECT 1 FROM entries WHERE pending_status IS NOT NULL) FROM metadata",
             [], |r| Ok((store::Progress {completed_entries:r.get(0)?,total_entries:r.get(1)?},r.get(2)?)),
-        )?)
+        )?;
+        progress.add(self.0.edits.progress());
+        Ok((progress, pending || !self.0.edits.is_empty()))
     }
-    pub(crate) fn reconcile_entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>> {
-        entries::scan(self.db())
+    pub(crate) fn reconcile_entries(&self) -> Result<Vec<sync_runtime::local::reconcile::Entry>> {
+        let mut rows = entries::scan(self.db())?;
+        self.0
+            .edits
+            .project(&mut rows, |r| &r.entry_id, |r| r.reconcile_state().into());
+        Ok(rows)
     }
     fn commit(&self, plan: Plan, blobs: &[Option<RemoteBlob<Vec<u8>>>]) -> Result<bool> {
         let tx = self.db().unchecked_transaction()?;
@@ -161,9 +174,13 @@ impl Store {
                     .optional()
             })
             .collect::<rusqlite::Result<_>>()?;
-        let Some(writes) = plan.decide(records, hashes)? else {
+        let Some((writes, changes)) = self.0.edits.decide(&plan, records, hashes)? else {
             return Ok(false);
         };
+        if writes.is_empty() {
+            self.0.edits.apply(changes);
+            return Ok(true);
+        }
         tx.execute(
             "UPDATE metadata SET completed=completed+?, total=total+?",
             params![
@@ -171,21 +188,19 @@ impl Store {
                 writes.progress.total_entries
             ],
         )?;
-        for (entry, mutation) in writes.retire_uploads {
-            tx.execute(
-                "DELETE FROM upload_parts WHERE entry=? AND mutation=?",
-                params![entry, mutation],
-            )?;
-        }
         for id in writes.remove {
             tx.execute("DELETE FROM entries WHERE id=?", [id])?;
         }
         entries::put(&tx, &writes.put)?;
         for index in writes.blobs {
             let b = store::remote_blob(blobs, index)?;
-            tx.execute("INSERT INTO blobs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,bytes=excluded.bytes,entry_id=excluded.entry_id,cached_at=excluded.cached_at",params![b.blob_id,b.hash,b.bytes,b.entry_id,b.cached_at])?;
+            tx.execute(
+                UPSERT_BLOB,
+                params![b.blob_id, b.hash, b.bytes, b.entry_id, b.cached_at],
+            )?;
         }
         tx.commit()?;
+        self.0.edits.apply(changes);
         Ok(true)
     }
 }
@@ -199,43 +214,7 @@ fn unsigned(row: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
 impl Tables for Store {
     type Error = Error;
     async fn read(&self, q: &[Lookup]) -> Result<Vec<Vec<Record>>> {
-        entries::lookups(self.db(), q)
-    }
-    async fn upload_part(&self, entry: &str, mutation: &str, part: &str) -> Result<Option<String>> {
-        Ok(self
-            .db()
-            .query_row(
-                "SELECT value FROM upload_parts WHERE entry=? AND mutation=? AND part=?",
-                params![entry, mutation, part],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
-    async fn write_upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: Option<&str>,
-        value: &str,
-    ) -> Result<bool> {
-        let changed = self
-            .db()
-            .execute(
-                "INSERT INTO upload_parts(entry,mutation,part,value)
-             SELECT ?1,?2,?3,?4 FROM entries WHERE id=?1 AND pending_mutation_id=?2
-             AND (SELECT value FROM upload_parts WHERE entry=?1 AND mutation=?2 AND part=?3) IS ?5
-             ON CONFLICT(entry,mutation,part) DO UPDATE SET value=excluded.value",
-                params![entry, mutation, part, value, expected],
-            )
-            .map_err(|error| {
-                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
-                    Error::JournalFull
-                } else {
-                    error.into()
-                }
-            })?;
-        Ok(changed == 1)
+        Ok(self.0.edits.read(q, entries::lookups(self.db(), q)?))
     }
     async fn transact(&self, plan: Plan) -> Result<bool> {
         self.commit(plan, &[])
@@ -329,7 +308,7 @@ impl PullStore for Store {
     }
 }
 
-impl sync_runtime::coordinator::Store for Store {
+impl sync_runtime::execution::coordinator::Store for Store {
     type Error = Error;
     async fn owner(&self, path: &str) -> Result<Option<String>> {
         store::entry_id_for_path(self, path.into()).await
@@ -344,7 +323,7 @@ impl sync_runtime::coordinator::Store for Store {
         matches!(e, Error::StaleLocal)
     }
 }
-impl sync_runtime::push::storage::Backend for Store {
+impl Backend for Store {
     fn invalid(s: &str) -> Error {
         Error::Local(s.into())
     }
@@ -390,7 +369,8 @@ impl Store {
             .optional()?)
     }
     pub fn cache(&self, id: &str, hash: &str, bytes: &[u8], entry: &str, time: f64) -> Result<()> {
-        self.db().execute("INSERT INTO blobs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,bytes=excluded.bytes,entry_id=excluded.entry_id,cached_at=excluded.cached_at",params![id,hash,bytes,entry,time])?;
+        self.db()
+            .execute(UPSERT_BLOB, params![id, hash, bytes, entry, time])?;
         Ok(())
     }
     pub fn journal_ids(&self) -> Result<Vec<String>> {

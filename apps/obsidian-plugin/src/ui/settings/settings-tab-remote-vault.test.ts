@@ -58,20 +58,24 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("only offers create, connect, sign out, and diagnostics before connection", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
+  it("shows only sync, subscription, authentication, and diagnostics after sign-in before connecting a vault", () => {
+    const ensureVaultSettings = vi.fn(async () => {});
+    openSettingsTab({ hasAuthenticatedSession: () => true, ensureVaultSettings });
+    expect(ensureVaultSettings).not.toHaveBeenCalled();
+    expect(getSettingNames()).toEqual([
+      t("sync.label"),
+      t("subscription.label"),
+      t("authentication"),
+      t("diagnostics.groupHeading"),
+      t("diagnostics.record"),
+      t("language.label"),
+    ]);
     expect(buttonTexts()).toEqual([
       t("vault.create"),
       t("vault.connect"),
       t("auth.signOut"),
       t("diagnostics.open"),
     ]);
-    expect(getSettingNames()).not.toContain(t("vault.manage"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(getSettingNames()).not.toContain(t("deleted.header"));
-    expect(getSettingNames()).not.toContain(t("fileSync.header"));
-    expect(getSettingNames()).not.toContain(t("subscription.label"));
-    expect(getSettingNames()).toContain(t("diagnostics.header"));
   });
 
   it("returns to create and connect after confirmed disconnection", async () => {
@@ -127,6 +131,7 @@ describe("SynchSettingTab remote vault settings", () => {
         t("authentication"),
         t("vault.remote"),
         t("vault.manage"),
+        t("vault.changePassword"),
         t("deleted.header"),
       ]),
     );
@@ -140,6 +145,9 @@ describe("SynchSettingTab remote vault settings", () => {
     const disconnectButton = findButton(t("sync.disconnect"));
     expect(signOutButton?.destructive).toBe(true);
     expect(disconnectButton?.destructive).toBe(true);
+    expect(buttonTexts()).toContain(t("vault.manageRemote"));
+    expect(buttonTexts()).toContain(t("vault.changePassword"));
+    expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
 
     const accountGroup = tab
       .getSettingDefinitions()
@@ -204,15 +212,39 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(disconnectRemoteVault).toHaveBeenCalledTimes(1);
   });
 
-  it("shows management, disconnect and deleted file controls after connection", () => {
-    openConnectedSettingsTab();
+  it("opens conflict and version history panes from settings and updates conflict count live", async () => {
+    let conflictCount = 2;
+    const openConflictPane = vi.fn(async () => {});
+    const openVersionHistoryPane = vi.fn(async () => {});
+    const tab = openConnectedSettingsTab({
+      getConflictCount: () => conflictCount,
+      openConflictPane,
+      openVersionHistoryPane,
+    });
 
-    expect(getSettingNames()).toContain(t("vault.manage"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(buttonTexts()).toContain(t("vault.manageRemote"));
-    expect(buttonTexts()).toContain(t("sync.disconnect"));
-    expect(getSettingNames()).toContain(t("deleted.header"));
-    expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
+    const conflictButton = findButton(t("conflict.openPane"));
+    expect(conflictButton?.buttonEl.classes).toContain("mod-cta");
+    await conflictButton?.click();
+    expect(openConflictPane).toHaveBeenCalledOnce();
+
+    await findButton(t("vault.openVersionHistory"))?.click();
+    expect(openVersionHistoryPane).toHaveBeenCalledOnce();
+
+    conflictCount = 0;
+    tab.handleUiEvent({ type: "conflict-count-changed" });
+    expect(conflictButton?.buttonEl.classes).not.toContain("mod-cta");
+  });
+
+  it("opens vault password rotation from settings for connected vaults", async () => {
+    const changeVaultPassword = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getOrganizationRole: () => "member",
+      changeVaultPassword,
+    });
+
+    expect(getSettingNames()).toContain(t("vault.changePassword"));
+    await findButton(t("vault.changePassword"))?.click();
+    expect(changeVaultPassword).toHaveBeenCalledOnce();
   });
 
   it("shows an empty deleted files modal", async () => {
@@ -451,21 +483,5 @@ describe("SynchSettingTab remote vault settings", () => {
 
     expect(getMarkdownRenderCalls()).toEqual([]);
     expect(getCreatedElementTexts()).toContain("previous content");
-  });
-
-  it("does not show vault configuration sync controls after sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true });
-
-    expect(getSettingNames()).not.toEqual(
-      expect.arrayContaining([
-        "Vault configuration sync",
-        "App settings",
-        "Appearance, themes, and snippets",
-        "Hotkeys",
-        "Core plugin list",
-        "Core plugin settings",
-        "Community plugin list",
-      ]),
-    );
   });
 });

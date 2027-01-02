@@ -5,43 +5,10 @@ use super::*;
 use crate::VAULT_KEY_VERSION;
 use sync_vault_store::{PushWrite, StateInput, StateRow};
 
-// Confirm the vault binding even during planning, before a block is sent.
-async fn editable<E: Events>(io: &E, state: &StateRow) -> Result<bool, E::Error> {
-    if !state.editable_v3(VAULT_KEY_VERSION) {
-        return Ok(false);
-    }
-    if state
-        .dirty
-        .as_ref()
-        .is_some_and(|edit| edit.upload_attempt().is_some())
-    {
-        return Ok(io
-            .upload_vault()
-            .await?
-            .is_some_and(|vault| state.matches_upload(vault)));
-    }
-    Ok(true)
-}
-
-async fn retire<E: Events>(io: &E, draft: &StateRow) -> Result<Option<PushWrite>, E::Error> {
-    if !draft.sending() {
-        return Ok(editable(io, draft)
-            .await?
-            .then(|| PushWrite::retire_draft(draft.clone())));
-    }
-    let Some(vault) = io.upload_vault().await? else {
-        return Ok(None);
-    };
-    if !draft.matches_upload(vault) {
-        return Ok(None);
-    }
-    // Sending has not issued a commit. Check an editable projection,
-    // but compare the original attempt when retiring and scheduling DELETE.
-    let mut reopened = draft.clone();
-    reopened.dirty.as_mut().unwrap().reopen();
-    Ok(reopened
+fn retire(draft: &StateRow) -> Option<PushWrite> {
+    draft
         .editable_v3(VAULT_KEY_VERSION)
-        .then(|| PushWrite::retire_sending(draft.clone(), vault)))
+        .then(|| PushWrite::retire_draft(draft.clone()))
 }
 
 fn occupying(previous: &StateRow, path: &str, owners: &read::PathOwners) -> bool {
@@ -141,7 +108,7 @@ pub(super) async fn over_claim<E: Events>(
     };
     if published.local.as_ref() != Some(source)
         || !published.remote_matches_live_v3_base()
-        || !editable(io, published).await?
+        || !published.editable_v3(VAULT_KEY_VERSION)
     {
         return Ok(Recording::Rescan);
     }
@@ -175,7 +142,7 @@ pub(super) async fn over_claim<E: Events>(
         && previous
             .dirty
             .as_ref()
-            .is_some_and(|p| p.queued_block() && p.upload_attempt().is_none() && !p.displacing())
+            .is_some_and(|p| p.queued_block() && !p.displacing())
         && previous.merge_output().is_none()
         && previous.editable_v3(VAULT_KEY_VERSION)
     {
@@ -197,7 +164,7 @@ pub(super) async fn over_claim<E: Events>(
         {
             return Ok(Recording::Rescan);
         }
-        let Some(retirement) = retire(io, previous).await? else {
+        let Some(retirement) = retire(previous) else {
             return Ok(Recording::Rescan);
         };
         retirement
@@ -264,7 +231,7 @@ pub(super) async fn after_scan<E: Events>(
     if claims.visible.as_deref() != Some(&draft.entry_id) || claims.remote.is_some() {
         return Ok(None);
     }
-    let Some(retirement) = retire(io, created).await? else {
+    let Some(retirement) = retire(created) else {
         return Ok(None);
     };
     transfer(io, published, path, event, retirement)

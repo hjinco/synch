@@ -431,13 +431,7 @@ fn terminal_closes_reject_open_and_pending_requests_with_the_same_fault() {
         assert_eq!(opening.now_or_never(), Some(Err(fault.clone())));
         assert_eq!(*trace.events.borrow(), ["detach", "disconnect"]);
 
-        let (channel, trace) = setup();
-        trace.immediate.set(true);
-        assert_eq!(
-            channel.open(async { Ok(None) }, Value::Null).now_or_never(),
-            Some(Ok(()))
-        );
-        trace.immediate.set(false);
+        let (channel, trace) = opened();
         let mut pending = pin!(channel.request(Request::States, Value::Null));
         assert!(pending.as_mut().now_or_never().is_none());
         trace.events.borrow_mut().clear();
@@ -522,14 +516,7 @@ fn paired_access_closes_preserve_the_original_error_for_waiting_transfers() {
         (1013, "shared sync paused", "sharing_suspended"),
         (4409, "replaced", "local_vault_replaced"),
     ] {
-        let (channel, trace) = setup();
-        trace.immediate.set(true);
-        channel
-            .open(async { Ok(None) }, Value::Null)
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-        trace.events.borrow_mut().clear();
+        let (channel, trace) = opened();
         let body = serde_json::json!({"code":server_code,"message":"server detail"});
         channel
             .receive("session_error", None, &body, || body.clone())

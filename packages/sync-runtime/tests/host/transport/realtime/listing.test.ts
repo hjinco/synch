@@ -8,7 +8,7 @@ it("routes reversed history replies on the live socket and keeps vault paths off
   for (const name of ["a", "b"]) {
     await store.upsertEntry(syncedEntry({ ...testFile(name), revision: 3, hash: "hash" }));
   }
-  await runtime.startAutoSync();
+  await runtime.startTransfers();
   const pages = ["a", "b"].map(name => runtime.listEntryVersionsForPath(testFile(name).path, null, 1));
   const socket = sockets[0]!;
   await waitForSentMessage(socket, 2);
@@ -49,12 +49,12 @@ it("opens and closes an isolated socket for deleted history", async ({ store }) 
   await expect(page).resolves.toEqual({ entries: [{ ...entry, path }], hasMore: true, nextBefore });
   expect(socket.closed).toBe(true);
   runtime.notifyLocalChange();
-  expect(runtime.hasInFlightSyncWork()).toBe(false);
+  expect(runtime.hasInFlightSync()).toBe(false);
 });
 
 it("pulls a delta page over the live socket", async ({ store }) => {
   const { runtime, sockets } = await wireRuntime(store);
-  await runtime.startAutoSync();
+  await runtime.startTransfers();
   const socket = sockets[0]!;
   socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
   const pull = runtime.drain();
@@ -75,7 +75,7 @@ it("rejects an overflowing blob size before advancing the cursor", async ({ stor
   const { runtime, sockets } = await wireRuntime(store, {
     onSyncError: error => { errors.push(error); },
   });
-  await runtime.startAutoSync();
+  await runtime.startTransfers();
   const socket = sockets[0]!;
   socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
   const pull = runtime.drain();

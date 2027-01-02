@@ -1,10 +1,10 @@
 use super::{AbortController, Run, Signal, Socket, SyncRuntime};
 use js_sys::Promise;
 use std::rc::Rc;
+use sync_protocol::realtime::Request as SocketRequest;
 use sync_runtime::{
-    application::AuxiliaryHost,
-    realtime::Request as SocketRequest,
-    scheduler::connection::{self, Events},
+    driver::connection::{self, Events},
+    transfer::AuxiliaryHost,
 };
 use wasm_bindgen::prelude::*;
 #[cfg(feature = "test-support")]

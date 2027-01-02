@@ -1,13 +1,11 @@
 use super::*;
-use crate::{
-    mutation::{self, Edit, Writer},
-    rules,
-};
+use crate::execution::mutation::{self, Edit, Writer};
 pub use sync_core::planner::recovery::install::Repair;
 use sync_core::planner::{
     Planner,
     recovery::{install::RepairAction, merge::Preserve},
 };
+use sync_rules as rules;
 use sync_vault_store::{Row, Update};
 
 #[allow(async_fn_in_trait)]

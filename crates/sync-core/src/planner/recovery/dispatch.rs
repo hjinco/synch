@@ -3,7 +3,7 @@
 use super::Planner;
 use crate::planner::state::{Pending, Publication};
 use crate::publication::Phase;
-use crate::publication::{BeforeRefresh, Proof, Work, recovery::Journal};
+use crate::publication::{BeforeRefresh, Proof, Work};
 use alloc::string::String;
 
 /// The old request and the authenticated newer head can have different
@@ -52,7 +52,11 @@ impl Pending<'_> {
         }
         let path = head.path.ok_or("Missing pending path")?;
         Ok(
-            match phase.before_refresh(head.direct, head.same_envelope) {
+            match if self.proof == Proof::Transfer && phase != Phase::Queued {
+                Some(BeforeRefresh::Reopen)
+            } else {
+                phase.before_refresh(head.direct, head.same_envelope)
+            } {
                 Some(before) => Decision::Refresh {
                     entry,
                     path: path.into(),
@@ -67,27 +71,18 @@ impl Pending<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
     Reopen,
-    Cancel,
-    Lookup { cancel: bool },
+    Lookup,
     Defer,
 }
 
 impl Planner {
-    /// A pre-phase dispatch may have reached commit. Metadata has no staged
-    /// bytes. For an unmarked transfer we cannot safely attempt publication
-    /// while another entry owns the name, even inside receipt retention.
-    pub fn claim(work: Work, journal: Journal, retained: impl FnOnce() -> bool) -> Claim {
-        let cancel = match (work, journal) {
-            (Work::Seal | Work::VerifyMetadata, Journal::Unmarked) => return Claim::Reopen,
-            (Work::Resume(_), Journal::Sending) => return Claim::Cancel,
-            (Work::Resolve(_, Proof::Metadata), Journal::Unmarked) => false,
-            (Work::Resolve(_, Proof::Transfer), Journal::Committing) => true,
-            _ => return Claim::Defer,
-        };
-        if retained() {
-            Claim::Lookup { cancel }
-        } else {
-            Claim::Defer
+    pub fn claim<M>(work: Work<M>, retained: impl FnOnce() -> bool) -> Claim {
+        match work {
+            // A competing entry owns the name. The upload needs a new
+            // destination before publication, even if its body is sealed.
+            Work::Seal | Work::ReplayUpload(_) | Work::VerifyMetadata => Claim::Reopen,
+            Work::ReplayMetadata(_) if retained() => Claim::Lookup,
+            Work::ReplayMetadata(_) => Claim::Defer,
         }
     }
 }
@@ -96,7 +91,7 @@ impl Planner {
 pub enum Receipt {
     Accepted,
     Moved,
-    Rejected,
+    Reopen,
     Deferred,
 }
 
@@ -110,14 +105,12 @@ pub enum Resume {
 }
 
 impl BeforeRefresh {
-    /// A plain refresh must not manufacture a rejection. Only reopen a
-    /// possibly accepted request after a definitive, authenticated rejection.
+    /// Reopen rejected requests and unconfirmed uploads without retained evidence as local edits.
+    /// A plain refresh alone cannot establish either outcome.
     pub fn resume(self, receipt: Option<Receipt>) -> Resume {
         match (self, receipt) {
             (Self::Queued, None) => Resume::Refresh,
-            (Self::Reopen, None) | (Self::RecoverReceipt, Some(Receipt::Rejected)) => {
-                Resume::Reopen
-            }
+            (Self::Reopen, None) | (Self::RecoverReceipt, Some(Receipt::Reopen)) => Resume::Reopen,
             (Self::RecoverReceipt, Some(Receipt::Accepted)) => Resume::Accepted,
             (Self::RecoverReceipt, Some(Receipt::Moved)) => Resume::Rescan,
             _ => Resume::Defer,

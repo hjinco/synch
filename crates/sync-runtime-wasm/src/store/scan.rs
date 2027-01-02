@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use sync_runtime::reconcile::{Entries, Entry};
+use sync_runtime::local::reconcile::{Entries, Entry};
 use sync_vault_store::{self as store, Record, ScanFields};
 use wasm_bindgen::prelude::*;
 
@@ -187,7 +187,11 @@ impl ScanCache {
 }
 
 #[derive(Default)]
-pub(crate) struct IndexCache(Cell<Option<(Entries, Vec<Page>)>>);
+pub(crate) struct IndexCache {
+    pub(crate) uploads: crate::local::observed::Uploads,
+    pages: Cell<Option<(Entries, Vec<Page>)>>,
+    pub(crate) poll: RefCell<Option<crate::local::scan::PollSnapshot>>,
+}
 
 struct Page {
     key: JsString,
@@ -270,7 +274,7 @@ impl IndexCache {
         budget: &crate::memory::ByteBudget,
     ) -> Result<Entries, JsValue> {
         let (rows, pages) = self
-            .0
+            .pages
             .take()
             .and_then(|(rows, pages)| Rc::try_unwrap(rows).ok().map(|rows| (rows, pages)))
             .unwrap_or_default();
@@ -284,9 +288,15 @@ impl IndexCache {
         let index = tables
             .pages(ScanFields::Reconcile, index, Index::append)
             .await?;
-        let rows = Rc::new(index.rows);
+        let edits = tables.edits();
+        let mut rows = index.rows;
+        if !edits.is_empty() {
+            edits.project(&mut rows, |r| &r.entry_id, |r| r.reconcile_state().into());
+            return Ok(Rc::new(rows));
+        }
+        let rows = Rc::new(rows);
         if index.remaining > 0 && !rows.is_empty() && index.next == index.pages.len() {
-            self.0.set(Some((rows.clone(), index.pages)));
+            self.pages.set(Some((rows.clone(), index.pages)));
         }
         Ok(rows)
     }

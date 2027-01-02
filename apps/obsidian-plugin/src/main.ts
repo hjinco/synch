@@ -1,5 +1,9 @@
 import { initializeSyncRuntime } from "@synch/sync-runtime";
 import {
+  isPortableVaultPath, isReservedSyncPath, isSyncableVaultPath, normalizeVaultPath,
+  validateGlobPattern, vaultPathAliasKey,
+} from "@synch/sync-runtime/rules";
+import {
   Notice,
   Platform,
   Plugin,
@@ -8,10 +12,13 @@ import {
   type SettingDefinitionItem,
   setIcon,
   TFile,
+  TFolder,
   type TAbstractFile,
 } from "obsidian";
 
 import { t } from "./i18n";
+import { ObsidianSyncDiagnostics } from "./adapters/sync-diagnostics";
+import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
 import { SynchBlockedFileDecorator } from "./ui/blocked-files/blocked-file-decorator";
 import { SynchOpenFilePresence } from "./ui/presence/open-file-presence";
@@ -27,39 +34,70 @@ import {
   SYNCH_CONFLICT_VIEW_TYPE,
   SynchConflictView,
 } from "./ui/conflicts/conflict-view";
+import { registerConflictFileActions } from "./ui/conflicts/conflict-file-actions";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
+import { findCoveringParent } from "./ui/settings/modals";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
+function hasHiddenPathSegment(path: string): boolean {
+  return path.split("/").some((segment) => segment.startsWith("."));
+}
 
-// The normal settings and diagnostic formatters both depend on WebAssembly.
+// Keep access to the recording switch even if WebAssembly cannot start.
 class StartupFailureTab extends PluginSettingTab {
+  constructor(plugin: Plugin, private readonly openLogs: () => void) {
+    super(plugin.app, plugin);
+  }
+
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       { name: t("sync.label"), desc: t("sync.runtimeUnavailable") },
+      {
+        name: t("diagnostics.header"),
+        render: setting => { setting.addButton(button => button.setButtonText(t("diagnostics.open")).onClick(this.openLogs)); },
+      },
     ];
   }
 }
 
 export default class SynchPlugin extends Plugin {
+  private refreshCommands?: () => void;
+  private refreshAccountCommands?: () => void;
   private controller: SynchPluginController | null = null;
   private startupSyncNotice: Notice | null = null;
   private waitingForStartupTransfer = false;
   private blockedFileDecorator: SynchBlockedFileDecorator | null = null;
   private openFilePresence: SynchOpenFilePresence | null = null;
-  private mobileStatusIndicator: SynchMobileStatusIndicator | null = null;
+  private mobileStatusIndicator?: SynchMobileStatusIndicator;
   private statusBar: SynchStatusBar | null = null;
   private settingsTab: SynchSettingTab | null = null;
 
+  private showStartupFailure(diagnostics: ObsidianSyncDiagnostics) {
+    this.register(() => { void diagnostics.close(); });
+    const open = () => new SyncLogsModal(this.app, diagnostics, enabled => {
+      if (!diagnostics.setRecording(enabled)) {
+        new Notice(enabled ? t("diagnostics.enableFailed") : t("diagnostics.disableFailed"));
+      }
+    }).open();
+    this.addCommand({ id: "open-sync-logs", name: t("diagnostics.openCommand"), callback: open });
+    this.addSettingTab(new StartupFailureTab(this, open));
+    new Notice(t("sync.runtimeUnavailable"), 10_000);
+  }
+
   async onload(): Promise<void> {
+    const diagnostics = new ObsidianSyncDiagnostics(this);
+    diagnostics.initialize();
     try {
       initializeSyncRuntime();
     } catch {
-      this.addSettingTab(new StartupFailureTab(this.app, this));
-      new Notice(t("sync.runtimeUnavailable"), 10_000);
+      diagnostics.engineReady(false);
+      this.showStartupFailure(diagnostics);
       return;
     }
 
+    diagnostics.engineReady(true);
     const controller = new SynchPluginController({
+      diagnostics,
       plugin: this,
       refreshUi: () => {
         this.refreshUi();
@@ -86,7 +124,14 @@ export default class SynchPlugin extends Plugin {
       if (this.controller === controller) controller.registerVaultEvents();
       resolve();
     }));
-    await controller.initialize(layoutReady);
+    try {
+      await controller.initialize(layoutReady);
+    } catch {
+      if (this.controller !== controller) return;
+      this.controller = null;
+      this.showStartupFailure(diagnostics);
+      return;
+    }
     if (this.controller !== controller) return;
 
     // Record connectivity changes even while the layout and authentication are pending.
@@ -110,7 +155,6 @@ export default class SynchPlugin extends Plugin {
 
     if (Platform.isMobile) {
       this.mobileStatusIndicator = new SynchMobileStatusIndicator(this, controller);
-      this.mobileStatusIndicator.initialize();
     } else {
       this.statusBar = new SynchStatusBar(this, controller);
       this.statusBar.initialize();
@@ -122,8 +166,9 @@ export default class SynchPlugin extends Plugin {
 
     this.settingsTab = new SynchSettingTab(this.app, this, controller);
     this.addSettingTab(this.settingsTab);
-    registerSynchCommands(this, controller);
+    this.refreshCommands = registerSynchCommands(this, controller, this.mobileStatusIndicator);
     this.registerVersionHistoryMenus(controller);
+    this.registerFileMenu(controller);
     this.registerQuitGrace(controller);
 
     this.refreshUi();
@@ -131,6 +176,7 @@ export default class SynchPlugin extends Plugin {
     void layoutReady.then(() => {
       if (this.controller !== controller) return;
       this.registerConflictViewEvents(controller);
+      registerConflictFileActions(this, controller);
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
       void this.blockedFileDecorator?.refresh();
@@ -148,7 +194,7 @@ export default class SynchPlugin extends Plugin {
   private async startSync(controller: SynchPluginController): Promise<void> {
     try {
       if (!await controller.waitForStartup()) return;
-      registerSynchAccountCommands(this, controller);
+      this.refreshAccountCommands = registerSynchAccountCommands(this, controller);
       this.registerConnectivityEvents(controller);
       await controller.startInitialSync();
       // Realtime startup can return while the opening remote pull is still running.
@@ -197,6 +243,48 @@ export default class SynchPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, _editor, info) => {
         addMenuItem(menu, info.file);
+      }),
+    );
+  }
+
+  private registerFileMenu(controller: SynchPluginController): void {
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        const configDir = this.app.vault.configDir;
+        const normalizedPath = normalizeVaultPath(file.path);
+        if (normalizedPath !== file.path || !isPortableVaultPath(normalizedPath) ||
+            isReservedSyncPath(vaultPathAliasKey(normalizedPath), vaultPathAliasKey(configDir))) {
+          return;
+        }
+
+        const fileRules = controller.getSyncFileRules();
+
+        const addAction = (key: "excludedFolders" | "excludedPatterns", value: string) => {
+          const exclude = !fileRules[key].includes(value);
+          menu.addItem(item => item
+            .setTitle(exclude ? t("fileMenu.exclude") : t("fileMenu.include"))
+            .setIcon(exclude ? "eye-off" : "check-circle")
+            .onClick(async () => {
+              if (!await controller.setMenuExclusion(key, value, exclude)) return;
+              new Notice(exclude
+                ? t("fileMenu.excludedNotice", { path: normalizedPath })
+                : t("fileMenu.includedNotice", { path: normalizedPath }));
+              this.refreshUi();
+            }));
+        };
+
+        if (file instanceof TFolder) {
+          if (hasHiddenPathSegment(normalizedPath) ||
+              findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null) return;
+          addAction("excludedFolders", normalizedPath);
+        } else if (file instanceof TFile) {
+          const pattern = normalizedPath.includes("/") ? normalizedPath : `/${normalizedPath}`;
+          if (validateGlobPattern(pattern) !== null) return;
+          // Removing this one rule must actually make the file eligible.
+          const excludedPatterns = fileRules.excludedPatterns.filter(value => value !== pattern);
+          if (!isSyncableVaultPath(normalizedPath, { ...fileRules, excludedPatterns }, configDir)) return;
+          addAction("excludedPatterns", pattern);
+        }
       }),
     );
   }
@@ -261,6 +349,7 @@ export default class SynchPlugin extends Plugin {
    * the vault once per file.
    */
   private registerConflictViewEvents(controller: SynchPluginController): void {
+    controller.refreshConflictCount();
     const refresh = (file: TAbstractFile, oldPath?: string) => {
       controller.refreshConflictViews(file instanceof TFile
         ? [file.path, ...(oldPath ? [oldPath] : [])]
@@ -287,8 +376,17 @@ export default class SynchPlugin extends Plugin {
   }
 
   private handleUiEvent(event: SynchUiEvent): void {
+    if (event.type === "language-changed") {
+      this.refreshCommands?.();
+      this.refreshAccountCommands?.();
+      return;
+    }
     this.settingsTab?.handleUiEvent(event);
-    if (event.type === "sync-status-changed" || event.type === "storage-status-changed") {
+    if (
+      event.type === "sync-status-changed" ||
+      event.type === "storage-status-changed" ||
+      event.type === "conflict-count-changed"
+    ) {
       this.refreshStatusIndicators();
     }
     if (event.type === "blocked-file-changed") {

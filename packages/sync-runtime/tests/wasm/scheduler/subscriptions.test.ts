@@ -12,7 +12,7 @@ it("forwards policy and presence callbacks and resets host state on disconnect",
     onPresenceSessionReset: reset,
   });
   runtime.setStorageStatusWatching(true);
-  await runtime.startAutoSync();
+  await runtime.startTransfers();
   expect(storage).toHaveBeenLastCalledWith({ storageUsedBytes: 0, storageLimitBytes: 100_000_000 });
 
   const peer = sync.callbacks[0]!;
@@ -37,7 +37,7 @@ it("forwards the original JS subscription error and restores the watch on reconn
   });
   const runtime = await sync.create({ realtimeClient, onError });
   runtime.setPresenceWatch([]);
-  await runtime.startAutoSync();
+  await runtime.startTransfers();
   expect(onError).toHaveBeenCalledExactlyOnceWith(error);
   runtime.setPresenceWatch(["note"]);
   await vi.advanceTimersToNextTimerAsync();

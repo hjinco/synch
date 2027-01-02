@@ -14,6 +14,7 @@ use crate::{
     Action, Binding, Effect, Entry, EntryId, Error as CoreError, Event, Head, Outcome, PathId,
     Token,
 };
+pub use admission::Bid;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,

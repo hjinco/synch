@@ -161,6 +161,73 @@ describe("attachment replacement", () => {
     expect(t.app.loadLocalStorage(key)).toBeNull();
   });
 
+  it("defers rollback if the captured original grows beyond both admitted files", async () => {
+    const t = await setup();
+    const grown = new Uint8Array(incoming.length + 1).fill(9);
+    const rename = t.storage.rename.bind(t.storage);
+    vi.spyOn(t.storage, "rename").mockImplementation(async (from, to) => {
+      await rename(from, to);
+      if (to === t.source) await t.host.writeBinary(to, grown);
+    });
+    const read = vi.spyOn(t.storage, "readBinary");
+    await expect(t.host.replaceAttachment(t.id, path, t.expected, t.target, incoming, original.length))
+      .rejects.toThrow("File changed");
+    expect(read).not.toHaveBeenCalledWith(t.source);
+    expect(await t.host.interruptedWriteSize()).toBe(grown.length);
+    await t.host.recoverInterruptedWrites(grown.length);
+    expect(await t.host.readBytes(path)).toEqual(grown);
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+  });
+
+  it("keeps an oversized stage from a previous target for separately priced recovery", async () => {
+    const t = await setup();
+    const grown = new Uint8Array(incoming.length + 1).fill(9);
+    await t.host.writeBinary(t.stage, grown);
+    t.app.saveLocalStorage(key, [{
+      id: t.id, path, expected: t.expected, target: await hashBytes(grown), phase: "staging", started: 1000,
+    }]);
+    const read = vi.spyOn(t.storage, "readBinary");
+    await expect(t.host.replaceAttachment(t.id, path, t.expected, t.target, incoming, original.length))
+      .rejects.toThrow("File changed");
+    expect(read).not.toHaveBeenCalledWith(t.stage);
+    expect(await t.host.interruptedWriteSize()).toBe(grown.length);
+    await t.host.recoverInterruptedWrites(grown.length);
+    expect(await t.host.readBytes(path)).toEqual(original);
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+  });
+
+  it("prices a staging retry independently of a larger unrelated live edit", async () => {
+    const t = await setup();
+    await t.host.writeBinary(t.stage, incoming);
+    await t.host.writeBinary(path, new Uint8Array(1024));
+    t.app.saveLocalStorage(key, [{
+      id: t.id, path, expected: t.expected, target: t.target, phase: "staging", started: 1000,
+    }]);
+    expect(await t.host.interruptedWriteSize()).toBe(incoming.length);
+    const read = vi.spyOn(t.storage, "readBinary");
+    await t.host.recoverInterruptedWrites(incoming.length);
+    expect(read).not.toHaveBeenCalledWith(path);
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+  });
+
+  it("isolates an oversized partial stage when a new target supersedes it", async () => {
+    const t = await setup();
+    const partial = new Uint8Array(incoming.length + 1).fill(9);
+    await t.host.writeBinary(t.stage, partial);
+    t.app.saveLocalStorage(key, [{
+      id: t.id, path, expected: t.expected, target: await hashBytes(new Uint8Array(10)), phase: "staging", started: 1000,
+    }]);
+    await t.host.recoverInterruptedWrites(partial.length);
+    const read = vi.spyOn(t.storage, "readBinary");
+    const next = crypto.randomUUID();
+    expect(await t.host.replaceAttachment(next, path, t.expected, t.target, incoming, original.length)).toBe(true);
+    await t.host.finishReplacement(next);
+    expect(read).not.toHaveBeenCalledWith(t.stage);
+    expect(await t.host.readBytes(t.stage)).toEqual(partial);
+    expect(await t.host.readBytes(path)).toEqual(incoming);
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+  });
+
   it("keeps a larger save to a captured file for recovery without reading it past the cleanup grant", async () => {
     const t = await setup();
     expect(await t.replace()).toBe(true);
@@ -329,6 +396,24 @@ describe("attachment replacement", () => {
     expect(await t.host.readBytes(path)).toEqual(original);
     expect(await t.copies()).toEqual([original.slice(0, 1)]);
     expect((await t.storage.list(ROOT)).files).toEqual([]);
+  });
+
+  it("reuses the verified download for immediate rollback of a partial publication", async () => {
+    const t = await setup();
+    const copy = t.storage.copy.bind(t.storage);
+    const read = vi.spyOn(t.storage, "readBinary");
+    vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
+      if (from !== t.stage) return copy(from, to);
+      read.mockClear();
+      await t.host.writeBinary(to, incoming.slice(0, 2));
+      throw new Error("interrupted");
+    });
+    await expect(t.host.replaceAttachment(t.id, path, t.expected, t.target, incoming, original.length))
+      .rejects.toThrow("interrupted");
+    // Verify the stage once before comparison and once before removal.
+    expect(read.mock.calls.filter(([name]) => name === t.stage)).toHaveLength(2);
+    expect(await t.host.readBytes(path)).toEqual(original);
+    expect(await t.copies()).toEqual([incoming.slice(0, 2)]);
   });
 
   it("restores the original when publication and rollback both leave partial files", async () => {

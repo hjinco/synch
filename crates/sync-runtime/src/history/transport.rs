@@ -19,7 +19,7 @@ pub trait Transport: Errors {
         ))
     }
     type Value;
-    fn protocol(&self) -> Result<crate::realtime::SyncProtocol, Self::Error>;
+    fn protocol(&self) -> Result<sync_protocol::realtime::SyncProtocol, Self::Error>;
     async fn request(
         &self,
         kind: Request,

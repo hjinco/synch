@@ -10,10 +10,21 @@ import {
 } from "@synch/sync-transport/http";
 
 export type SharingRole = "owner" | "admin" | "member";
+export interface SharingOrganizationPlan {
+  id: string;
+  name: string;
+  limits: {
+    syncedVaults: number;
+    storageLimitBytes: number;
+    versionHistoryRetentionDays?: number;
+  };
+}
 export interface SharingOrganizationSummary {
   id: string;
   name: string;
   role: SharingRole;
+  billingUrl?: string | null;
+  plan?: SharingOrganizationPlan;
 }
 
 /** Only the collection endpoint can establish that a server predates sharing. */

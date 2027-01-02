@@ -17,6 +17,8 @@ export interface RemoteVaultRecord {
   name: string;
   activeKeyVersion: number;
   createdAt: string;
+  storageUsedBytes?: number;
+  storageLimitBytes?: number;
 }
 
 export interface RemoteVaultKeyWrapperRecord extends RemoteVaultKeyWrapper {

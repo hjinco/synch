@@ -8,6 +8,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import type { PluginDataStoreLike } from "../adapters/plugin-data";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
+import { normalizeSynchLanguagePreference, type SynchLanguagePreference } from "../i18n";
 import {
   DEFAULT_SYNCH_PLUGIN_SETTINGS,
   normalizeSynchPluginSettings,
@@ -15,6 +16,8 @@ import {
   type SynchPluginSettings,
   SYNCH_SETTINGS_KEY,
 } from "./schema";
+
+export type FileRuleUpdate = Partial<SyncFileRules> | ((current: SyncFileRules) => Partial<SyncFileRules>);
 
 export class SynchSettingsStore {
   private saves = Promise.resolve();
@@ -74,13 +77,16 @@ export class SynchSettingsStore {
   }
 
   updateFileRules(
-    changes: Partial<SyncFileRules>,
+    changes: FileRuleUpdate,
     configDir = "",
     onChange?: () => void,
   ): Promise<boolean> {
     return this.update(
       "fileRules",
-      (current) => normalizeSyncFileRules({ ...current, ...changes }, configDir),
+      (current) => {
+        const patch = typeof changes === "function" ? changes(current) : changes;
+        return normalizeSyncFileRules({ ...current, ...patch }, configDir);
+      },
       onChange,
     );
   }
@@ -100,5 +106,9 @@ export class SynchSettingsStore {
 
   updateSyncIntervalMs(value: number): Promise<boolean> {
     return this.update("syncIntervalMs", () => normalizeSyncIntervalMs(value));
+  }
+
+  updateLanguage(value: SynchLanguagePreference): Promise<boolean> {
+    return this.update("language", () => normalizeSynchLanguagePreference(value));
   }
 }

@@ -1,14 +1,15 @@
 use super::*;
-use crate::blob::{self, Fetch};
-use crate::{realtime::ReadSource, scheduler::StoreWatch};
+use crate::driver::StoreWatch;
+use sync_content::blob::{self, Fetch};
 use sync_content::ports;
 use sync_platform::Bytes;
+use sync_protocol::realtime::ReadSource;
 
 #[allow(async_fn_in_trait)]
 pub trait PreviewHost: Reader {
     async fn retained(
         &self,
-        _remote: crate::transport::v3::Remote,
+        _remote: sync_protocol::transport::v3::Remote,
     ) -> Result<
         (
             String,
@@ -27,7 +28,7 @@ pub trait PreviewHost: Reader {
         store: StoreWatch,
         source: ReadSource,
         expected: Option<u64>,
-    ) -> Result<(Self::Fetch, crate::memory::Hold), Self::Error>;
+    ) -> Result<(Self::Fetch, sync_resources::memory::Hold), Self::Error>;
     fn text(
         &self,
         bytes: &<Self::Fetch as ports::Hash>::Bytes,

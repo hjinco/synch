@@ -20,15 +20,27 @@ import {
   MIN_PENDING_CREATED_AT,
   PROGRESS_SNAPSHOT_VERSION,
   SyncDexieDatabase,
+  DELETE_PATH_INDEX,
   indexEntry,
+  readEntry,
   syncStoreDbName,
 } from "./database";
-import { invalidatePages, pageRanges, scanPages, visitEntries } from "./scan-pages";
+import { invalidatePages, scanPages, visitEntries } from "./scan-pages";
 import { openPlanScratch } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
 
-type OwnerLookup = Extract<EntryLookup, { id: string } | { localPath: string } | { remotePath: string }>;
+type IdLookup = Extract<EntryLookup, { id: string }>;
+type PathLookup = Extract<EntryLookup, { localPath: string } | { remotePath: string }>;
+type OwnerLookup = IdLookup | PathLookup;
+
+function isIdLookup(lookup: EntryLookup): lookup is IdLookup {
+  return lookup !== "all" && "id" in lookup;
+}
+
+function isPathLookup(lookup: EntryLookup): lookup is PathLookup {
+  return lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup);
+}
 
 function one(row: EntryRecord | undefined): EntryRecord[] {
   return row ? [row] : [];
@@ -41,6 +53,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   constructor(private readonly localVaultId: string) {
     super();
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
+    this.db.entries.hook("reading", readEntry);
   }
 
   openPlanScratch() {
@@ -74,13 +87,13 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     },
     list: () => this.db.deferredFiles.toArray(),
     put: async (files, preserveSource) => {
-      const { entries, blobs, metadata, deferredFiles, uploadParts, scanPages } = this.db;
+      const { entries, blobs, metadata, deferredFiles, scanPages } = this.db;
       if (preserveSource) {
         await deferredFiles.bulkPut(files);
         return;
       }
       // The entry transaction below joins this one.
-      await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, uploadParts, scanPages], async () => {
+      await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, scanPages], async () => {
         await this.deferEntries(files);
         await deferredFiles.bulkPut(files);
       });
@@ -125,14 +138,12 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   }
 
   async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
-    if (lookups.length > 1 && lookups.every(lookup => lookup !== "all" && "id" in lookup)) {
+    if (lookups.length > 1 && lookups.every(isIdLookup)) {
       // bulkGet preserves input order, duplicate keys and holes in one snapshot.
       const rows = await this.db.entries.bulkGet(lookups.map(lookup => lookup.id));
       return rows.map(one);
     }
-    if (lookups.length > 2 && lookups.every(lookup =>
-      lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup)
-    )) {
+    if (lookups.length > 2 && lookups.every(isPathLookup)) {
       // Resolve both unique indexes in one snapshot. IndexedDB returns keys
       // in index order, while Rust expects one group per lookup in input order.
       const { entries } = this.db;
@@ -153,9 +164,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         return row ? [row] : [];
       });
     }
-    if (lookups.length > 1 && lookups.every(lookup =>
-      lookup !== "all" && ("id" in lookup || "localPath" in lookup || "remotePath" in lookup)
-    )) {
+    if (lookups.length > 1 && lookups.every(lookup => isIdLookup(lookup) || isPathLookup(lookup))) {
       return this.db.transaction("r", this.db.entries, () => this.readOwners(lookups));
     }
     const found: EntryRecord[][] = [];
@@ -182,49 +191,19 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     return counts;
   }
 
-  async readUploadPart(entryId: string, mutation: string, part: string) {
-    return (await this.db.uploadParts.get([entryId, mutation, part]))?.value ?? null;
-  }
-
-  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
-    const { entries, uploadParts } = this.db;
-    return this.db.transaction("rw", entries, uploadParts, async () => {
-      if ((await entries.get(entryId))?.pendingMutationId !== mutation ||
-          await this.readUploadPart(entryId, mutation, part) !== expected) return false;
-      await uploadParts.put({ entryId, mutation, part, value });
-      return true;
-    });
-  }
-
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
-    const { entries: table, blobs: contents, metadata, uploadParts, scanPages } = this.db;
-    return await this.db.transaction("rw", [table, contents, metadata, uploadParts, scanPages], async () => {
-      const [entries, blobs, ranges] = await Promise.all([
+    const { entries: table, blobs: contents, metadata, scanPages } = this.db;
+    return await this.db.transaction("rw", [table, contents, metadata, scanPages], async () => {
+      const [entries, blobs] = await Promise.all([
         this.readEntries(reads.entries), reads.blobs.length ? contents.bulkGet(reads.blobs) : [],
-        pageRanges(scanPages),
       ]);
       const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
       if (!writes) return false;
-      // Retire independent upload ranges together. Bound outstanding requests
-      // even for a large reconciliation plan, in the same atomic transaction.
-      const retired = writes.retireUploads ?? [];
-      // Direct blocks also retire their attempt, but only multipart
-      // uploads have ranges. Check once inside the same transaction.
-      if (retired.length && await uploadParts.count()) {
-        const batchSize = 32;
-        for (let i = 0; i < retired.length; i += batchSize) {
-          await Promise.all(retired.slice(i, i + batchSize).map(([entryId, mutation]) =>
-            uploadParts.where("[entryId+mutation+part]").between(
-              [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
-            ).delete(),
-          ));
-        }
-      }
       if (writes.remove.length) await table.bulkDelete(writes.remove);
       const { completedEntries, totalEntries } = writes.progress;
       const [snapshot] = await Promise.all([
         completedEntries || totalEntries ? this.readMetadata() : undefined,
-        invalidatePages(scanPages, ranges, writes),
+        invalidatePages(scanPages, writes),
         writes.put.length ? table.bulkPut(writes.put.map(indexEntry)) : undefined,
         writes.blobs.length ? contents.bulkPut(writes.blobs) : undefined,
       ]);
@@ -320,12 +299,13 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     if (event && limit === null && !exclude.length) {
       return this.db.transaction("r", entries, async tx => {
         const indexes = tx.idbtrans.objectStore("entries").indexNames;
-        if (!indexes.contains("pendingOp") || !indexes.contains("v3Displacement.slot")
+        if (!indexes.contains(DELETE_PATH_INDEX) || !indexes.contains("legacyDelete") || !indexes.contains("v3Displacement.slot")
           || (event.hash != null && !indexes.contains("pendingHash"))) return collection.toArray();
-        // A pending delete may need its encrypted v2 path opened in Rust.
-        // Keep all deletes and the original queue order, including ties.
+        const paths = [event.path];
+        if (event.oldPath != null && event.oldPath !== event.path) paths.push(event.oldPath);
         const groups = await Promise.all([
-          entries.where("pendingOp").equals("delete").toArray(),
+          ...paths.map(path => entries.where(DELETE_PATH_INDEX).equals(["pending", "delete", path]).toArray()),
+          entries.where("legacyDelete").equals(1).toArray(),
           entries.where("v3Displacement.slot").aboveOrEqual(0).toArray(),
           event.hash == null ? [] : entries.where("pendingHash").equals(event.hash).toArray(),
         ]);

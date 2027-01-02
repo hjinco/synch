@@ -51,6 +51,10 @@ describe("formatSyncStatusLabel", () => {
     expect(formatSyncStatusLabel("paused", 37)).toBe(t("sync.state.paused"));
   });
 
+  it("shows the server repair label without a stale percent for a server-paused sync", () => {
+    expect(formatSyncStatusLabel("server_paused", 37)).toBe(t("sync.state.server_paused"));
+  });
+
   it("uses the plugin update status for an update-required sync", () => {
     expect(formatSyncStatusLabel("update_required", 37)).toBe(
       t("plugin.updateRequiredStatus"),

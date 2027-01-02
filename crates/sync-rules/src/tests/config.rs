@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn only_scan_config_folders_with_eligible_descendants() {
+    let mut config = rules().vault_config_rules;
+    let dir = ".obsidian-mobile";
+    for themes in [false, true] {
+        config.themes_and_snippets = themes;
+        for data in [false, true] {
+            config.community_plugin_data = data;
+            for files in [false, true] {
+                config.community_plugin_files = files;
+                for (name, expected) in [
+                    ("themes", themes),
+                    ("themes/🌱/styles", themes),
+                    ("snippets/subfolder", themes),
+                    ("themes/.SyNcH", false),
+                    ("themes/node_modules", false),
+                    ("snippets/a.sync-conflict-b", false),
+                    ("plugins", data || files),
+                    ("plugins/calendar", data || files),
+                    ("plugins/calendar/cache", false),
+                    ("plugins/synch", false),
+                    ("plugins/.git", false),
+                    ("plugins/synch ", data || files),
+                    ("plugins-disabled", false),
+                    ("Themes", false),
+                    ("cache", false),
+                ] {
+                    let folder = format!("{dir}/{name}");
+                    assert_eq!(config.may_contain_files(&folder, dir), expected, "{folder}");
+                    assert!(!config.may_contain_files(&folder, ".obsidian"));
+                }
+            }
+        }
+    }
+    config.enabled = false;
+    assert!(!config.may_contain_files(".obsidian-mobile/plugins", dir));
+    assert!(!config.may_contain_files(".obsidian-mobile/themes", dir));
+}
+
+#[test]
 fn settings_aliases_cannot_override_a_private_path_or_disabled_category() {
     let mut rules = rules();
     rules.vault_config_rules.main_settings = false;
@@ -44,6 +83,10 @@ fn config_categories_only_apply_inside_the_active_config_directory() {
     ] {
         let path = format!(".obsidian/{file}");
         assert!(config.includes(&path, ".obsidian"), "{path}");
+        for (index, _) in file.match_indices('/') {
+            let folder = format!(".obsidian/{}", &file[..index]);
+            assert!(config.may_contain_files(&folder, ".obsidian"), "{path}");
+        }
         assert!(!config.includes(&path, ".obsidian-mobile"), "{path}");
     }
     assert!(config.includes(".obsidian-mobile/app.json", ".obsidian-mobile"));

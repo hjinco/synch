@@ -1,8 +1,7 @@
 use std::fmt;
-use sync_runtime::{
-    realtime::Fault,
-    scheduler::errors::{ErrorFacts, Kind},
-};
+use sync_protocol::realtime::Fault;
+use sync_runtime::driver::errors::{ErrorFacts, Kind};
+use sync_runtime::transfer::v3::TransferChange;
 use sync_vault_store::Invalid;
 
 pub(crate) const SERVER_GUIDE: &str =
@@ -11,6 +10,7 @@ pub(crate) const SERVER_GUIDE: &str =
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     Local(String),
+    TransferChanged(TransferChange),
     Connection(String),
     SelfHostedUpdateRequired,
     Remote {
@@ -24,7 +24,6 @@ pub enum Error {
     Unavailable(String),
     FilesChanged(Vec<String>),
     StaleLocal,
-    JournalFull,
     StorageFull,
     StagingFull,
 }
@@ -32,6 +31,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub fn kind(&self) -> Option<Kind> {
         match self {
+            Self::TransferChanged(_) => Some(Kind::TransferChanged),
             Self::Connection(_) => Some(Kind::Connection),
             Self::SelfHostedUpdateRequired => Some(Kind::UpdateRequired),
             Self::Unavailable(_) => Some(Kind::Unavailable),
@@ -72,11 +72,11 @@ impl fmt::Display for Error {
                 f.write_str("Sync is unavailable. Try again later. Local edits are preserved.")
             }
             Self::Remote { message, code, .. } => write!(f, "{code}: {message}"),
+            Self::TransferChanged(change) => f.write_str(change.message()),
             Self::Dependencies(_) => f.write_str("Waiting for pending path owners"),
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),
             Self::FilesChanged(_) => f.write_str("File changed during sync"),
             Self::StorageFull | Self::StagingFull => f.write_str("Insufficient disk space"),
-            Self::JournalFull => f.write_str("Insufficient space for upload journal"),
             Self::StaleLocal => f.write_str("Vault changed during a local read"),
         }
     }
@@ -129,13 +129,13 @@ impl From<serde_json::Error> for Error {
         Self::Local(e.to_string())
     }
 }
-impl From<sync_runtime::crypto::Error<crate::CryptoError>> for Error {
-    fn from(e: sync_runtime::crypto::Error<crate::CryptoError>) -> Self {
+impl From<sync_content::crypto::Error<crate::CryptoError>> for Error {
+    fn from(e: sync_content::crypto::Error<crate::CryptoError>) -> Self {
         match e {
-            sync_runtime::crypto::Error::Host(e) => Self::Local(e.to_string()),
-            sync_runtime::crypto::Error::Format(s) => Self::Local(s),
-            sync_runtime::crypto::Error::UploadSourceChanged => {
-                Self::Local(sync_runtime::crypto::UPLOAD_SOURCE_CHANGED.into())
+            sync_content::crypto::Error::Host(e) => Self::Local(e.to_string()),
+            sync_content::crypto::Error::Format(s) => Self::Local(s),
+            sync_content::crypto::Error::UploadSourceChanged => {
+                Self::TransferChanged(TransferChange::UploadSource)
             }
         }
     }

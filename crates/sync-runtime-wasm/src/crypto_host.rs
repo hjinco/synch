@@ -1,7 +1,7 @@
 use js_sys::{Error, Promise, Uint8Array};
+use sync_content::crypto;
 use sync_platform::{AES_GCM_NONCE_BYTES, Bytes, Crypto};
 use sync_resources::memory::Hold;
-use sync_runtime::crypto;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
@@ -39,9 +39,27 @@ extern "C" {
 }
 
 #[derive(Clone)]
-pub struct JsBytes(pub(crate) Uint8Array);
+pub struct JsBytes(pub(crate) Uint8Array, Option<([u8; 32], f64)>);
+
+impl JsBytes {
+    pub(crate) fn new(view: Uint8Array) -> Self {
+        Self(view, None)
+    }
+
+    /// Only for the session's private, single-use hash worker output.
+    pub(crate) fn observed(self, digest: [u8; 32], mtime: f64) -> Self {
+        Self(self.0, Some((digest, mtime)))
+    }
+
+    pub(crate) fn observed_mtime(&self) -> Option<f64> {
+        self.1.map(|(_, mtime)| mtime)
+    }
+}
 
 impl Bytes for JsBytes {
+    fn snapshot_sha256(&self) -> Option<[u8; 32]> {
+        self.1.map(|(digest, _)| digest)
+    }
     fn len(&self) -> usize {
         self.0.length() as usize
     }
@@ -54,8 +72,10 @@ impl Bytes for JsBytes {
             .copy_to(out);
     }
     fn copy_range(&self, offset: usize, length: usize) -> Self {
-        // Keep block copies out of Wasm linear memory.
-        Self(self.0.slice(offset as u32, (offset + length) as u32))
+        // Buffer.slice() aliases the original storage. Construct a fresh
+        // typed array from the view without passing through linear memory.
+        let view = self.0.subarray(offset as u32, (offset + length) as u32);
+        Self::new(Uint8Array::new(view.as_ref()))
     }
     fn frame(header: &[u8], parts: &[&Self]) -> Self {
         let length = header.len() + parts.iter().map(|part| part.len()).sum::<usize>();
@@ -66,10 +86,10 @@ impl Bytes for JsBytes {
             bytes.set(&part.0, offset);
             offset += part.0.length();
         }
-        Self(bytes)
+        Self::new(bytes)
     }
     fn from_vec(bytes: Vec<u8>) -> Self {
-        Self(Uint8Array::from(bytes.as_slice()))
+        Self::new(Uint8Array::from(bytes.as_slice()))
     }
     fn to_vec(&self) -> Vec<u8> {
         self.0.to_vec()
@@ -91,7 +111,7 @@ async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
     wait_crypto(promise)
         .await?
         .dyn_into()
-        .map(JsBytes)
+        .map(JsBytes::new)
         .map_err(|_| Error::new("Crypto host returned invalid bytes").into())
 }
 

@@ -31,12 +31,12 @@ describe("SynchPluginUpdateChecker", () => {
     });
   });
 
-  it("reports up to date when the community version is equal or older", async () => {
+  it.each(["0.0.1", "0.0.2"])("reports up to date when the installed version is %s", async (currentVersion) => {
     const { checker } = feedChecker(200, communityReleaseFeed(["0.0.1"]));
 
-    await expect(checker.check("0.0.2")).resolves.toEqual({
+    await expect(checker.check(currentVersion)).resolves.toEqual({
       state: "up_to_date",
-      currentVersion: "0.0.2",
+      currentVersion,
       latestVersion: "0.0.1",
     });
   });

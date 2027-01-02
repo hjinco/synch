@@ -16,13 +16,13 @@ use super::{
 };
 use crate::Row;
 
-mod cancellations;
 mod commit_push;
+mod memory;
+pub use memory::{Changes, Edits};
 pub(crate) mod moves;
 mod reconcile;
-pub use cancellations::upload_cancellations;
 pub use commit_push::PushWrite;
-pub use reconcile::{EditPolicy, Reconcile};
+pub use reconcile::Reconcile;
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -55,11 +55,6 @@ pub enum Op {
     ObservedMoves {
         vault: sync_content::v3::Id,
         edit: moves::MoveEdit,
-    },
-    #[serde(skip)]
-    ConfirmUploadCancellation {
-        vault: sync_content::v3::Id,
-        transfer: sync_content::v3::Id,
     },
     /// A restore has no local upload. Keep its request outside the push queue.
     #[serde(skip)]
@@ -173,11 +168,6 @@ impl Draft {
             next.extra.remove(Record::MERGE_OUTPUT);
         }
         if let Some(next) = &mut record
-            && !next.has_pending()
-        {
-            next.extra.remove(Record::UPLOAD_ATTEMPT);
-        }
-        if let Some(next) = &mut record
             && self
                 .get(id)
                 .is_some_and(|old| next.base_revision > old.base_revision)
@@ -209,7 +199,7 @@ impl Draft {
     fn apply_remote(&mut self, row: &RemoteRow) {
         self.update(&row.entry_id, |record| {
             record.set_remote(row);
-            if !record.dirty {
+            if !record.is_dirty() {
                 record.copy_remote_to_base();
             }
         });
@@ -233,7 +223,26 @@ impl Draft {
     }
 
     /// Releases each unique path a write claims from an earlier owner first.
-    fn finish(self, blobs: Vec<usize>, restoring: bool) -> Result<Writes, Invalid> {
+    fn finish(
+        mut self,
+        blobs: Vec<usize>,
+        op: &Op,
+        stage: Option<&mut memory::Stage<'_>>,
+    ) -> Result<Option<Writes>, Invalid> {
+        let restoring = matches!(op, Op::Restore(_) | Op::RestoreSource { .. });
+        for (id, change) in &self.after {
+            if let Some(next) = change {
+                next.validate_v3()?;
+                if !restoring && let Some(old) = &self.before[id] {
+                    next.validate_replacement(old)?;
+                }
+            }
+        }
+        if let Some(stage) = stage
+            && !stage.prepare(op, &mut self)
+        {
+            return Ok(None);
+        }
         let Self {
             order,
             before,
@@ -278,28 +287,8 @@ impl Draft {
             if previous == next {
                 continue;
             }
-            if let Some(next) = next {
-                next.validate_v3()?;
-                if !restoring && let Some(old) = previous {
-                    next.validate_replacement(old)?;
-                }
-            }
             writes.progress.add(Progress::delta(previous, next));
             if let Some(previous) = previous {
-                if let Some(mutation) = &previous.pending_mutation_id
-                    && (previous.extra.contains_key(Record::UPLOAD_ATTEMPT)
-                        || matches!(
-                            previous.pending_v3.as_ref().and_then(|v| v.content_ref),
-                            Some(sync_content::ContentRef::Manifest(_))
-                        ))
-                    && (next.and_then(|r| r.pending_mutation_id.as_ref()) != Some(mutation)
-                        || next
-                            .and_then(|r| r.extra.get(Record::QUEUED_BLOCK))
-                            .and_then(serde_json::Value::as_str)
-                            == Some(mutation))
-                {
-                    writes.retire_uploads.push((id.clone(), mutation.clone()));
-                }
                 let releases = previous
                     .local_path_key
                     .as_ref()
@@ -316,7 +305,7 @@ impl Draft {
                 writes.put.push(record);
             }
         }
-        Ok(writes)
+        Ok(Some(writes))
     }
 }
 
@@ -393,9 +382,6 @@ impl Plan {
                 std::iter::once(id(&moves::key(*vault)))
                     .chain(edit.entries().iter().map(|k| id(k))),
             ),
-            Op::ConfirmUploadCancellation { vault, .. } => {
-                single("cancelUpload", &cancellations::key(*vault))
-            }
             Op::RestoreIntent { observed, .. } => single("restore", &observed.entry_id),
             Op::Restore(rows) => Reads::for_ids("restore", rows.iter().map(|(key, _)| key)),
             Op::RestoreSource { observed, .. } => {
@@ -489,9 +475,23 @@ impl Plan {
         entries: Vec<Vec<Record>>,
         blob_hashes: Vec<Option<String>>,
     ) -> Result<Option<Writes>, Invalid> {
+        self.decide_inner(entries, blob_hashes, None)
+    }
+    fn decide_inner(
+        &self,
+        mut entries: Vec<Vec<Record>>,
+        blob_hashes: Vec<Option<String>>,
+        stage: Option<&mut memory::Stage<'_>>,
+    ) -> Result<Option<Writes>, Invalid> {
         let reads = self.reads();
         if entries.len() != reads.entries.len() || blob_hashes.len() != reads.blobs.len() {
             return Err(Invalid("Store returned the wrong number of rows.".into()));
+        }
+        if stage
+            .as_ref()
+            .is_some_and(|s| !s.load(&reads.entries, &mut entries))
+        {
+            return Ok(None);
         }
         self.check_bases(&reads, blob_hashes)?;
         for record in entries.iter().flatten() {
@@ -565,9 +565,6 @@ impl Plan {
                     return Ok(None);
                 }
             }
-            Op::ConfirmUploadCancellation { vault, transfer } => {
-                cancellations::update(&mut draft, *vault, *transfer, true)?;
-            }
             Op::RestoreIntent { observed, request } => {
                 let key = &observed.entry_id;
                 // A deletion can predate this replica. An empty row only
@@ -629,7 +626,7 @@ impl Plan {
             Op::RecordSkipped(row) => draft.record_skipped(row),
             Op::ClearRemote(id) => {
                 if let Some(mut record) = draft.get(id).cloned() {
-                    let keep = record.local_known || record.dirty;
+                    let keep = record.local_known || record.is_dirty();
                     record.clear_remote();
                     draft.set(id, keep.then_some(record));
                 }
@@ -637,7 +634,7 @@ impl Plan {
             Op::ApplyLocal(row) => draft.update(&row.entry_id, |record| record.set_local(row)),
             Op::ClearLocal(id) => {
                 if let Some(mut record) = draft.get(id).cloned() {
-                    let keep = record.remote_known || record.dirty;
+                    let keep = record.remote_known || record.is_dirty();
                     record.clear_local();
                     draft.set(id, keep.then_some(record));
                 }
@@ -683,11 +680,6 @@ impl Plan {
                 }
             }
         }
-        draft
-            .finish(
-                blobs,
-                matches!(self.0.as_ref(), Op::Restore(_) | Op::RestoreSource { .. }),
-            )
-            .map(Some)
+        draft.finish(blobs, &self.0, stage)
     }
 }

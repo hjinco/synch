@@ -1,6 +1,7 @@
 import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import type { AuthReadiness } from "@synch/sync-client/auth";
+import type { SynchLanguagePreference } from "../../i18n";
 import type {
   SynchDeletedFileCursor,
   SynchDeletedFilesPage,
@@ -12,7 +13,6 @@ import type {
   SynchServerCompatibilityStatus,
   SynchStorageStatus,
   SynchStorageDisplayState,
-  SynchSyncLogs,
   SynchSubscriptionStatus,
   SynchSyncState,
   SynchVersionPreview,
@@ -21,7 +21,6 @@ import type {
 export interface SynchSettingsController {
   getCommunityPluginUpdateStatus(): SynchCommunityPluginUpdateStatus;
   ensureCommunityPluginUpdateCheck(): Promise<void>;
-  retryCommunityPluginUpdateCheck(): Promise<void>;
   getServerCompatibilityStatus(): SynchServerCompatibilityStatus;
   getOrganizationRole(): string | null;
   isOrganizationRoleApiUnavailable(): boolean;
@@ -38,9 +37,9 @@ export interface SynchSettingsController {
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;
   getSyncProgress(): UserVisibleSyncProgress;
-  getSyncLogs(): SynchSyncLogs;
-  clearSyncLogs(): void | Promise<void>;
-  subscribeSyncLogs(listener: () => void): () => void;
+  isRecordingSyncLogs(): boolean;
+  setRecordingSyncLogs(enabled: boolean): void;
+  openSyncLogs(): void;
   listBlockedSyncFiles(): Promise<SynchBlockedSyncFile[]>;
   isSyncEnabled(): boolean;
   hasUnsavedPause(): boolean;
@@ -49,16 +48,17 @@ export interface SynchSettingsController {
   setConflictPolicy(value: SyncConflictPolicy): Promise<void>;
   getSyncIntervalMs(): number;
   setSyncIntervalMs(value: number): Promise<void>;
+  getLanguage(): SynchLanguagePreference;
+  setLanguage(value: SynchLanguagePreference): Promise<void>;
   syncNow(): Promise<void>;
   getStorageStatus(): SynchStorageStatus | null;
   getStorageDisplayState(): SynchStorageDisplayState;
-  watchStorageStatus(): void;
-  unwatchStorageStatus(): void;
   getRemoteVaultStatusLabel(): string;
   getApiBaseUrl(): string;
   hasAuthenticatedSession(): boolean;
   isDeviceLoginInProgress(): boolean;
   hasConnectedRemoteVault(): boolean;
+  isChangingApiServer(): boolean;
   beginDeviceLogin(): Promise<void>;
   cancelDeviceLogin(): void;
   signOutDevice(): Promise<void>;
@@ -66,6 +66,7 @@ export interface SynchSettingsController {
   connectRemoteVaultFromPrompt(): Promise<void>;
   openRemoteVaultManagementPage(): void;
   openVaultSharing(): Promise<void>;
+  changeVaultPassword(): Promise<void>;
   disconnectRemoteVault(): Promise<void>;
   updateApiBaseUrl(value: string): Promise<void>;
   getSyncFileRules(): SyncFileRules;
@@ -74,14 +75,18 @@ export interface SynchSettingsController {
     key: K,
     value: SyncFileRules[K],
   ): Promise<void>;
-  updateExcludedFolders(paths: string[]): Promise<void>;
+  updateExclusions(key: "excludedFolders" | "excludedPatterns", initial: string[], edited: string[]): Promise<void>;
   listSelectableExcludedFolderPaths(): string[];
+  listVaultFilePaths(): string[];
   updateIncludedHiddenFolders(paths: string[]): Promise<void>;
   listSelectableIncludedHiddenFolderPaths(): Promise<string[]>;
   updateVaultConfigSyncRule<K extends keyof VaultConfigSyncRules>(
     key: K,
     value: VaultConfigSyncRules[K],
   ): Promise<void>;
+  openConflictPane(): Promise<void>;
+  openVersionHistoryPane(): Promise<void>;
+  getConflictCount(): number;
   listDeletedFiles(
     before: SynchDeletedFileCursor | null,
     limit: number,

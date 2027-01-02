@@ -6,10 +6,11 @@ mod connection;
 mod failures;
 mod sessions;
 use super::*;
-use crate::scheduler::{
+use crate::driver::{
     self, Clock, Timer,
     errors::{FailureHost, Kind, Stopped},
 };
+use sync_resources::transfer::Direction;
 
 pub(super) const REPLY_LOST: &str = "reply lost";
 const UPLOAD_FAILED: &str = "upload failed";
@@ -17,7 +18,7 @@ const COMMIT_FAILED: &str = "commit failed";
 
 #[derive(Default)]
 pub(super) struct Network {
-    blocks: RefCell<Option<crate::application::blocks::tests::Client>>,
+    blocks: RefCell<Option<crate::transfer::v3::tests::Client>>,
     fail_credentials: Cell<Option<&'static str>>,
     fail_pull: Cell<Option<&'static str>>,
     pub(super) quota_exceeded: Cell<bool>,
@@ -133,13 +134,13 @@ impl Device {
 
     async fn retry_after(&self, delay_ms: f64) {
         assert_eq!(
-            self.engine.core.scheduler.timers.delay(Timer::SyncRetry),
+            self.engine.session.scheduler.timers.delay(Timer::SyncRetry),
             Some(delay_ms)
         );
         self.engine
             .tick(
                 self,
-                self.engine.core.scheduler.timers.tick(Timer::SyncRetry),
+                self.engine.session.scheduler.timers.tick(Timer::SyncRetry),
             )
             .await
             .unwrap();
@@ -151,7 +152,7 @@ impl Device {
     }
 
     pub(crate) async fn sync(&self) -> Result<()> {
-        let ops = &self.engine.core;
+        let ops = &self.engine.session;
         if !ops.scheduler.active() {
             self.start_connected().await?;
         }
@@ -163,11 +164,11 @@ impl Device {
 }
 
 impl Clock for Device {
-    fn schedule(&self, _: scheduler::Tick) -> scheduler::CancelTimer {
+    fn schedule(&self, _: driver::Tick) -> driver::CancelTimer {
         Box::new(|| {})
     }
 }
-impl scheduler::Control for Device {
+impl driver::Control for Device {
     type Error = String;
     fn interval_ms(&self) -> f64 {
         self.live.interval.get()
@@ -191,10 +192,18 @@ impl scheduler::Control for Device {
 
     fn changed(&self) {
         self.live.events.borrow_mut().push("changed".into());
-        self.engine.core.scheduler.notify_local(self).unwrap();
+        self.engine.session.scheduler.notify_local(self).unwrap();
     }
     fn scan_error(&self, error: String) {
         panic!("{error}")
+    }
+    fn retry(&self, retry: driver::Retry) -> Result<()> {
+        assert_eq!(
+            self.engine.session.scheduler.timers.delay(Timer::SyncRetry),
+            Some(retry.delay_ms)
+        );
+        self.live.callback("retry");
+        Ok(())
     }
 }
 impl FailureHost<String> for Device {
@@ -235,7 +244,7 @@ impl FailureHost<String> for Device {
         unreachable!()
     }
 }
-use crate::application::activity;
+use crate::runtime::activity;
 impl activity::Host<Rc<Vault>> for Device {
     type Error = String;
     async fn counts(&self, _: &Rc<Vault>) -> Result<sync_vault_store::Progress> {
@@ -245,7 +254,7 @@ impl activity::Host<Rc<Vault>> for Device {
         Ok(())
     }
 }
-impl crate::application::TransferHost for Device {
+impl crate::ports::TransferHost for Device {
     type Store = Rc<Vault>;
     type Files<'a> = &'a Device;
 
@@ -279,12 +288,12 @@ impl crate::application::TransferHost for Device {
         "unresolved stale revision".into()
     }
 }
-impl crate::application::LegacyHost for Device {
+impl crate::transfer::v2::LegacyHost for Device {
     type Workspace = Vault;
     fn pull_workspace(
         &self,
         store: Rc<Vault>,
-        policy: operations::FileOperation<Self::Files<'_>>,
+        policy: session::FileOperation<Self::Files<'_>>,
         _: &Rc<replica::Server>,
         _: u64,
     ) -> (impl std::borrow::Borrow<Vault>, Options) {
@@ -308,23 +317,13 @@ impl crate::application::LegacyHost for Device {
     fn open_upload<'a>(
         &'a self,
         socket: &'a Rc<replica::Server>,
-        _upload: crate::application::Upload<Self::Store, Self::Files<'a>>,
-    ) -> Result<impl adapter::Host<Error = String> + 'a> {
+        _upload: crate::transfer::v2::Upload<Self::Store, Self::Files<'a>>,
+    ) -> Result<impl push::Host<Error = String> + 'a> {
         Ok(upload::Session {
             device: self,
             live: Some(socket.clone()),
             writer: self.disk(),
         })
-    }
-}
-impl scheduler::Runtime for Device {
-    fn retry(&self, retry: scheduler::Retry) -> Result<()> {
-        assert_eq!(
-            self.engine.core.scheduler.timers.delay(Timer::SyncRetry),
-            Some(retry.delay_ms)
-        );
-        self.live.callback("retry");
-        Ok(())
     }
 }
 
@@ -333,7 +332,7 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
     async {
         let (a, b) = pair();
         a.sync().await.unwrap();
-        let ops = &a.engine.core;
+        let ops = &a.engine.session;
         a.engine.links.disconnected(&ops.scheduler, &a).unwrap();
         a.live.offline.set(true);
         a.edit(PATH, "offline edit").await;
@@ -343,7 +342,7 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
         ops.scheduler.request_pull(&a).await.unwrap();
         assert_eq!(a.remote.uploads.get(), 1);
         assert_eq!(a.disk().text("other.md"), None);
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
 
         a.live.offline.set(false);
         a.fire_reconnect().await;
@@ -362,6 +361,8 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
 fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
     async {
         let (a, b) = pair();
+        a.engine.set_recording(true);
+        b.engine.set_recording(true);
         a.sync().await.unwrap();
         a.edit(PATH, "retry me").await;
         let id = a
@@ -384,7 +385,7 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
             .borrow_mut()
             .insert(id.clone(), [0, 0].into());
         a.live.lose_reply.set(true);
-        a.engine.core.scheduler.push_due(&a).await.unwrap();
+        a.engine.session.scheduler.push_due(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), [REPLY_LOST]);
         assert!(
             a.remote
@@ -396,7 +397,7 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         assert!(a.engine.has_pending_mutations().await.unwrap());
         assert_eq!(a.disk().state(&id)["dirty"]["mutationId"], mutation);
         a.retry_after(1000.).await;
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
         assert!(a.remote.expected_bases.borrow()[&id].is_empty());
         assert_eq!(a.remote.receipts.borrow().len(), 1);
         assert_eq!(a.remote.uploads.get(), 1);
@@ -405,21 +406,62 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         assert!(!a.engine.has_pending_mutations().await.unwrap());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("retry me"));
+        use sync_trace::evidence::{
+            Detail,
+            legacy::{Legacy, Receipt},
+            pull::{Effect, ResultKind},
+        };
+        let capture = a.engine.snapshot_trace().unwrap();
+        let events: Vec<_> = crate::analysis::evidence(&capture)
+            .filter_map(|(_, e)| match e.detail {
+                Detail::Legacy(step) => Some((e.submission, step)),
+                _ => None,
+            })
+            .collect();
+        let first = events
+            .iter()
+            .find(|(_, step)| *step == Legacy::Dispatched)
+            .unwrap()
+            .0
+            .unwrap();
+        for step in [
+            Legacy::Reply(Receipt::Unknown),
+            Legacy::Reply(Receipt::Accepted),
+            Legacy::Persisted(ResultKind::Applied),
+        ] {
+            assert!(events.contains(&(Some(first), step)), "{events:?}");
+        }
+        let received = b.engine.snapshot_trace().unwrap();
+        assert!(crate::analysis::evidence(&received).any(|(_, e)| matches!(
+            e.detail,
+            Detail::Effect(Effect::Written(ResultKind::Applied))
+        )));
+        let mut decisions = 0;
+        for (_, e) in crate::analysis::evidence(&received) {
+            if let Detail::Legacy(event) = e.detail
+                && let Some(actual) = crate::transfer::v2::pull::replay(event)
+            {
+                decisions += 1;
+                assert_eq!(event, actual);
+            }
+        }
+        assert!(decisions >= 2);
     }
     .now_or_never()
     .unwrap()
 }
 
-impl crate::application::blocks::Session for Device {
+impl crate::transfer::v3::Session for Device {
     async fn open_block(
         &self,
         _: Rc<replica::Server>,
-        _: operations::FileOperation<&Device>,
-        _: bool,
+        _: session::FileOperation<&Device>,
+        _: Direction,
     ) -> Result<(
         sync_content::v3::Id,
-        impl crate::application::blocks::Host<Error = String>,
+        impl crate::transfer::v3::Host<Error = String>,
     )> {
+        self.live.callback("open_block");
         let host = self
             .live
             .blocks
@@ -437,10 +479,10 @@ impl crate::application::blocks::Session for Device {
 fn negotiated_session_drains_block_queue_and_persists_pull_cursor() {
     async {
         let (a, _) = pair();
-        let reader = crate::application::blocks::tests::Client::scheduled_reader();
+        let reader = crate::transfer::v3::tests::Client::scheduled_reader();
         a.live.blocks.replace(Some(reader.clone()));
         a.engine.start(&a).await.unwrap();
-        assert!(a.engine.core.scheduler.sync_now(&a).await.unwrap());
+        assert!(a.engine.session.scheduler.sync_now(&a).await.unwrap());
         assert_eq!(reader.received(), b"from scheduler");
         assert_eq!(a.cursor(), 33);
         assert!(a.live.events.borrow().iter().any(|e| e == "push"));

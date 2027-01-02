@@ -8,7 +8,7 @@ use sync_core::{
 
 fn installed() -> Snapshot {
     Snapshot {
-        base_revision: 7,
+        has_base: true,
         base_named: true,
         base_deleted: false,
         legacy_base: false,
@@ -18,11 +18,10 @@ fn installed() -> Snapshot {
             has_digest: true,
             same_path_as_base: true,
             same_content_as_base: true,
-            at_target: true,
             legacy_identity_matches: false,
         }),
         edit: None,
-        head: Head::File { versioned: true },
+        head: Head::Versioned,
         direct_successor: true,
         renamed: false,
         rotated_payload: false,
@@ -36,7 +35,6 @@ const QUEUED: Edit = Edit {
     possible_echo: false,
     queued: true,
     displacing: false,
-    attempted: false,
 };
 const DEFER: Next<()> = Next::Planned(Plan::Finish(Finish::Defer));
 const INSTALL: Next<()> = Next::Planned(Plan::Finish(Finish::Install));
@@ -54,20 +52,26 @@ fn partial_legacy_work_is_held_even_on_a_replica() {
     assert_eq!(admit(None, true, false), Admission::Finish(Finish::Done));
     assert_eq!(admit(None, false, true), Admission::Finish(Finish::Install));
     assert_eq!(
-        admit(Some(record), true, false),
+        admit(Some(record.input()), true, false),
         Admission::Finish(Finish::Done)
     );
     record.pending = Pending::Partial;
     for read_only in [false, true] {
         assert_eq!(
-            admit(Some(record), true, read_only),
+            admit(Some(record.input()), true, read_only),
             Admission::Finish(Finish::Defer)
         );
         assert!(!record.recovered(1, true, read_only));
     }
     record.pending = Pending::Complete;
-    assert_eq!(admit(Some(record), true, true), Admission::PendingOnReplica);
-    assert_eq!(admit(Some(record), false, false), Admission::Inspect);
+    assert_eq!(
+        admit(Some(record.input()), true, true),
+        Admission::PendingOnReplica
+    );
+    assert_eq!(
+        admit(Some(record.input()), false, false),
+        Admission::Inspect
+    );
     assert!(!record.recovered(1, true, true));
 }
 
@@ -98,15 +102,15 @@ fn a_released_legacy_source_requires_the_marked_deletion_and_original_identity()
     s.journal = Journal::ReleasedBase;
     s.source.as_mut().unwrap().legacy_identity_matches = true;
     for head in [
-        Head::File { versioned: true },
-        Head::LegacyDeletion { marked: false },
+        Head::Versioned,
+        Head::Legacy,
         Head::Deletion,
         Head::RecordedDeletion,
     ] {
         s.head = head;
         assert_eq!(s.inspect(), DEFER);
     }
-    s.head = Head::LegacyDeletion { marked: true };
+    s.head = Head::MarkedLegacy;
     assert!(matches!(s.inspect::<()>(), Next::Compare(_)));
     s.edit = Some(QUEUED);
     assert_eq!(s.inspect(), DEFER);
@@ -119,7 +123,7 @@ fn a_released_legacy_source_requires_the_marked_deletion_and_original_identity()
 fn first_pull_replays_only_the_exact_unsubmitted_create() {
     let mut s = installed();
     s.journal = Journal::Replay;
-    s.base_revision = 0;
+    s.has_base = false;
     s.base_named = false;
     s.legacy_base = true;
     s.edit = Some(QUEUED);
@@ -128,10 +132,6 @@ fn first_pull_replays_only_the_exact_unsubmitted_create() {
         Next::Planned(Plan::Conflict { merge: None })
     );
     for edit in [
-        Edit {
-            attempted: true,
-            ..QUEUED
-        },
         Edit {
             displacing: true,
             ..QUEUED

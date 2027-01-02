@@ -240,7 +240,7 @@ fn changed_rules_preserve_the_server_ack_and_rebase_a_newer_edit_before_retry() 
         let mut push = Box::pin(a.push());
         assert!(push.as_mut().now_or_never().is_none());
         a.edit("note.md", "newer").await;
-        a.engine.core.invalidate();
+        a.engine.session.invalidate();
         a.commit_reply().open();
         assert_eq!(push.await.err().as_deref(), Some("rules changed"));
         let state = a.disk().state(&id);

@@ -1,8 +1,9 @@
+import type { SyncHistory } from "@synch/sync-runtime";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { TFile, TFolder, type App, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
-import { t } from "../../i18n";
+import { setSynchLanguagePreference, t } from "../../i18n";
 import SynchPlugin from "../../main";
 import {
   buttonTexts,
@@ -17,7 +18,6 @@ import {
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import type { SynchEntryVersion, SynchVersionPreview } from "../contracts";
-import type { VersionHistorySyncPort } from "./sync-port";
 import { SynchVersionHistoryController } from "./version-history-controller";
 import {
   SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView, type VersionHistoryViewController,
@@ -25,10 +25,35 @@ import {
 import { VersionPreviewModal } from "./version-preview-modal";
 
 afterEach(() => {
+  setSynchLanguagePreference("auto");
   vi.restoreAllMocks();
 });
 
 describe("SynchVersionHistoryController", () => {
+  it("keeps deleted file details in the list and sends only the selected revisions for restore and purge", async () => {
+    const files = [
+      { entryId: "first", path: "a.md", revision: 7, deletedAt: 20 },
+      { entryId: "second", path: "b.md", revision: 4, deletedAt: 10 },
+    ];
+    const nextBefore = { entryId: "second", deletedAt: 10 };
+    const restoreDeletedEntries = vi.fn(async () => ({ restored: 1, failures: [] }));
+    const purgeDeletedEntries = vi.fn(async () => ({ purged: 1, failures: [] }));
+    const controller = createController(createWorkspaceMock(), {
+      history: createHistoryMock({}, {
+        list: async () => ({ entries: files, hasMore: true, nextBefore }),
+        restore: restoreDeletedEntries,
+        purge: purgeDeletedEntries,
+      }),
+    });
+
+    const page = await controller.listDeletedFiles(null, 2);
+    expect(page).toEqual({ files, hasMore: true, nextBefore });
+    await controller.restoreDeletedFiles([page.files[0]]);
+    await controller.purgeDeletedFiles([page.files[1]]);
+    expect(restoreDeletedEntries).toHaveBeenCalledWith([{ entryId: "first", revision: 7 }]);
+    expect(purgeDeletedEntries).toHaveBeenCalledWith([{ entryId: "second", revision: 4 }]);
+  });
+
   it("creates a right-side history leaf once and reuses it on repeated calls", async () => {
     const workspace = createWorkspaceMock();
     const controller = createController(workspace);
@@ -89,8 +114,8 @@ describe("SynchVersionHistoryController", () => {
     const latestVersion = createEntryVersion();
     const olderVersion = { ...latestVersion, capturedAt: 0, versionId: "older" };
     const cursor = { capturedAt: latestVersion.capturedAt, versionId: latestVersion.versionId };
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
-      async (path, before) => ({
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
+      async (path, { before }) => ({
         path,
         dirty: false,
         versions: [before ? olderVersion : latestVersion],
@@ -98,11 +123,11 @@ describe("SynchVersionHistoryController", () => {
         nextBefore: before ? null : cursor,
       }),
     );
-    const restoreVersion = vi.fn<VersionHistorySyncPort["restoreEntryVersionForPath"]>();
+    const restoreVersion = vi.fn<SyncHistory["versions"]["restore"]>();
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({
-        listEntryVersionsForPath: listVersions,
-        restoreEntryVersionForPath: restoreVersion,
+      history: createHistoryMock({
+        list: listVersions,
+        restore: restoreVersion,
       }),
     });
     const view = new SynchVersionHistoryView(leaf, controller);
@@ -116,11 +141,20 @@ describe("SynchVersionHistoryController", () => {
     controller.updateStoreAvailability("ready");
     await refresh.mock.results[0].value;
     expect(getCreatedElementTexts()).toContain(t("loadMore"));
-    await controller.listActiveFileVersions(cursor, 25);
+    findCreatedElement(el => el.tag === "button" && el.text === t("loadMore"))!.click();
+    await vi.waitFor(() => expect(getCreatedElements().filter(el => el.text === t("preview"))).toHaveLength(2));
+    setSynchLanguagePreference("uk");
+    controller.refreshLanguage();
+    const translated = getCreatedElements();
+    expect(translated.filter(el => el.text === t("preview"))).toHaveLength(2);
+    expect(translated.some(el => el.text === t("loadMore"))).toBe(false);
     controller.updateStoreAvailability("unavailable");
     controller.updateStoreAvailability("ready");
 
-    expect(listVersions.mock.calls).toEqual([[file.path, null, 25], [file.path, cursor, 25]]);
+    expect(listVersions.mock.calls).toEqual([
+      [file.path, { before: null, limit: 25 }],
+      [file.path, { before: cursor, limit: 25 }],
+    ]);
     await controller.restoreActiveFileVersion(olderVersion.versionId);
     expect(restoreVersion).toHaveBeenCalledWith(file.path, olderVersion);
   });
@@ -131,10 +165,10 @@ describe("SynchVersionHistoryController", () => {
     const workspace = createWorkspaceMock([leaf]);
     const file = Object.assign(new TFile(), { path: "offline.md" });
     workspace.getActiveFile.mockReturnValue(file);
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>()
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>()
       .mockResolvedValue(null);
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     const view = new SynchVersionHistoryView(leaf, controller);
     leaf.view = view;
@@ -149,14 +183,14 @@ describe("SynchVersionHistoryController", () => {
     controller.updateStoreAvailability("ready");
     await refresh.mock.results[1].value;
     expect(getCreatedElementTexts()).toContain("This file has not synced yet.");
-    expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, { before: null, limit: 25 });
   });
 
   it.each(["delete", "upsert"] as const)("confirms the effect of a %s version before restoring", async op => {
     resetObsidianMocks();
     const deleted = op === "delete";
     const version: SynchEntryVersion = {
-      versionId: "version-1", sourceRevision: 1, op, hasBlob: !deleted, reason: "before_restore", capturedAt: 1,
+      versionId: "version-1", op, reason: "before_restore", capturedAt: 1,
     };
     const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(async () => {});
     const view = new SynchVersionHistoryView(createLeaf("history"), {
@@ -187,11 +221,22 @@ describe("SynchVersionHistoryController", () => {
     expect(getNotices()[0]?.message).toBe(t(deleted ? "version.fileDeleted" : "version.restored"));
   });
 
+  it("requires an active file and a known version before preview or restore", async () => {
+    const workspace = createWorkspaceMock();
+    const controller = createController(workspace);
+    await expect(controller.previewActiveFileVersion("missing")).rejects.toThrow("Open a synced file before previewing");
+    await expect(controller.restoreActiveFileVersion("missing")).rejects.toThrow("Open a synced file before restoring");
+
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note.md" }));
+    await expect(controller.previewActiveFileVersion("missing")).rejects.toThrow("Refresh version history before previewing");
+    await expect(controller.restoreActiveFileVersion("missing")).rejects.toThrow("Refresh version history before restoring");
+  });
+
   it("includes current file text when previewing an active text version", async () => {
     const cachedRead = vi.fn(async () => "current body\n");
-    const { activeFile, version, syncController, preview } = await previewTextVersion(cachedRead);
+    const { activeFile, version, history, preview } = await previewTextVersion(cachedRead);
 
-    expect(syncController.previewEntryVersionForPath).toHaveBeenCalledWith(
+    expect(history.versions.preview).toHaveBeenCalledWith(
       activeFile.path,
       version,
     );
@@ -251,8 +296,8 @@ describe("SynchVersionHistoryController", () => {
     };
 
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({
-        listEntryVersionsForPath: vi.fn(async () => ({
+      history: createHistoryMock({
+        list: vi.fn(async () => ({
           path: file.path,
           dirty: false,
           versions: [wholeVersion, manifestVersion, legacyVersion, deletedVersion],
@@ -359,7 +404,7 @@ describe("SynchVersionHistoryController", () => {
     resetObsidianMocks();
     const leaf = createLeaf("hidden");
     const workspace = createWorkspaceMock([leaf]);
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
       async (path) => ({
         path,
         dirty: false,
@@ -369,7 +414,7 @@ describe("SynchVersionHistoryController", () => {
       }),
     );
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     controller.updateStoreAvailability("ready");
     const view = new SynchVersionHistoryView(leaf, controller);
@@ -395,7 +440,7 @@ describe("SynchVersionHistoryController", () => {
     await refreshSpy.mock.results[0]?.value;
 
     expect(listVersions).toHaveBeenCalledTimes(1);
-    expect(listVersions).toHaveBeenCalledWith("note-10.md", null, 25);
+    expect(listVersions).toHaveBeenCalledWith("note-10.md", { before: null, limit: 25 });
     expect(emptySpy).toHaveBeenCalledTimes(2);
     expect(getCreatedElementTexts()).toContain("note-10.md");
 
@@ -412,7 +457,7 @@ describe("SynchVersionHistoryController", () => {
     const workspace = createWorkspaceMock([leaf]);
     const file = Object.assign(new TFile(), { path: "revealed.md" });
     workspace.getActiveFile.mockReturnValue(file);
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
       async (path) => ({
         path,
         dirty: false,
@@ -422,7 +467,7 @@ describe("SynchVersionHistoryController", () => {
       }),
     );
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     controller.updateStoreAvailability("ready");
     const view = new SynchVersionHistoryView(leaf, controller);
@@ -440,7 +485,7 @@ describe("SynchVersionHistoryController", () => {
     });
     await controller.openPane();
 
-    expect(listVersions).toHaveBeenCalledExactlyOnceWith("revealed.md", null, 25);
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("revealed.md", { before: null, limit: 25 });
     expect(emptySpy).toHaveBeenCalledTimes(2);
     expect(getCreatedElementTexts()).toContain("revealed.md");
   });
@@ -449,7 +494,7 @@ describe("SynchVersionHistoryController", () => {
     resetObsidianMocks();
     const leaf = createLeaf("visible");
     const workspace = createWorkspaceMock([leaf]);
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
       async (path) => ({
         path,
         dirty: false,
@@ -459,7 +504,7 @@ describe("SynchVersionHistoryController", () => {
       }),
     );
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     controller.updateStoreAvailability("ready");
     const view = new SynchVersionHistoryView(leaf, controller);
@@ -474,9 +519,9 @@ describe("SynchVersionHistoryController", () => {
     }
 
     expect(listVersions.mock.calls).toEqual([
-      ["first.md", null, 25],
-      ["second.md", null, 25],
-      ["third.md", null, 25],
+      ["first.md", { before: null, limit: 25 }],
+      ["second.md", { before: null, limit: 25 }],
+      ["third.md", { before: null, limit: 25 }],
     ]);
   });
 
@@ -488,7 +533,7 @@ describe("SynchVersionHistoryController", () => {
       const workspace = createWorkspaceMock([leaf]);
       const file = Object.assign(new TFile(), { path: "startup.md" });
       workspace.getActiveFile.mockReturnValue(file);
-      const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
         async (path) => ({
           path,
           dirty: false,
@@ -498,7 +543,7 @@ describe("SynchVersionHistoryController", () => {
         }),
       );
       const controller = createController(workspace, {
-        syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+        history: createHistoryMock({ list: listVersions }),
       });
       const view = new SynchVersionHistoryView(leaf, controller);
       leaf.view = view;
@@ -521,7 +566,7 @@ describe("SynchVersionHistoryController", () => {
       await refreshSpy.mock.results[0]?.value;
 
       if (nextStatus === "ready") {
-        expect(listVersions).toHaveBeenCalledExactlyOnceWith("startup.md", null, 25);
+        expect(listVersions).toHaveBeenCalledExactlyOnceWith("startup.md", { before: null, limit: 25 });
         expect(getCreatedElementTexts()).toContain("startup.md");
       } else {
         expect(listVersions).not.toHaveBeenCalled();
@@ -535,7 +580,7 @@ describe("SynchVersionHistoryController", () => {
     const leaf = createLeaf("stale-path");
     const workspace = createWorkspaceMock([leaf]);
     workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note-a.md" }));
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
       async (path) => ({
         path,
         dirty: false,
@@ -545,14 +590,14 @@ describe("SynchVersionHistoryController", () => {
       }),
     );
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     controller.updateStoreAvailability("ready");
     const view = new SynchVersionHistoryView(leaf, controller);
     leaf.view = view;
 
     await view.onOpen();
-    expect(listVersions).toHaveBeenCalledExactlyOnceWith("note-a.md", null, 25);
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("note-a.md", { before: null, limit: 25 });
 
     const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
     workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note-b.md" }));
@@ -563,8 +608,8 @@ describe("SynchVersionHistoryController", () => {
     await refreshSpy.mock.results[0]?.value;
 
     expect(listVersions.mock.calls).toEqual([
-      ["note-a.md", null, 25],
-      ["note-b.md", null, 25],
+      ["note-a.md", { before: null, limit: 25 }],
+      ["note-b.md", { before: null, limit: 25 }],
     ]);
   });
 
@@ -573,7 +618,7 @@ describe("SynchVersionHistoryController", () => {
     const leaf = createLeaf("manual");
     const workspace = createWorkspaceMock([leaf]);
     workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "manual.md" }));
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
       async (path) => ({
         path,
         dirty: false,
@@ -583,7 +628,7 @@ describe("SynchVersionHistoryController", () => {
       }),
     );
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     controller.updateStoreAvailability("ready");
     const view = new SynchVersionHistoryView(leaf, controller);
@@ -592,7 +637,7 @@ describe("SynchVersionHistoryController", () => {
 
     await view.refresh("manual");
 
-    expect(listVersions).toHaveBeenCalledExactlyOnceWith("manual.md", null, 25);
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("manual.md", { before: null, limit: 25 });
   });
 
   it("invalidates in-flight requests and clears pending state in onClose", async () => {
@@ -600,12 +645,12 @@ describe("SynchVersionHistoryController", () => {
     const leaf = createLeaf("closing");
     const workspace = createWorkspaceMock([leaf]);
     workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "closing.md" }));
-    const deferred = Promise.withResolvers<Awaited<ReturnType<VersionHistorySyncPort["listEntryVersionsForPath"]>>>();
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+    const deferred = Promise.withResolvers<Awaited<ReturnType<SyncHistory["versions"]["list"]>>>();
+    const listVersions = vi.fn<SyncHistory["versions"]["list"]>(
       () => deferred.promise,
     );
     const controller = createController(workspace, {
-      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      history: createHistoryMock({ list: listVersions }),
     });
     controller.updateStoreAvailability("ready");
     const view = new SynchVersionHistoryView(leaf, controller);
@@ -638,10 +683,10 @@ describe("SynchVersionHistoryController", () => {
   it("shows loading state on the active preview button, blocks duplicate requests, and restores on completion", async () => {
     resetObsidianMocks();
     const version1: SynchEntryVersion = {
-      versionId: "version-1", sourceRevision: 1, op: "upsert", hasBlob: true, reason: "auto", capturedAt: 1,
+      versionId: "version-1", op: "upsert", reason: "auto", capturedAt: 1,
     };
     const version2: SynchEntryVersion = {
-      versionId: "version-2", sourceRevision: 2, op: "upsert", hasBlob: true, reason: "manual", capturedAt: 2,
+      versionId: "version-2", op: "upsert", reason: "manual", capturedAt: 2,
     };
     let resolvePreview!: (preview: {
       status: "text";
@@ -867,9 +912,7 @@ describe("VersionPreviewModal", () => {
     resetObsidianMocks();
     const version: SynchEntryVersion = {
       versionId: "version-1",
-      sourceRevision: 1,
       op: "upsert",
-      hasBlob: true,
       reason: "auto",
       capturedAt: 1,
       encryptedSizeBytes: 2048,
@@ -989,15 +1032,15 @@ async function previewTextVersion(cachedRead: ReturnType<typeof vi.fn>) {
   const version = createEntryVersion();
   const workspace = createWorkspaceMock();
   workspace.getActiveFile.mockReturnValue(activeFile);
-  const syncController = createSyncControllerMock({
-    listEntryVersionsForPath: vi.fn(async () => ({
+  const history = createHistoryMock({
+    list: vi.fn(async () => ({
       path: activeFile.path,
       dirty: false,
       versions: [version],
       hasMore: false,
       nextBefore: null,
     })),
-    previewEntryVersionForPath: vi.fn<VersionHistorySyncPort["previewEntryVersionForPath"]>(async () => ({
+    preview: vi.fn<SyncHistory["versions"]["preview"]>(async () => ({
       status: "text",
       path: activeFile.path,
       reason: "auto",
@@ -1005,11 +1048,11 @@ async function previewTextVersion(cachedRead: ReturnType<typeof vi.fn>) {
       text: "old body\n",
     })),
   });
-  const controller = createController(workspace, { syncController, vault: { cachedRead } });
+  const controller = createController(workspace, { history, vault: { cachedRead } });
   controller.updateStoreAvailability("ready");
   await controller.listActiveFileVersions(null, 25);
   const preview = await controller.previewActiveFileVersion(version.versionId);
-  return { activeFile, version, syncController, preview };
+  return { activeFile, version, history, preview };
 }
 
 interface MockLeaf extends WorkspaceLeaf {
@@ -1028,7 +1071,7 @@ interface WorkspaceMock {
 function createController(
   workspace: WorkspaceMock,
   options: {
-    syncController?: VersionHistorySyncPort;
+    history?: SyncHistory;
     vault?: {
       cachedRead: ReturnType<typeof vi.fn>;
     };
@@ -1045,7 +1088,7 @@ function createController(
           } as unknown),
       },
     } as unknown as Plugin,
-    syncController: options.syncController ?? ({} as VersionHistorySyncPort),
+    history: options.history ?? createHistoryMock(),
     getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
     hasAuthenticatedSession: () => true,
     hasConnectedRemoteVault: () => true,
@@ -1094,14 +1137,18 @@ function attachLeafToWorkspace(leaf: MockLeaf, workspace: WorkspaceMock): void {
   });
 }
 
-function createSyncControllerMock(
-  overrides: Partial<VersionHistorySyncPort>,
-): VersionHistorySyncPort {
-  return overrides as VersionHistorySyncPort;
+function createHistoryMock(
+  versions: Partial<SyncHistory["versions"]> = {},
+  deleted: Partial<SyncHistory["deleted"]> = {},
+): SyncHistory {
+  return {
+    versions: { list: vi.fn(), preview: vi.fn(), restore: vi.fn(), ...versions },
+    deleted: { list: vi.fn(), preview: vi.fn(), restore: vi.fn(), purge: vi.fn(), ...deleted },
+  };
 }
 
 function createEntryVersion(): Parameters<
-  VersionHistorySyncPort["restoreEntryVersionForPath"]
+  SyncHistory["versions"]["restore"]
 >[1] {
   return {
     versionId: "version-1",

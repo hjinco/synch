@@ -44,6 +44,7 @@ export interface AuthManagerDeps {
 }
 
 interface DeviceLoginRun {
+  readonly apiBaseUrl: string;
   state: "starting" | "cancelled" | DeviceAuthorizationStart;
 }
 
@@ -152,14 +153,13 @@ export class AuthManager {
       return false;
     }
 
-    const run: DeviceLoginRun = { state: "starting" };
+    const run: DeviceLoginRun = { state: "starting", apiBaseUrl: this.deps.getApiBaseUrl() };
     this.deviceLoginRun = run;
     this.deps.refreshUi();
-    const apiBaseUrl = this.deps.getApiBaseUrl();
 
     try {
       const authorization = await this.authClient.startDeviceAuthorization(
-        apiBaseUrl,
+        run.apiBaseUrl,
       );
       if (!this.isActiveDeviceLoginRun(run)) {
         return true;
@@ -181,7 +181,7 @@ export class AuthManager {
         }
 
         const poll = await this.authClient.pollDeviceAuthorization(
-          apiBaseUrl,
+          run.apiBaseUrl,
           authorization.deviceCode,
         );
 
@@ -274,7 +274,7 @@ export class AuthManager {
     }
 
     const session = await this.authClient.getAuthenticatedUser(
-      this.deps.getApiBaseUrl(),
+      run.apiBaseUrl,
       poll.accessToken,
     );
     if (!session) {
@@ -293,7 +293,8 @@ export class AuthManager {
   }
 
   private isActiveDeviceLoginRun(run: DeviceLoginRun): boolean {
-    return this.deviceLoginRun === run && run.state !== "cancelled";
+    return this.deviceLoginRun === run && run.state !== "cancelled" &&
+      run.apiBaseUrl === this.deps.getApiBaseUrl();
   }
 
   private openDeviceLogin(authorization: DeviceAuthorizationStart): void {

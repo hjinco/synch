@@ -36,6 +36,13 @@ impl<M> Plan<M> {
         }
     }
 
+    pub fn acknowledgement(&self) -> Option<bool> {
+        match self {
+            Self::Acknowledge { same } => Some(*same),
+            _ => None,
+        }
+    }
+
     pub fn keeps_local_name(&self, base: &str, source: &str, target: &str) -> bool {
         matches!(self, Self::KeepName | Self::ReplaceMoved | Self::CarryEdit)
             && base == target
@@ -64,9 +71,13 @@ pub enum Journal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
-    File { versioned: bool },
+    Versioned,
+    Whole,
     Deletion,
-    LegacyDeletion { marked: bool },
+    /// A legacy tombstone with a matching marker.
+    MarkedLegacy,
+    /// A legacy tombstone without a matching marker.
+    Legacy,
     RecordedDeletion,
 }
 
@@ -76,7 +87,6 @@ pub struct Edit {
     pub possible_echo: bool,
     pub queued: bool,
     pub displacing: bool,
-    pub attempted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,13 +95,12 @@ pub struct Source {
     pub has_digest: bool,
     pub same_content_as_base: bool,
     pub same_path_as_base: bool,
-    pub at_target: bool,
     pub legacy_identity_matches: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
-    pub base_revision: u64,
+    pub has_base: bool,
     pub base_deleted: bool,
     pub base_named: bool,
     pub legacy_base: bool,
@@ -129,43 +138,39 @@ impl Snapshot {
         let defer = Planned(Plan::Finish(Finish::Defer));
         let install = Planned(Plan::Finish(Finish::Install));
         let clean = self.edit.is_none();
-        let live = matches!(self.head, Head::File { .. });
+        let live = matches!(self.head, Head::Whole | Head::Versioned);
         match self.journal {
             Journal::Replay => {
                 if self.rotated_payload {
                     return install;
                 }
-                if matches!(self.head, Head::File { versioned: true }) {
-                    if clean && self.source.is_none() {
-                        return install;
-                    }
-                    // A journaled first-pull collision can resume only with
-                    // the original unsent create at the authenticated name.
-                    if self.base_revision == 0
-                        && self.source.is_some_and(|s| s.at_target)
-                        && self.edit.is_some_and(|e| {
-                            e.queued && e.matches_source && !e.displacing && !e.attempted
-                        })
-                    {
-                        return Planned(Plan::Conflict { merge: None });
-                    }
+                if matches!(self.head, Head::Versioned) && clean && self.source.is_none() {
+                    return install;
+                }
+                // A first-pull collision or a lost create reply can journal
+                // a conflict before moving the draft. A peer may already
+                // have moved or deleted the accepted file.
+                if matches!(
+                    self.head,
+                    Head::Versioned | Head::Deletion | Head::RecordedDeletion
+                ) && !self.has_base
+                    && self.source.is_some_and(|s| !s.deleted && s.has_digest)
+                    && self
+                        .edit
+                        .is_some_and(|e| e.queued && e.matches_source && !e.displacing)
+                {
+                    return Planned(Plan::Conflict { merge: None });
                 }
             }
             Journal::Other => return defer,
             Journal::ReleasedBase
-                if !(self.legacy_base
-                    && clean
-                    && matches!(self.head, Head::LegacyDeletion { marked: true })) =>
+                if !(self.legacy_base && clean && matches!(self.head, Head::MarkedLegacy)) =>
             {
                 return defer;
             }
             _ => {}
         }
-        if self.base_deleted
-            && self.base_revision > 0
-            && clean
-            && self.source.is_none_or(|s| s.deleted)
-        {
+        if self.base_deleted && self.has_base && clean && self.source.is_none_or(|s| s.deleted) {
             return if live {
                 install
             } else {
@@ -191,10 +196,7 @@ impl Snapshot {
             return defer;
         }
         if self.legacy_base
-            && (self.base_revision == 0
-                || !self.base_named
-                || !clean
-                || !source.legacy_identity_matches)
+            && (!self.has_base || !self.base_named || !clean || !source.legacy_identity_matches)
         {
             return defer;
         }

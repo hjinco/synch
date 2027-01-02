@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { createManager } from "./__tests__/manager";
+import { createManager, remoteVaultSummary } from "./__tests__/manager";
 import type { CreateRemoteVaultResponse, RemoteVaultBootstrapResponse, StoredRemoteVaultKeySecret } from "./types";
 
 describe("RemoteVaultManager create", () => {
@@ -79,6 +79,23 @@ describe("RemoteVaultManager create", () => {
         kind: "password",
       },
     });
+  });
+
+  it("reports the created ID even when the initial bootstrap fails", async () => {
+    const ids: string[] = [];
+    const manager = createManager({
+      remoteVaultClient: {
+        createRemoteVault: async () => ({ vault: remoteVaultSummary() }),
+        getRemoteVaultBootstrap: async () => { throw new Error("Offline"); },
+      },
+    });
+    const password = "correct horse battery staple";
+    await expect(manager.createRemoteVault(
+      { name: "Notes", password, confirmPassword: password },
+      (id) => ids.push(id),
+    )).rejects.toThrow("Offline");
+    expect(ids).toEqual(["vault-remote"]);
+    expect(manager.getActiveSession()).toBeNull();
   });
 
   it("rejects weak passwords when creating a vault", async () => {

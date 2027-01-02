@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::record::UploadPhase;
 use crate::{ContentFields, Mutation, Pending, Record, RevisionInfo, Row, Status};
 use sync_content::{Operation, v3::Id};
 
@@ -85,18 +86,18 @@ pub struct EntryRow {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(any(test, feature = "test-support"), derive(Deserialize))]
 pub struct PendingRow {
-    /// A local edit queued behind an acknowledgement, never dispatched.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) queued_block: bool,
-    /// Only a matching local marker proves this v2 edit is still unsent.
-    #[serde(skip)]
-    pub(crate) queued_v2: bool,
+    // Only queuedBlock is part of the host snapshot and the move/merge bindings.
+    #[serde(
+        rename = "queuedBlock",
+        default,
+        skip_serializing_if = "UploadPhase::private",
+        serialize_with = "UploadPhase::serialize_block",
+        deserialize_with = "UploadPhase::read_block"
+    )]
+    pub(crate) phase: UploadPhase,
     /// An explicit local deletion observed while awaiting a v2 acknowledgement.
     #[serde(skip)]
     pub(crate) deleted_after_v2: bool,
-    /// Internal snapshot guard stored in the entry's extra fields.
-    #[serde(skip)]
-    pub(crate) upload_attempt: Option<Value>,
     /// A conditional merge that might have reached the working copy.
     #[serde(skip)]
     pub(crate) merge_output: Option<Value>,
@@ -152,69 +153,71 @@ pub struct StateRow {
     pub dirty: Option<PendingRow>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum UploadPhase {
-    Planning,
-    Sending,
-    Committing,
+impl UploadPhase {
+    fn private(&self) -> bool {
+        *self != Self::QueuedBlock
+    }
+
+    fn serialize_block<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(*self == Self::QueuedBlock)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn read_block<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(if bool::deserialize(d)? {
+            Self::QueuedBlock
+        } else {
+            Self::Submitted
+        })
+    }
 }
 
 impl PendingRow {
+    pub fn queued(&self) -> bool {
+        self.phase.queued()
+    }
+
+    pub fn queued_upsert(&self) -> bool {
+        self.op == Operation::Upsert && self.queued()
+    }
+
     pub fn displacing(&self) -> bool {
         self.displacement.is_some()
     }
 
     /// Whether the current v3 edit has not yet been dispatched.
     pub fn queued_block(&self) -> bool {
-        self.queued_block
+        self.phase == UploadPhase::QueuedBlock
     }
 
-    /// Keep the post-dispatch snapshot in sync with the metadata request.
-    pub fn dispatch_metadata(&mut self, mutation: Id, created_at: f64) {
-        self.queued_block = false;
+    /// Bind the snapshot to the actual outgoing request.
+    pub fn dispatch(&mut self, mutation: Id, created_at: f64) {
+        self.phase = UploadPhase::Submitted;
         self.mutation_id = mutation.to_string();
         self.created_at = created_at;
     }
 
+    /// An ordinary upload is bound to its submitted envelope and transfer ID.
+    pub fn upload_commit(&self) -> bool {
+        self.phase == UploadPhase::UploadCommit
+    }
+
     pub fn queued_v2(&self) -> bool {
-        self.queued_v2
+        self.phase == UploadPhase::QueuedV2
     }
 
     pub fn deleted_after_v2(&self) -> bool {
         self.deleted_after_v2
     }
 
-    pub fn upload_attempt(&self) -> Option<&Value> {
-        self.upload_attempt.as_ref()
-    }
-
-    pub fn upload_phase(&self) -> Option<UploadPhase> {
-        serde_json::from_value(self.upload_attempt.as_ref()?["phase"].clone()).ok()
-    }
-
-    /// Project an edit back into the queue after resolving its prior attempt.
     pub fn reopen(&mut self) {
-        self.queued_block = true;
-        self.upload_attempt = None;
+        self.phase = UploadPhase::QueuedBlock;
     }
 }
 
 impl StateRow {
     pub fn committing(&self) -> bool {
-        self.dirty.as_ref().and_then(|p| p.upload_phase()) == Some(UploadPhase::Committing)
-    }
-
-    pub fn sending(&self) -> bool {
-        self.dirty.as_ref().and_then(|p| p.upload_phase()) == Some(UploadPhase::Sending)
-    }
-
-    pub fn upload_id(&self) -> Result<Id, &'static str> {
-        self.dirty
-            .as_ref()
-            .ok_or("Missing upload attempt")?
-            .mutation_id
-            .parse()
+        self.dirty.as_ref().is_some_and(PendingRow::upload_commit)
     }
 
     // A replay and an intervening scan must agree on the same file name
@@ -445,30 +448,22 @@ impl Record {
         }
         let status = self.pending_status?;
         Some(PendingRow {
-            upload_attempt: self.extra.get(Record::UPLOAD_ATTEMPT).cloned(),
             displacement: self.extra.get(Record::DISPLACEMENT).cloned().map(Box::new),
             merge_output: self.extra.get(Record::MERGE_OUTPUT).cloned(),
-            deleted_after_v2: self
-                .extra
-                .get(Record::DELETED_AFTER_V2)
-                .and_then(Value::as_str)
-                == self.pending_mutation_id.as_deref(),
-            queued_v2: self.extra.get(Record::QUEUED_V2).and_then(Value::as_str)
-                == self.pending_mutation_id.as_deref(),
-            queued_block: self.extra.get(Record::QUEUED_BLOCK).and_then(Value::as_str)
-                == self.pending_mutation_id.as_deref(),
+            deleted_after_v2: self.marked(Record::DELETED_AFTER_V2),
+            phase: self.phase(),
             mutation_id: self.pending_mutation_id.clone()?,
             entry_id: self.entry_id.clone(),
             op: self.pending_op?,
-            base_revision: self.pending_base_revision?,
+            base_revision: self.base_revision,
             v3: self.pending_v3.clone(),
             blob_id: self.pending_blob_id.clone(),
             hash: self.pending_hash.clone(),
             encrypted_metadata: self.pending_encrypted_metadata.clone()?,
             created_at: self.pending_created_at?,
-            base_v3: self.pending_base_v3.clone(),
-            base_blob_id: self.pending_base_blob_id.clone(),
-            base_hash: self.pending_base_hash.clone(),
+            base_v3: self.base_v3.clone(),
+            base_blob_id: self.base_blob_id.clone(),
+            base_hash: self.base_hash.clone(),
             blocked: (status == Status::Blocked).then(|| BlockedRow {
                 status,
                 blocked_reason: self.pending_blocked_reason.clone(),

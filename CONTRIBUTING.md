@@ -15,6 +15,21 @@ in examples and logs. Remove credentials and tokens before sharing them.
 - After changing API dependencies, run `pnpm sync:api-lockfile` from the root to update the standalone template.
 - Regenerate `apps/api/web/vendor` on Linux x64 or let API CI update it on a writable branch.
 
+## Obsidian checks
+
+Run `pnpm lint:obsidian` for the same ESLint checks used in regular CI.
+
+To run the release scanner on demand from the main checkout, use
+`pnpm review:obsidian`. It builds production Wasm and runs the pinned Obsidian
+Workflows scanner on a temporary export of the working tree. This requires the
+Wasm build tools and network access. The release workflow runs the scanner by
+default.
+
+The sync and encryption modules are embedded in `main.js` for offline startup
+without decompression. The scanner reports this as one `bundle-inline-wasm`
+warning. Local and release checks show that warning and fail on any other
+warning, error, or inconclusive check.
+
 ## Obsidian release source
 
 From the exported source root, run `pnpm install --frozen-lockfile` and

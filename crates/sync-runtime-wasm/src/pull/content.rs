@@ -1,13 +1,11 @@
 //! Pull content on JavaScript primitives. Bytes stay in `Uint8Array`s.
 
-use crate::operations::Store;
+use crate::store::Store;
 
 use crate::platform::*;
 use js_sys::Error;
-use sync_runtime::{
-    crypto::Cipher,
-    pull::payload::{Cached, Host, PreparedSlot},
-};
+use sync_content::crypto::Cipher;
+use sync_runtime::transfer::v2::pull::payload::{Cached, Host, PreparedSlot};
 use wasm_bindgen::prelude::*;
 
 use crate::crypto::{self, JsBytes, SyncCipher};
@@ -70,7 +68,7 @@ impl Host for JsHost {
             .await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer, JsValue> {
-        Ok(Primitives::download_log(self.js.as_ref()).transfer(path, size))
+        Transfer::new(self.js.as_ref(), path, size)
     }
     fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
         transfer.observe(plaintext_bytes)
@@ -78,6 +76,7 @@ impl Host for JsHost {
     async fn download(
         &self,
         blob_id: &str,
+        limit: Option<u64>,
         hold: sync_resources::memory::Hold,
         transfer: &Transfer,
     ) -> Result<JsBytes, JsValue> {
@@ -86,6 +85,7 @@ impl Host for JsHost {
             &self.context.downloads,
             &self.context.vault,
             blob_id,
+            limit,
             transfer.clone(),
             hold,
         )

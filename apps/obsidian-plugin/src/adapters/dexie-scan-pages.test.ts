@@ -25,9 +25,9 @@ function records(length: number) {
 
 function pending(entryId: string): EntryRecord {
   return {
-    ...clean(entryId), dirty: true, pendingMutationId: "mutation-" + entryId,
-    pendingOp: "upsert", pendingStatus: "pending", pendingBaseRevision: 1,
-    pendingBaseBlobId: entryId, pendingBaseHash: "hash", pendingBlobId: "upload-" + entryId,
+    ...clean(entryId), pendingMutationId: "mutation-" + entryId,
+    pendingOp: "upsert", pendingStatus: "pending", baseRevision: 1,
+    baseBlobId: entryId, baseHash: "hash", pendingBlobId: "upload-" + entryId,
     pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-" + entryId, pendingCreatedAt: 2.25,
   };
 }
@@ -120,7 +120,7 @@ describe("Dexie pending pages", () => {
     const store = await createDexieSyncStore(plugin);
     onTestFinished(() => store.close());
     const owners = async (hash: string | null) => {
-      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]);
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { path: "new.md", oldPath: null, hash } } }]);
       return rows.map(row => row.entryId);
     };
     expect(await owners(null)).toEqual(["moved", "copy", "deleted"]);
@@ -133,6 +133,38 @@ describe("Dexie pending pages", () => {
     expect(await owners("next-hash")).toEqual(["same"]);
     const [full] = await store.readEntries([{ pending: { limit: null, exclude: [] } }]);
     expect(full.map(row => row.entryId)).toEqual(["same", "unrelated"]);
+  });
+
+  it("reads only matching v3 deletes and keeps legacy deletes across rewrites", async () => {
+    const { store } = await fixture(0);
+    const pendingV3 = { metadataKeyVersion: 1, contentKeyVersion: null, length: null, contentRef: null };
+    const deletion = (id: string): EntryRecord => ({
+      ...pending(id), pendingV3, basePath: id + ".md", pendingOp: "delete",
+      pendingBlobId: null, pendingHash: null, localDeleted: true, localPathKey: null,
+    });
+    const write = (put: EntryRecord[]) => store.transactEntries({ op: "reconcile", entries: [], blobs: [] }, () => ({
+      put, remove: [], blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    await write([
+      ...records(256).map(row => deletion(row.entryId)),
+      { ...deletion("legacy"), pendingV3: undefined, basePath: null },
+      { ...deletion("blocked"), basePath: "0001.md", pendingStatus: "blocked", pendingBlockedReason: "incompatible_path" },
+    ]);
+    const owners = async (oldPath: string | null) => {
+      const event = { path: "0007.md", oldPath, hash: null };
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event } }]);
+      return rows.map(row => row.entryId);
+    };
+    const reads = vi.spyOn(IDBIndex.prototype, "getAll");
+    try {
+      expect(await owners("0001.md")).toEqual(["0001", "0007", "legacy"]);
+      expect(reads.mock.results.reduce((n, read) => read.type === "return" ? n + read.value.result.length : n, 0)).toBe(3);
+    } finally {
+      reads.mockRestore();
+    }
+    await write([deletion("legacy"), clean("0007")]);
+    expect(await owners(null)).toEqual([]);
+    expect(await owners("0001.md")).toEqual(["0001"]);
   });
 
   it("preserves creation order across skipped IDs, ties and short tails", async () => {
@@ -166,6 +198,67 @@ describe("Dexie pending pages", () => {
 });
 
 describe("Dexie reconcile pages", () => {
+  it("skips page lookups when a decision does not write entries", async () => {
+    const { db, store } = await fixture(500);
+    await scan(store);
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    try {
+      const request = { op: "reconcile", entries: [], blobs: [] };
+      expect(await store.transactEntries(request, () => null)).toBe(false);
+      expect(await store.transactEntries(request, () => ({
+        remove: [], put: [], blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+      }))).toBe(true);
+      expect(reads).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await db.scanPages.count()).toBe(1);
+  });
+
+  it("reads only the candidate page key and its neighbors for a single edit", async () => {
+    const { db, store } = await fixture(2000);
+    const expected = await scan(store);
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    try {
+      await upsert(store, "0650", "changed.md");
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(reads.mock.results[0].value).toHaveProperty("result", [["0999", "0499"], ["1499", "0999"]]);
+      expect(reads.mock.results[1].value).toHaveProperty("result", [["0499", 0]]);
+      reads.mockClear();
+      await upsert(store, "0650", "again.md");
+      expect(reads).toHaveBeenCalledOnce();
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await db.scanPages.toCollection().primaryKeys()).toEqual([
+      ["0499", 0], ["1499", "0999"], ["1999", "1499"],
+    ]);
+    expected[650] = "again.md";
+    expect(await scan(store)).toEqual(expected);
+  });
+
+  it("deduplicates moved IDs and bounds requests for a large batch", async () => {
+    const { db, store } = await fixture(2000);
+    await scan(store);
+    const replace = (ids: string[]) => store.transactEntries({ op: "reconcile", entries: [], blobs: [] }, () => ({
+      remove: ids, put: ids.map(id => clean(id, "new-" + id + ".md")),
+      blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    try {
+      await replace(["0498", "0499", "0500"]);
+      // A remove and put for one ID share the same two directional reads.
+      expect(reads).toHaveBeenCalledTimes(6);
+      reads.mockClear();
+      await replace(["0501", "0510", "0600", "0750", "0999", "1500", "1999"]);
+      expect(reads).toHaveBeenCalledOnce();
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await db.scanPages.toCollection().primaryKeys()).toEqual([["1499", "0999"]]);
+    expect(await scan(store)).toEqual((await db.entries.toArray()).map(row => row.localPath));
+  });
+
   it("upgrades a v7 vault with the existing checkpoint, progress and entries", async () => {
     const plugin = createPlugin();
     const old = legacyDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)), 7);
@@ -274,8 +367,8 @@ describe("Dexie reconcile pages", () => {
       const rows = await scanRows(reader);
       expect(rows.map(row => Array.isArray(row) ? row[0] : row.entryId)).toEqual(expected);
       expect(rows[0]).toMatchObject({
-        dirty: true, pendingMutationId: "mutation-0000", pendingStatus: "pending", pendingOp: "upsert",
-        pendingBaseRevision: 1, pendingBaseBlobId: "0000", pendingBaseHash: "hash",
+        pendingMutationId: "mutation-0000", pendingStatus: "pending", pendingOp: "upsert",
+        baseRevision: 1, baseBlobId: "0000", baseHash: "hash",
         pendingBlobId: "upload-0000", pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-0000",
         pendingCreatedAt: 2.25,
       });
@@ -365,27 +458,81 @@ describe("Dexie reconcile pages", () => {
     expect(await scan(store)).toEqual(snapshot);
   });
 
-  it("retires upload ranges atomically and keeps unrelated cursors across batches", async () => {
-    const { db, store } = await fixture(40);
-    const ids = records(40).map(row => row.entryId);
-    const parts = ids.flatMap(entryId => ["old", "current"].flatMap(mutation =>
-      ["root", "cursor"].map(part => ({ entryId, mutation, part, value: part })),
-    ));
-    await db.uploadParts.bulkPut(parts);
-    const before = await scan(store);
-    const publish = (path: string) => store.transactEntries({ op: "commitPush", entries: [], blobs: [] }, () => ({
-      retireUploads: ids.map(id => [id, "old"]),
-      remove: ["0001"], put: [clean("0001", path)], blobs: [],
-      progress: { completedEntries: 0, totalEntries: 0 },
-    }));
-    // A unique path failure after all the deletes must roll them back.
-    await expect(publish("0002.md")).rejects.toThrow();
-    expect(await db.uploadParts.count()).toBe(parts.length);
-    expect(await scan(store)).toEqual(before);
-    expect(await publish("moved.md")).toBe(true);
-    expect(await db.uploadParts.toArray()).toEqual(parts.filter(p => p.mutation === "current")
-      .sort((a, b) => a.entryId.localeCompare(b.entryId) || a.part.localeCompare(b.part)));
-    expect((await db.entries.get("0001"))?.localPath).toBe("moved.md");
+  it("keeps local recovery and current commit records separate from abandoned uploads", async () => {
+    const name = syncStoreDbName(getOrCreateLocalVaultId(createPlugin()));
+    const old = legacyDatabase(name, 7);
+    const pendingV3 = { metadataKeyVersion: 1, contentKeyVersion: 1, length: 4, contentRef: null };
+    const protectedRows = [
+      { ...pending("move"), pendingV3, v3Displacement: { slot: 0 } },
+      { ...pending("merge"), pendingV3, v3MergeOutput: {} },
+      { ...pending("write"), pendingV3 },
+      { ...pending("commit"), pendingV3, uploadCommitMutationId: "mutation-commit" },
+    ];
+    await old.table("textMerges").put({ entryId: "write" });
+    await old.table("entries").bulkPut([
+      ...protectedRows, { ...pending("queued"), queuedV2MutationId: "mutation-queued" },
+    ]);
+    await old.table("entries").update("move", { v3UploadAttempt: { phase: "sending" } });
+    old.close();
+    const db = new SyncDexieDatabase(name);
+    onTestFinished(() => db.close());
+    expect(await db.entries.bulkGet(protectedRows.map(row => row.entryId))).toEqual(protectedRows);
+    expect(await db.entries.get("queued")).not.toHaveProperty("pendingMutationId");
+  });
+
+  it("rediscovers old uploads from disk after upgrade even when the saved file stats still match", async () => {
+    const plugin = createPlugin();
+    const old = legacyDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)), 7);
+    const id = "00000000-0000-4000-8000-000000000001";
+    const base = {
+      metadataKeyVersion: 1, contentKeyVersion: 1, length: 4,
+      contentRef: { rootKind: "block" as const, rootId: "00000000-0000-4000-8000-000000000002" },
+    };
+    const edit = {
+      ...pending(id), basePath: "edit.md", baseDeleted: false, baseV3: base, baseBlobId: null,
+      remotePath: "edit.md", remotePathKey: "edit.md", remoteV3: base, remoteBlobId: null,
+      baseHash: "ab".repeat(32), remoteHash: "ab".repeat(32), localHash: "cd".repeat(32),
+      localPath: "edit.md", localPathKey: "edit.md", localBlobId: null, localV3: { ...base, contentRef: null },
+      pendingV3: { ...base, contentRef: null }, v3UploadAttempt: { phase: "committing" },
+    };
+    const create = {
+      ...createEmptyEntryRecord("new"), localKnown: true, localDeleted: false, localPath: "new.md",
+      localPathKey: "new.md", pendingOp: "upsert", pendingStatus: "pending", pendingCreatedAt: 1,
+      pendingMutationId: "new-edit", queuedBlockMutationId: "new-edit", pendingV3: edit.pendingV3,
+    };
+    await old.table("entries").bulkPut([edit, create]);
+    await old.table("uploadParts").put({ entryId: id, mutation: edit.pendingMutationId, part: "1" });
+    await old.table("metadata").put({
+      id: METADATA_ID, remoteVaultId: "00000000-0000-4000-8000-000000000009", lastPulledCursor: 12,
+      progressSnapshotVersion: 1, progressCompletedEntries: 0, progressTotalEntries: 2,
+    });
+    old.close();
+
+    const store = await createDexieSyncStore(plugin);
+    onTestFinished(() => store.close());
+    const db = new SyncDexieDatabase(old.name);
+    onTestFinished(() => db.close());
+    const [row] = await db.entries.toArray();
+    expect(db.backendDB().objectStoreNames.contains("uploadParts")).toBe(false);
+    expect(await db.entries.count()).toBe(1);
+    expect(row).toMatchObject({
+      entryId: id, baseRevision: 1, localHash: edit.baseHash, localV3: base, localSize: null, localMtime: null,
+    });
+    expect(row).not.toHaveProperty("v3UploadAttempt");
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getCursor()).toBe(12);
+    expect(await store.countSyncProgress()).toEqual({ completedEntries: 1, totalEntries: 1 });
+    const contentRuntime = new SyncContentRuntime();
+    onTestFinished(() => contentRuntime.dispose());
+    const service = testScan({
+      contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => new Uint8Array(32),
+      scanner: { listFiles: async () => ["edit.md", "new.md"].map((path, i) => ({
+        path, size: 4, mtime: 1.25, readBytes: async () => new Uint8Array(4).fill(i),
+      })) },
+    });
+    expect(await service.reconcileOnce()).toEqual({
+      filesScanned: 2, filesQueuedForUpsert: 2, filesQueuedForDelete: 0,
+    });
   });
 
   it.each([1, undefined])("keeps pages disabled after a downgrade to progress version %s", async version => {
@@ -450,6 +597,33 @@ describe("Dexie reconcile pages", () => {
     await db.scanPages.put({ ...page!, last: "0420" });
     await upsert(store, "0042", "changed.md");
     expect((await scan(store))[42]).toBe("changed.md");
+    expect(await db.scanPages.count()).toBe(2);
+  });
+
+  it("does not revive an older overlapping tail when invalidating the newer one", async () => {
+    const { db, store } = await fixture(800);
+    await scan(store);
+    const older = await db.scanPages.get(["0799", "0499"]);
+    await upsert(store, "0700", "new.md");
+    await db.entries.bulkPut(records(1000).slice(800));
+    expect((await scan(store))[700]).toBe("new.md");
+    // Both tails have valid checksums. Only their overlap reveals the stale copy.
+    await db.scanPages.put(older!);
+    await upsert(store, "0999", "latest.md");
+    const snapshot = await scan(store);
+    expect(snapshot[700]).toBe("new.md");
+    expect(snapshot[999]).toBe("latest.md");
+  });
+
+  it("detects overlaps beyond a write's lookup window before reusing pages", async () => {
+    const { db, store } = await fixture(1000);
+    const expected = await scan(store);
+    const page = await db.scanPages.get(["0499", 0]);
+    // These two keys look disjoint, but both mask the original first page.
+    await db.scanPages.bulkPut([{ ...page!, last: "0100" }, { ...page!, after: "0100", last: "0200" }]);
+    await upsert(store, "0042", "changed.md");
+    expected[42] = "changed.md";
+    expect(await scan(store)).toEqual(expected);
     expect(await db.scanPages.count()).toBe(2);
   });
 

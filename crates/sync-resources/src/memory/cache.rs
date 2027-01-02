@@ -1,4 +1,4 @@
-//! Each runtime has its own ciphertext cache. A shared byte budget
+//! Snapshots and ciphertext use separate cache handles. A shared byte budget
 //! reclaims the oldest entry across all bindings before queuing active work.
 use super::{AdmissionMetrics, Budget};
 use std::collections::{BTreeMap, HashMap};
@@ -116,10 +116,26 @@ impl<K: PartialEq, V> Budget<K, V> {
         value: impl FnOnce() -> V,
         size: u64,
     ) {
-        if !self.waiting.is_empty() || self.mode == super::Mode::Exclusive {
+        if self.mode == super::Mode::Exclusive {
             return;
         }
-        let available = self.limit - self.reserved();
+        // A full scan queues reads behind the disk/CPU permits even when
+        // memory is idle. Leave space for the next read before retaining
+        // its predecessor. Other grants can still evict these bytes.
+        let mut available = self.limit - self.reserved();
+        if let Some(next) = self.waiting.front() {
+            if next.policy == super::Policy::Exclusive
+                || next
+                    .work
+                    .is_none_or(|w| w.stage != super::Stage::ReadAndHash)
+            {
+                return;
+            }
+            available -= next.bytes;
+            if available < size as f64 {
+                return;
+            }
+        }
         let Some(cache) = self.caches.get_mut(&cache) else {
             return;
         };

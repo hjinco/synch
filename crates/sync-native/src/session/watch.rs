@@ -6,16 +6,16 @@ use std::{
     collections::BTreeSet,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use sync_resources::memory::{ContentReservation, Hold, LocalStages};
-use sync_runtime::application::blocks::upload_purpose;
 use sync_runtime::{
     local::events::{
         self, Change, FileRead, Observer, Outcome,
         dispatch::{Inspection, Kind, Rename, Source},
     },
-    operations::events::{EventHost, QueuedEvent, submit},
+    session::events::{EventHost, submit},
+    transfer::v3::upload_purpose,
 };
 
 /// Structural and ambiguous events need the scanner's rename and deferred-path
@@ -24,6 +24,7 @@ use sync_runtime::{
 struct Changes {
     rescan: bool,
     modified: BTreeSet<String>,
+    last_modified: Option<Instant>,
 }
 impl Changes {
     fn add(&mut self, base: &Path, event: notify::Result<Event>) -> bool {
@@ -57,6 +58,7 @@ impl Changes {
                 && self.modified.len() < 256
             {
                 self.modified.insert(path);
+                self.last_modified = Some(Instant::now());
             } else {
                 self.rescan = true;
             }
@@ -65,6 +67,7 @@ impl Changes {
     }
 }
 struct Modified {
+    received: Option<Instant>,
     stages: LocalStages<Vec<u8>, Error>,
     run: Run,
     path: String,
@@ -72,6 +75,10 @@ struct Modified {
 impl Source for Modified {
     type Error = Error;
     type File = ();
+    fn elapsed_ms(&self) -> f64 {
+        self.received
+            .map_or(0., |at| at.elapsed().as_secs_f64() * 1000.)
+    }
     fn current(&self) -> Result<bool> {
         self.stages.check()?;
         Ok(self.run.watcher.borrow().is_some())
@@ -154,7 +161,7 @@ impl EventHost for Run {
     type File = ();
     async fn observe(
         &self,
-        attachment: &sync_runtime::operations::Attachment<crate::store::Store>,
+        attachment: &sync_runtime::session::Attachment<crate::store::Store>,
         path: String,
         change: Change,
         _: Option<()>,
@@ -166,7 +173,7 @@ impl EventHost for Run {
                 let io = LocalIo {
                     run: self.clone(),
                     source,
-                    edits: sync_runtime::realtime::LocalEdits::new(None),
+                    edits: sync_protocol::realtime::LocalEdits::new(None),
                     stages: LocalStages::new(self.live.stages.as_ref(), local::now),
                     store: store.clone(),
                 };
@@ -174,11 +181,11 @@ impl EventHost for Run {
             })
             .await
     }
-    fn record(&self, _: &QueuedEvent<'_>) -> Result<()> {
-        Ok(())
-    }
     fn notify(&self) -> Result<()> {
         self.engine.local_changed(self)
+    }
+    fn notify_note_edit(&self, elapsed_ms: f64) -> Result<()> {
+        self.engine.note_edited(self, elapsed_ms)
     }
 }
 impl Run {
@@ -217,7 +224,7 @@ impl Run {
                 }
                 let changes = std::mem::take(&mut *pending.lock().expect("watch queue poisoned"));
                 if let Err(e) = run.apply_events(changes).await {
-                    use sync_runtime::scheduler::errors::FailureHost;
+                    use sync_runtime::driver::errors::FailureHost;
                     let _ = run.surface(&e);
                 }
             }
@@ -228,11 +235,16 @@ impl Run {
         if changes.rescan {
             return self.engine.request_reconcile(self).await;
         }
+        // Keep a batch together while the watcher submits its paths in order.
+        let received = changes
+            .last_modified
+            .filter(|_| changes.modified.len() == 1);
         for path in changes.modified {
             if self.watcher.borrow().is_none() {
                 break;
             }
             let change = Modified {
+                received,
                 stages: LocalStages::new(self.live.stages.as_ref(), local::now),
                 run: self.clone(),
                 path,

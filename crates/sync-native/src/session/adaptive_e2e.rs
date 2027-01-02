@@ -2,9 +2,9 @@
 //! disposal, including its persisted note acknowledgement and restart cursor.
 use super::*;
 use std::cell::Cell;
+use sync_protocol::transport::v3::{Reply, Request};
 use sync_resources::memory::{ResourceLimits, ResourceProfile};
-use sync_runtime::application::pull::PullStore;
-use sync_runtime::transport::v3::{Reply, Request};
+use sync_runtime::execution::selection::PullStore;
 use sync_vault_store::{Lookup, Tables};
 
 pub(super) async fn open(
@@ -12,8 +12,9 @@ pub(super) async fn open(
     mut access: Access,
     key: Zeroizing<Vec<u8>>,
     tasks: LocalTasks<Error>,
+    engine: Rc<SyncRuntime<Socket, Store>>,
 ) -> Result<Run> {
-    sync_runtime::realtime::test_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
+    sync_protocol::realtime::test_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
     let caps = ResourceLimits {
         bytes: 44 << 20,
         protected_bytes: 8 << 20,
@@ -36,7 +37,16 @@ pub(super) async fn open(
         put_batches: Cell::default(),
         get_batches: Cell::default(),
     });
-    Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
+    Run::start_engine(
+        store,
+        access,
+        key,
+        tasks,
+        (Default::default(), None),
+        budget,
+        engine,
+    )
+    .await
 }
 
 // Drop the accepted reply before the runtime can apply it or retry. The
@@ -123,7 +133,7 @@ impl Probe {
                 .await?;
             if note[0]
                 .first()
-                .is_some_and(|row| row.base_revision == 1 && !row.dirty)
+                .is_some_and(|row| row.base_revision == 1 && !row.is_dirty())
             {
                 self.interrupted.set(true);
                 self.budget.cancel(invalid("Cancelled adaptive transfer"));
@@ -161,7 +171,7 @@ impl Run {
                     serde_json::json!({
                         "path": path, "id": row.entry_id, "base": row.base_revision,
                         "remote": row.remote_revision, "v3": row.pending_v3.is_some() || row.base_v3.is_some(),
-                        "dirty": row.dirty || row.has_pending(),
+                        "dirty": row.is_dirty(),
                     })
                 })
                 .collect();

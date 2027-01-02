@@ -8,7 +8,8 @@ export const DEFAULT_SYNC_FILE_RULES: SyncFileRules = {
   "includePdf": true,
   "includeOtherFiles": false,
   "excludedFolders": [],
-  "includedHiddenFolders": []
+  "includedHiddenFolders": [],
+  "excludedPatterns": []
 };
 
 export const DEFAULT_VAULT_CONFIG_SYNC_RULES: VaultConfigSyncRules = {

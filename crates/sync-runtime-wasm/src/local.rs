@@ -1,28 +1,31 @@
 pub(crate) mod change;
-
-use crate::operations::Store;
-use crate::platform::wait_held;
-use sync_resources::memory::LocalStages;
+pub(crate) mod observed;
+pub(crate) mod scan;
 
 use crate::{
     crypto::SyncCipher,
     memory::{ByteBudget, ContentReservation},
+    platform::wait_held,
+    store::Store,
 };
 use js_sys::{Error, JSON, Promise};
 use serde::{Serialize, de::DeserializeOwned};
 use std::cell::Cell;
-use sync_content::v3::Id;
+use sync_content::{Context, Metadata, v3::Id};
+use sync_protocol::realtime::{Deployment, DeploymentState, LocalEdits, SyncProtocol};
+use sync_resources::memory::{LocalStages, Purpose};
 use sync_runtime::{
-    application::blocks::{snapshot_fits, upload_purpose},
+    execution::mutation::Writer,
     local::{
         Paths,
         events::{self, Events, Observer},
         read,
+        reconcile::{FileSource, Listed, Scan},
     },
-    memory::Purpose,
-    mutation::{Context, Metadata, Writer},
-    realtime::{Deployment, DeploymentState, LocalEdits, SyncProtocol},
-    reconcile::{FileSource, Listed, Scan},
+    transfer::{
+        v2::push::payload::upload_fits,
+        v3::{snapshot_fits, upload_purpose},
+    },
 };
 use sync_vault_store::{Op, Pending, read::Read};
 use wasm_bindgen::prelude::*;
@@ -59,7 +62,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = fileCount)]
     fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
     #[wasm_bindgen(method, getter, js_name = canSnapshot)]
-    fn can_snapshot(this: &Listing) -> bool;
+    pub(crate) fn can_snapshot(this: &Listing) -> bool;
     #[wasm_bindgen(method, js_name=deferHash)]
     fn defer_hash(this: &Listing, error: &JsValue, retrying: bool) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
@@ -78,14 +81,21 @@ extern "C" {
     fn stale(this: &Host) -> JsValue;
 }
 
-impl crate::scheduler::Run {
+impl crate::session::Run {
     pub(crate) async fn edit_protocol(&self) -> Result<LocalEdits, JsValue> {
-        SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
+        use sync_runtime::session::RulesHost;
+        let edits = SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
             let (hostname, stored): (Option<String>, DeploymentState) =
                 decode(self.io.local_deployment().await?)?;
-            Ok((Deployment::from_hostname(hostname.as_deref()), stored))
+            Ok::<_, JsValue>((Deployment::from_hostname(hostname.as_deref()), stored))
         })
-        .await
+        .await?;
+        if let Some(store) = self.engine.store() {
+            store
+                .edits()
+                .configure(&self.current_rules()?.rules.config_dir);
+        }
+        Ok(edits)
     }
 }
 
@@ -93,7 +103,7 @@ pub(crate) struct Io<P = ()> {
     budget: ByteBudget,
     snapshot: Option<SyncProtocol>,
     edits: LocalEdits,
-    engine: Option<std::rc::Rc<crate::operations::Engine>>,
+    engine: Option<std::rc::Rc<crate::runtime::Engine>>,
     stages: Stages,
     source: P,
     host: Host,
@@ -132,12 +142,11 @@ impl Io {
         self,
         source: T,
         stages: Stages,
-        engine: std::rc::Rc<crate::operations::Engine>,
-        protocol: LocalEdits,
+        engine: std::rc::Rc<crate::runtime::Engine>,
     ) -> Io<T> {
-        let mut io = Io {
+        Io {
             snapshot: None,
-            edits: protocol,
+            edits: LocalEdits::new(None),
             engine: Some(engine),
             stages,
             budget: self.budget,
@@ -146,13 +155,11 @@ impl Io {
             cipher: self.cipher,
             draft_vault: self.draft_vault,
             source,
-        };
-        io.set_protocol(protocol);
-        io
+        }
     }
 }
 impl<P> Io<P> {
-    fn set_protocol(&mut self, edits: LocalEdits) {
+    pub(crate) fn set_protocol(&mut self, edits: LocalEdits) {
         self.edits = edits;
         let protocol = edits.protocol;
         // Before first contact, the host must still account for both copies
@@ -179,7 +186,7 @@ impl<P> Io<P> {
         match protocol {
             SyncProtocol::V3 => snapshot_fits(&self.budget, purpose, size as u64),
             // V2 needs one complete envelope within the adapter range.
-            SyncProtocol::V2 => sync_runtime::push::v2::payload::upload_fits(&self.budget, size),
+            SyncProtocol::V2 => upload_fits(&self.budget, size),
         }
     }
 
@@ -326,14 +333,23 @@ impl<P> Events for Io<P> {
 }
 
 pub(crate) struct ScanSource {
-    pub(crate) run: crate::scheduler::Run,
+    pub(crate) run: crate::session::Run,
     pub(crate) listing: Listing,
+    pub(crate) can_snapshot: bool,
     pub(crate) retrying: bool,
     pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
+    pub(crate) poll: Cell<Option<crate::local::scan::PollSnapshot>>,
 }
 
 type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
+    fn remember_listing(&self) {
+        self.source
+            .index
+            .poll
+            .replace(self.source.poll.take().filter(|p| !p.watch.changed()));
+    }
+
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.stages.scan_width(requested)
     }
@@ -357,7 +373,7 @@ impl Scan for Scanner {
     async fn yield_if_needed(&self) -> Result<(), JsValue> {
         self.source.listing.yield_if_needed().await
     }
-    async fn entries(&self) -> Result<sync_runtime::reconcile::Entries, JsValue> {
+    async fn entries(&self) -> Result<sync_runtime::local::reconcile::Entries, JsValue> {
         self.source.index.load(&self.tables, &self.budget).await
     }
     fn file_count(&self, source: FileSource) -> Result<usize, JsValue> {
@@ -408,8 +424,12 @@ impl Scan for Scanner {
         self.source.run.engine.recheck_snapshot(path)
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (self.snapshot.is_none() || self.source.listing.can_snapshot())
-            && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
+        let allowed = (self.snapshot.is_none() || self.source.can_snapshot)
+            && self.can_snapshot(upload_purpose(&file.path), file.stat.size);
+        if !allowed {
+            self.source.poll.take();
+        }
+        allowed
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
@@ -427,13 +447,18 @@ impl Scan for Scanner {
                             times.set_index(1, f64::NAN);
                             (js_sys::Date::now(), times)
                         });
+                        let capture = self.capture(&self.source.index.uploads, &file.path, size);
                         let task = self.source.listing.hash_listed(
                             file.handle,
                             Some(size),
                             timing.as_ref().map(|(_, times)| times),
+                            capture.as_ref().map(|c| &c.output),
                         );
                         let hash = local_hash(wait_held(task, hold).await?)?;
                         self.stages.check()?;
+                        if let Some(capture) = capture {
+                            capture.save(budget, &hash, file.stat);
+                        }
                         if let Some((started, times)) = timing {
                             budget.scan_completed(
                                 started,
@@ -456,10 +481,12 @@ impl Scan for Scanner {
             },
             async |grant| {
                 let hold = grant.hold(byte_count(size)?)?;
-                let task =
-                    self.source
-                        .listing
-                        .hash_listed(file.handle, self.snapshot.map(|_| size), None);
+                let task = self.source.listing.hash_listed(
+                    file.handle,
+                    self.snapshot.map(|_| size),
+                    None,
+                    None,
+                );
                 local_hash(wait_held(task, hold).await?)
             },
         )
@@ -482,9 +509,15 @@ extern "C" {
         handle: usize,
         limit: Option<f64>,
         times: Option<&js_sys::Float64Array>,
+        capture: Option<&js_sys::Object>,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashCurrent)]
-    fn hash_current(this: &EventFile, reserved: f64, snapshot: bool) -> Result<Promise, JsValue>;
+    fn hash_current(
+        this: &EventFile,
+        reserved: f64,
+        snapshot: bool,
+        capture: Option<&js_sys::Object>,
+    ) -> Result<Promise, JsValue>;
 }
 
 fn local_hash(value: JsValue) -> Result<String, JsValue> {
@@ -512,12 +545,15 @@ pub async fn hash_local_file(
     let bytes = byte_count(size)?;
     let grant = budget.request_hash(bytes).await?;
     let hold = grant.hold(bytes)?;
-    local_hash(wait_held(io.hash_listed(0, Some(size), None), hold).await?)
+    local_hash(wait_held(io.hash_listed(0, Some(size), None, None), hold).await?)
 }
 
 pub(super) struct EventSource {
-    run: crate::scheduler::Run,
-    file: EventFile,
+    index: std::rc::Rc<crate::store::IndexCache>,
+    path: String,
+    run: crate::session::Run,
+    file: Option<EventFile>,
+    initial_size: f64,
     purpose: Purpose,
 }
 
@@ -531,14 +567,14 @@ impl Observer for Io<EventSource> {
         Ok(())
     }
     fn can_read(&self, minimum: f64) -> bool {
-        self.can_snapshot(self.source.purpose, self.source.file.initial_size())
+        self.can_snapshot(self.source.purpose, self.source.initial_size)
             && self.can_snapshot(self.source.purpose, minimum)
     }
     async fn reserve_delete(&self) -> Result<Option<Self::Reservation>, JsValue> {
         Ok(self.stages.reserve_delete().await?.map(|grant| (0., grant)))
     }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
-        let size = self.source.file.initial_size().max(minimum);
+        let size = self.source.initial_size.max(minimum);
         let grant = self
             .stages
             .guard(self.reserve_hash(&self.budget, self.source.purpose, size))
@@ -558,16 +594,32 @@ impl Observer for Io<EventSource> {
         })?;
         self.stages
             .event(self.source.purpose, async {
-                let file = &self.source.file;
+                let file = self
+                    .source
+                    .file
+                    .as_ref()
+                    .ok_or_else(|| Self::invalid("Missing local file reader."))?;
+                let capture =
+                    self.capture(&self.source.index.uploads, &self.source.path, reservation.0);
                 let value = wait_held(
-                    file.hash_current(reservation.0, self.snapshot.is_some()),
+                    file.hash_current(
+                        reservation.0,
+                        self.snapshot.is_some(),
+                        capture.as_ref().map(|c| &c.output),
+                    ),
                     hold,
                 )
                 .await?;
                 if value.is_null() {
                     self.source.run.defer_snapshot(&file.deferred());
                 }
-                decode(value)
+                let result = decode(value)?;
+                if let (Some(capture), events::FileRead::Ready(content)) = (capture, &result)
+                    && let Some(stat) = content.stat
+                {
+                    capture.save(&self.budget, &content.hash, stat);
+                }
+                Ok(result)
             })
             .await
     }

@@ -1,11 +1,10 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { describe, expect, it } from "bun:test";
 
-
 import { normalizeSynchPluginSettings } from "./schema";
 
 describe("normalizeSynchPluginSettings", () => {
-  const defaultApiBaseUrl = "https://api.synch.test";
+  const defaultApiBaseUrl = "https://default.synch.test";
 
   function normalize(overrides: Record<string, unknown>) {
     return normalizeSynchPluginSettings({ fileRules: DEFAULT_SYNC_FILE_RULES, ...overrides }, defaultApiBaseUrl);
@@ -29,6 +28,7 @@ describe("normalizeSynchPluginSettings", () => {
     expect(settings.apiBaseUrl).toBe(defaultApiBaseUrl);
     expect(settings.syncEnabled).toBe(true);
     expect(settings.syncIntervalMs).toBe(0);
+    expect(settings.language).toBe("auto");
     expect(settings.vaultConfigSync).toEqual(DEFAULT_VAULT_CONFIG_SYNC_RULES);
   });
 
@@ -36,16 +36,13 @@ describe("normalizeSynchPluginSettings", () => {
     expect(normalize({ apiBaseUrl: " https://api.synch.test/// " }).apiBaseUrl).toBe("https://api.synch.test");
   });
 
-  it("defaults invalid and non-http API base URLs", () => {
-    expect(normalize({ apiBaseUrl: "not-a-url" }).apiBaseUrl).toBe(defaultApiBaseUrl);
-
-    expect(normalize({ apiBaseUrl: "ftp://api.synch.test" }).apiBaseUrl).toBe(defaultApiBaseUrl);
-  });
-
-  it("defaults API base URLs with query strings or fragments", () => {
-    expect(normalize({ apiBaseUrl: "https://api.synch.test?env=dev" }).apiBaseUrl).toBe(defaultApiBaseUrl);
-
-    expect(normalize({ apiBaseUrl: "https://api.synch.test#dev" }).apiBaseUrl).toBe(defaultApiBaseUrl);
+  it.each([
+    "not-a-url",
+    "ftp://api.synch.test",
+    "https://api.synch.test?env=dev",
+    "https://api.synch.test#dev",
+  ])("falls back to the default for invalid saved API URL %s", (apiBaseUrl) => {
+    expect(normalize({ apiBaseUrl }).apiBaseUrl).toBe(defaultApiBaseUrl);
   });
 
   it("normalizes the persisted sync enabled flag", () => {
@@ -66,6 +63,53 @@ describe("normalizeSynchPluginSettings", () => {
   it("accepts supported sync intervals and defaults invalid values to realtime", () => {
     for (const [syncIntervalMs, expected] of [[180_000, 180_000], [30 * 60_000, 30 * 60_000], [42_000, 0]]) {
       expect(normalizeSynchPluginSettings({ syncIntervalMs }, defaultApiBaseUrl).syncIntervalMs).toBe(expected);
+    }
+  });
+
+  it("defaults missing excludedPatterns for legacy settings", () => {
+    const legacy = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          includeImages: true,
+          includeAudio: false,
+          includeVideos: false,
+          includePdf: true,
+          includeOtherFiles: false,
+          excludedFolders: ["Archive"],
+          includedHiddenFolders: [],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(legacy.fileRules.excludedPatterns).toEqual([]);
+    expect(legacy.fileRules.excludedFolders).toEqual(["Archive"]);
+  });
+
+  it("preserves valid excludedPatterns and rejects invalid patterns", () => {
+    const valid = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          ...DEFAULT_SYNC_FILE_RULES,
+          excludedPatterns: [" *.tmp ", "exports/**/", "*.tmp", ""],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(valid.fileRules.excludedPatterns).toEqual(["*.tmp", "exports/**"]);
+  });
+
+  it("preserves supported language overrides and defaults invalid values to auto", () => {
+    for (const [language, expected] of [
+      ["auto", "auto"],
+      ["uk", "uk"],
+      ["ru", "ru"],
+      ["ko", "ko"],
+      ["fr", "auto"],
+      [null, "auto"],
+    ] as const) {
+      expect(normalizeSynchPluginSettings({ language }, defaultApiBaseUrl).language).toBe(expected);
     }
   });
 });

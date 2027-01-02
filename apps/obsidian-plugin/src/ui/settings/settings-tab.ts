@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, type SettingDefinitionItem } from "obsidian";
+import { App, Plugin, PluginSettingTab, type ButtonComponent, type SettingDefinitionItem } from "obsidian";
 
 import { ServerVersionRow } from "./server-version";
 import type { SynchUiEvent } from "../ui-events";
@@ -11,13 +11,16 @@ import {
   type SynchSettingDefinitionsHost,
 } from "./setting-definitions";
 import type {
+  ConflictRowSettingControls,
   StorageRowSettingControls,
   SyncRowSettingControls,
 } from "./sections";
 
 export class SynchSettingTab extends PluginSettingTab {
+  private signInButton: ButtonComponent | null = null;
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
+  private conflictRowControls: ConflictRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
   private isRetryingConnection = false;
@@ -35,10 +38,7 @@ export class SynchSettingTab extends PluginSettingTab {
     // after a vault disconnect). Drop the previous render's controls so
     // stale rows stop receiving UI events; rows still present re-register
     // their controls from their render callbacks.
-    this.syncRowControls?.dispose();
-    this.syncRowControls = null;
-    this.storageRowControls?.dispose();
-    this.storageRowControls = null;
+    this.disposeControls();
     return buildSynchSettingDefinitions(this.createDefinitionsHost());
   }
 
@@ -58,8 +58,13 @@ export class SynchSettingTab extends PluginSettingTab {
     this.update();
   }
 
-  refreshBlockedFileWarning(): void {
-    this.syncRowControls?.refreshBlockedFileWarning();
+  private disposeControls(): void {
+    this.signInButton = null;
+    this.syncRowControls?.dispose();
+    this.syncRowControls = null;
+    this.storageRowControls?.dispose();
+    this.storageRowControls = null;
+    this.conflictRowControls = null;
   }
 
   /**
@@ -72,6 +77,9 @@ export class SynchSettingTab extends PluginSettingTab {
    */
   handleUiEvent(event: SynchUiEvent): void {
     switch (event.type) {
+      case "server-save-state-changed":
+        this.signInButton?.setDisabled(this.controller.isChangingApiServer());
+        return;
       case "sync-status-changed":
         this.syncRowControls?.refreshSyncStatus();
         return;
@@ -79,16 +87,16 @@ export class SynchSettingTab extends PluginSettingTab {
         this.storageRowControls?.refreshStorageStatus();
         return;
       case "blocked-file-changed":
-        this.refreshBlockedFileWarning();
+        this.syncRowControls?.refreshBlockedFileWarning();
+        return;
+      case "conflict-count-changed":
+        this.conflictRowControls?.refreshConflictCount();
         return;
     }
   }
 
   hide(): void {
-    this.syncRowControls?.dispose();
-    this.syncRowControls = null;
-    this.storageRowControls?.dispose();
-    this.storageRowControls = null;
+    this.disposeControls();
     this.serverVersion = new ServerVersionRow();
     super.hide();
   }
@@ -107,11 +115,15 @@ export class SynchSettingTab extends PluginSettingTab {
         this.isRetryingConnection = value;
       },
       requestRefresh: () => this.refresh(),
+      setSignInButton: (button) => { this.signInButton = button; },
       setSyncRowControls: (controls) => {
         this.syncRowControls = controls;
       },
       setStorageRowControls: (controls) => {
         this.storageRowControls = controls;
+      },
+      setConflictRowControls: (controls) => {
+        this.conflictRowControls = controls;
       },
     };
   }

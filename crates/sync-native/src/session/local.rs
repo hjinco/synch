@@ -1,13 +1,17 @@
 use super::*;
 use std::time::UNIX_EPOCH;
+use sync_content::{Context, Metadata};
+use sync_protocol::realtime::{LocalEdits, SyncProtocol};
 use sync_resources::memory::LocalStages;
-use sync_runtime::application::blocks::upload_purpose;
 use sync_runtime::{
-    local::{Paths, events::Events},
-    mutation::{self, Context, Writer},
-    operations::{FileSelection, LocalHost},
-    realtime::{LocalEdits, SyncProtocol},
-    reconcile::{FileSource, Listed, Scan},
+    execution::mutation::Writer,
+    local::{
+        Paths,
+        events::Events,
+        reconcile::{FileSource, Listed, Scan},
+    },
+    session::{FileSelection, LocalHost},
+    transfer::v3::upload_purpose,
 };
 use sync_vault_store::{self as store, Op, Pending, Row, read};
 
@@ -32,12 +36,16 @@ impl<S> Deref for LocalIo<S> {
 }
 impl Run {
     pub(super) async fn edit_protocol(&self) -> Result<LocalEdits> {
-        SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
+        let edits = SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
             let data = self.store.app_data().clone();
             let base = self.access.base_url().to_owned();
             blocking(move || data.local_deployment(&base)).await
         })
-        .await
+        .await?;
+        self.store
+            .edits()
+            .configure(&self.selection.rules.config_dir);
+        Ok(edits)
     }
 
     pub(super) fn local_io(&self) -> LocalIo {
@@ -62,7 +70,7 @@ impl Writer for Run {
         now()
     }
     async fn encrypt(&self, path: &str, hash: Option<&str>, c: Context<'_>) -> Result<String> {
-        let metadata = mutation::Metadata {
+        let metadata = Metadata {
             path: path.into(),
             hash: hash.map(str::to_owned),
         };
@@ -167,7 +175,7 @@ impl Scan for Listing {
     type Error = Error;
     type Local = LocalIo;
     type Budget = ();
-    async fn entries(&self) -> Result<sync_runtime::reconcile::Entries> {
+    async fn entries(&self) -> Result<sync_runtime::local::reconcile::Entries> {
         self.io.store.reconcile_entries().map(Into::into)
     }
     fn budget(&self) {}
@@ -273,7 +281,7 @@ impl<S> LocalIo<S> {
                 .fits_for(Vault::DIGEST_WINDOW as u64, upload_purpose(path))
     }
 }
-impl operations::Runtime for Run {
+impl session::RulesHost for Run {
     type Error = Error;
     fn current_rules(&self) -> Result<Rc<FileSelection>> {
         Ok(self.selection.clone())
@@ -292,12 +300,12 @@ impl operations::Runtime for Run {
 }
 impl LocalHost for Run {
     type FileStore = Store;
-    fn attachment(&self) -> Option<sync_runtime::operations::Attachment<Self::FileStore>> {
+    fn attachment(&self) -> Option<sync_runtime::session::Attachment<Self::FileStore>> {
         self.engine.attached()
     }
     async fn replay_files(
         &self,
-        attachment: &sync_runtime::operations::Attachment<Self::FileStore>,
+        attachment: &sync_runtime::session::Attachment<Self::FileStore>,
     ) -> Result<()> {
         self.live
             .replay_local(self, attachment, RecoverySource)
@@ -314,24 +322,20 @@ impl LocalHost for Run {
     fn scanning(&self, _: bool) -> Result<()> {
         Ok(())
     }
-
-    fn deleted(&self, _: Vec<String>) -> Result<()> {
-        Ok(())
-    }
 }
 
-impl operations::ScanHost for Run {
+impl session::ScanHost for Run {
     type Listing = Listing;
     fn prepare_listing(
         &self,
         store: Store,
     ) -> Result<(
-        sync_runtime::reconcile::Options,
+        sync_runtime::local::reconcile::Options,
         impl AsyncFn() -> Result<Listing>,
     )> {
         let stages = LocalStages::new(self.live.stages.as_ref(), now);
         let width = self.live.budget.resource_limits().is_some().then_some(16.);
-        let options = sync_runtime::reconcile::Options::new(true, true, true, width);
+        let options = sync_runtime::local::reconcile::Options::new(true, true, true, width);
         Ok((options, async move || {
             let vault = self.vault.clone();
             Ok(Listing {

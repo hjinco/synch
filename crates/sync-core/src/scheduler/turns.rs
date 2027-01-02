@@ -59,7 +59,7 @@ impl Requests {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Execution {
+pub enum Execution {
     #[default]
     Idle,
     Draining,
@@ -67,7 +67,7 @@ enum Execution {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Foreground {
+pub enum Foreground {
     #[default]
     Idle,
     Listing,
@@ -77,11 +77,11 @@ enum Foreground {
 /// IDs are opaque, including historical keys from before a protocol upgrade.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Turns<I> {
-    execution: Execution,
-    pending: Requests,
-    running: Requests,
-    priority: Vec<I>,
-    foreground: Foreground,
+    pub(crate) execution: Execution,
+    pub(crate) pending: Requests,
+    pub(crate) running: Requests,
+    pub(crate) priority: Vec<I>,
+    pub(crate) foreground: Foreground,
 }
 
 impl<I: Clone> Turns<I> {

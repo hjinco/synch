@@ -1,7 +1,24 @@
 use super::*;
 use crate::namespace::Side;
 use alloc::vec;
-use core::cmp::Reverse;
+
+/// Immutable scheduling input. A policy may reorder candidates, but cannot
+/// change their actions, release a fence or split a publication group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bid {
+    pub token: Token,
+    pub cost: Cost,
+    pub recovery: bool,
+    pub priority: u8,
+    pub age: u64,
+}
+
+impl Bid {
+    /// Compatibility ordering for callers of Scheduler::admit.
+    pub fn rank(self) -> (bool, u64) {
+        (self.recovery, self.age.saturating_add(self.priority.into()))
+    }
+}
 
 struct Candidate {
     effects: Vec<Effect>,
@@ -20,17 +37,14 @@ impl Candidate {
         }
     }
 
-    fn price(&self, frame: &Frame, since: &BTreeMap<Token, u64>) -> Result<(Cost, u64), Wait> {
+    fn price(&self, frame: &Frame) -> Result<Cost, Wait> {
         // A rotation occupies one worker. Its staged sources coexist.
         let mut cost = Cost::worker(self.effects[0].action);
-        let mut score = 0;
         let mut ready = 0;
         for e in &self.effects {
             let q = frame.quotes.get(&e.token).ok_or(Wait::Estimate)?;
             cost.bytes = cost.bytes.checked_add(q.bytes).ok_or(Wait::OverBudget)?;
             ready = ready.max(q.not_before);
-            let age = frame.now - since[&e.token];
-            score = score.max(age.saturating_add(q.priority.into()));
             if self.recovery
                 && q.reads
                     .difference(&self.resources.reads)
@@ -45,7 +59,7 @@ impl Candidate {
         if !cost.fits(frame.limits) {
             return Err(Wait::OverBudget);
         }
-        Ok((cost, score))
+        Ok(cost)
     }
 
     fn defer(&self, batch: &mut Batch, reason: Wait) {
@@ -157,16 +171,43 @@ impl Round {
         self.paths(frame.remote, remote, &BTreeMap::new())
     }
 
-    fn select(mut self, frame: &Frame, since: &BTreeMap<Token, u64>) -> Batch {
+    fn select<K: Ord>(
+        mut self,
+        frame: &Frame,
+        since: &BTreeMap<Token, u64>,
+        rank: impl Fn(Bid) -> K,
+    ) -> Batch {
         let mut ranked = Vec::new();
         for candidate in self.candidates {
-            match candidate.price(frame, since) {
-                Err(reason) => candidate.defer(&mut self.batch, reason),
-                Ok((cost, score)) => ranked.push((score, candidate, cost)),
-            }
+            let cost = match candidate.price(frame) {
+                Ok(cost) => cost,
+                Err(reason) => {
+                    candidate.defer(&mut self.batch, reason);
+                    continue;
+                }
+            };
+            // A rotation inherits its highest member's rank, but remains
+            // one indivisible command with the full staged byte cost.
+            let key = candidate
+                .effects
+                .iter()
+                .map(|e| {
+                    rank(Bid {
+                        token: e.token,
+                        cost,
+                        recovery: candidate.recovery,
+                        priority: frame.quotes[&e.token].priority,
+                        age: frame.now - since[&e.token],
+                    })
+                })
+                .max()
+                .expect("a candidate contains an effect");
+            ranked.push((key, candidate, cost));
         }
-        ranked.sort_unstable_by_key(|(score, c, _)| {
-            (Reverse(c.recovery), Reverse(*score), c.effects[0].token)
+        ranked.sort_unstable_by(|(left, a, _), (right, b, _)| {
+            right
+                .cmp(left)
+                .then_with(|| a.effects[0].token.cmp(&b.effects[0].token))
         });
         let mut ahead = Resources::default();
         let mut reserved = self.used;
@@ -250,6 +291,16 @@ impl Scheduler {
     /// Evaluate a complete round on the proposed state. The caller commits
     /// its snapshot before dispatch. A failed admission changes nothing.
     pub fn admit(&mut self, frame: &Frame) -> Result<Batch, Error> {
+        self.admit_ranked(frame, Bid::rank)
+    }
+
+    /// Prefer higher keys, breaking ties by the stable command token.
+    /// Eligibility, recovery, conflict and capacity checks always apply.
+    pub fn admit_ranked<K: Ord>(
+        &mut self,
+        frame: &Frame,
+        rank: impl Fn(Bid) -> K,
+    ) -> Result<Batch, Error> {
         if frame.now < self.now {
             return Err(Error::TimeReversed);
         }
@@ -267,7 +318,7 @@ impl Scheduler {
                 )
             })
             .collect();
-        let batch = round.select(frame, &since);
+        let batch = round.select(frame, &since, rank);
         self.since = since;
         self.now = frame.now;
         for command in &batch.commands {

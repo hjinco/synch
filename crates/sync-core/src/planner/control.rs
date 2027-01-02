@@ -1,12 +1,14 @@
 //! Per-vault control. Each observation is applied synchronously. A host
 //! executes the returned commands after releasing its borrow, then submits
 //! the next observation. Never hold a worker or wall clock in this state.
+mod checkpoint;
 pub mod failure;
 pub mod scan;
 pub mod snapshots;
 pub mod time;
 mod turns;
-pub use turns::{Delivery, Issued, Recovery, Report};
+pub use checkpoint::{Checkpoint, TurnCheckpoint};
+pub use turns::{Delivery, Issued, Recovery, Report, Worker};
 
 use super::Planner;
 use crate::scheduler::{

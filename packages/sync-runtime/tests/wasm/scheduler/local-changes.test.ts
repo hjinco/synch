@@ -10,7 +10,7 @@ describe("SyncRuntime local changes", () => {
     const autoLoop = await sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred, onStorageStatusChange });
 
     autoLoop.setStorageStatusWatching(true);
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });
     autoLoop.notifyLocalChange();
     expect(onSyncDeferred).toHaveBeenCalledOnce();
@@ -25,12 +25,12 @@ describe("SyncRuntime in-flight drain", () => {
 
     const autoLoop = await sync.create();
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     const timers = vi.getTimerCount();
     autoLoop.notifyLocalChange();
     expect(vi.getTimerCount()).toBe(timers + 1);
     await autoLoop.drain();
     expect(vi.getTimerCount()).toBe(timers);
-    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
+    expect(autoLoop.hasInFlightSync()).toBe(false);
   });
 });

@@ -100,14 +100,12 @@ pub fn inspect(editable: bool, setting: Setting, deleted: bool, present: bool) -
     }
 }
 
-/// An in-flight send can still be cancelled and reopened after expiry.
 /// Displacement holds a path even when its draft was never dispatched.
 pub fn track_move(
     queued: bool,
     displacing: bool,
     missing_or_moved: bool,
-    sending: bool,
     valid_receipt: impl FnOnce() -> bool,
 ) -> bool {
-    missing_or_moved && (displacing || !queued && (sending || valid_receipt()))
+    missing_or_moved && (displacing || !queued && valid_receipt())
 }

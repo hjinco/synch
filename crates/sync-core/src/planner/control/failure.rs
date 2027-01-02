@@ -11,10 +11,14 @@ pub enum Kind {
     UpdateRequired,
     /// The server paused sync for repair.
     Paused,
+    /// A permanent commit rejection or exhausted upload recovery.
+    CommitRejected,
     /// The realtime connection dropped. Reconnection handles it.
     Connection,
     /// Device file rules changed during sync. A later run picks them up.
     Rules,
+    /// A newer file or owner invalidated an in-flight transfer.
+    TransferChanged,
     /// Local path owners that must publish their edits before recovery can proceed.
     Dependencies(Vec<String>),
 }
@@ -26,6 +30,7 @@ pub enum Stop {
     UpdateRequired,
     Unavailable,
     Paused,
+    CommitRejected,
 }
 
 impl Stop {
@@ -34,6 +39,7 @@ impl Stop {
             Self::UpdateRequired => "update_required",
             Self::HistoryMismatch => "sync_history_mismatch",
             Self::Unavailable => "remote_vault_unavailable",
+            Self::CommitRejected => "commit_rejected",
             Self::Paused => "sync_paused",
         }
     }
@@ -51,8 +57,9 @@ pub fn terminal(kind: Option<&Kind>) -> Option<Stop> {
         Kind::UpdateRequired => Some(Stop::UpdateRequired),
         Kind::History => Some(Stop::HistoryMismatch),
         Kind::Unavailable => Some(Stop::Unavailable),
+        Kind::CommitRejected => Some(Stop::CommitRejected),
         Kind::Paused => Some(Stop::Paused),
-        Kind::Connection | Kind::Rules | Kind::Dependencies(_) => None,
+        Kind::Connection | Kind::Rules | Kind::TransferChanged | Kind::Dependencies(_) => None,
     }
 }
 
@@ -69,6 +76,7 @@ pub enum Response {
 pub fn report(kind: Option<Kind>) -> Response {
     match kind {
         Some(Kind::UpdateRequired) => Response::Stop(Stop::UpdateRequired),
+        Some(Kind::CommitRejected) => Response::Stop(Stop::CommitRejected),
         Some(Kind::Paused) => Response::Stop(Stop::Paused),
         Some(Kind::Connection) => Response::Ignore,
         _ => Response::Surface,
@@ -85,11 +93,17 @@ pub enum SyncFailure {
     },
 }
 
-pub fn sync_failure(kind: Option<Kind>) -> SyncFailure {
+pub fn sync_failure(kind: Option<Kind>, previous_changes: u8) -> SyncFailure {
     if let Some(stop) = terminal(kind.as_ref()) {
         return SyncFailure::Stop(stop);
     }
-    let surface = !matches!(kind, Some(Kind::Connection | Kind::Rules));
+    // Let normal saves settle. If a drain still cannot finish after three
+    // consecutive invalidations, report the underlying change while continuing to retry.
+    let surface = match kind {
+        Some(Kind::Connection | Kind::Rules) => false,
+        Some(Kind::TransferChanged) => previous_changes >= 3,
+        _ => true,
+    };
     let priority = match kind {
         Some(Kind::Dependencies(ids)) => Some(ids),
         _ => None,

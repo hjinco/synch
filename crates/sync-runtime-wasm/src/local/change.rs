@@ -1,15 +1,18 @@
 use super::{EventFile, Io};
 use crate::rules::path as valid_path;
-use crate::scheduler::Run;
+use crate::session::Run;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::dispatch::{Inspection, Kind, Rename, Source};
 use sync_runtime::local::events::{Change, Outcome};
-use sync_runtime::operations::events::{EventHost, QueuedEvent, submit};
+use sync_runtime::session::events::{EventHost, submit};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn monotonic_ms() -> f64;
+
     #[wasm_bindgen(method, catch, js_name=openEvent)]
     fn open_event(
         this: &crate::platform::Vault,
@@ -35,6 +38,7 @@ extern "C" {
 
 struct Incoming {
     stages: super::Stages,
+    received_ms: f64,
     event: Event,
     current: Option<Function>,
 }
@@ -43,6 +47,9 @@ impl Source for Incoming {
     type Error = JsValue;
     type File = JsValue;
 
+    fn elapsed_ms(&self) -> f64 {
+        monotonic_ms() - self.received_ms
+    }
     fn kind(&self) -> Result<Kind, JsValue> {
         Ok(match self.event.operation().as_str() {
             "create" => Kind::Create,
@@ -93,16 +100,19 @@ impl EventHost for Run {
     type File = JsValue;
     async fn observe(
         &self,
-        attachment: &sync_runtime::operations::Attachment<crate::operations::Store>,
+        attachment: &sync_runtime::session::Attachment<crate::store::Store>,
         path: String,
         change: Change,
         file: Option<JsValue>,
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
         let purpose = super::upload_purpose(&path);
-        let file = self
-            .vault
-            .open_event(file.unwrap_or(JsValue::NULL), &path)?;
+        // Deletes and moves out of scope have no content to read.
+        let file = file
+            .map(|file| self.vault.open_event(file, &path))
+            .transpose()?;
+        let index = self.scans.current();
+        let observed_path = path.clone();
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
@@ -111,32 +121,45 @@ impl EventHost for Run {
                     Io::new(source.clone().into(), store, &self.live.budget).with_source(
                         super::EventSource {
                             run: self.clone(),
+                            index,
+                            path: observed_path,
+                            initial_size: file.as_ref().map_or(0., EventFile::initial_size),
                             file,
                             purpose,
                         },
                         super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now),
                         self.engine.clone(),
-                        super::LocalEdits::new(None),
                     ),
                     source.check_hidden(),
                 ))
             })
             .await
     }
-    fn record(&self, event: &QueuedEvent<'_>) -> Result<(), JsValue> {
-        self.app.record(event)
-    }
     fn notify(&self) -> Result<(), JsValue> {
         self.notify_local()
+    }
+    fn notify_note_edit(&self, elapsed_ms: f64) -> Result<(), JsValue> {
+        self.engine.note_edited(self, elapsed_ms)
     }
 }
 
 impl Run {
     pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
         let stages = super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        // Invalidate before any asynchronous event inspection or admission.
+        let index = self.scans.current();
+        if let Ok(path) = valid_path(&event.event_path()) {
+            index.uploads.invalidate(&path);
+        }
+        if event.operation() == "rename"
+            && let Ok(old) = valid_path(&event.old_path())
+        {
+            index.uploads.invalidate(&old);
+        }
         match submit(
             self,
             Incoming {
+                received_ms: monotonic_ms(),
                 event,
                 current,
                 stages,

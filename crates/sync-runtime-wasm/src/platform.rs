@@ -1,5 +1,5 @@
 //! Shared JavaScript file, byte reservation and transfer primitives.
-pub(crate) use crate::diagnostics::files::Transfer;
+pub(crate) use crate::transfer::callbacks::Transfer;
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
 use sync_content::ports;
@@ -16,9 +16,10 @@ extern "C" {
         extends = Primitives,
         extends = VaultFiles,
         extends = crate::local::Host,
+        extends = crate::blob::BlobFetch,
         extends = crate::pull::Host,
         extends = crate::push::PushHost,
-        extends = crate::operations::Scan,
+        extends = crate::local::scan::Scan,
         extends = crate::config::Io,
         extends = crate::history::Host,
         extends = crate::recovery::RecoveryHost,
@@ -32,6 +33,8 @@ extern "C" {
     // All operation views share these imports on the same vault object.
     #[derive(Clone)]
     pub type Primitives;
+    #[wasm_bindgen(method)]
+    fn rejection(this: &Primitives, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name=hidden)]
     fn js_hidden(this: &Primitives, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=same)]
@@ -132,6 +135,13 @@ pub(crate) fn boolean(value: JsValue) -> Result<bool, JsValue> {
 }
 
 impl Primitives {
+    pub(crate) fn rejected(
+        &self,
+        error: &sync_runtime::execution::publication::ServerRejection,
+    ) -> JsValue {
+        self.rejection(&error.code, &error.message)
+    }
+
     pub(crate) async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
         boolean(wait_held(self.js_hidden(path), Hold::default()).await?)
     }
@@ -150,7 +160,7 @@ pub(crate) async fn wait(promise: Result<Promise, JsValue>) -> Result<JsValue, J
 pub(crate) fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
     value
         .dyn_into::<Uint8Array>()
-        .map(JsBytes)
+        .map(JsBytes::new)
         .map_err(|_| Error::new("Expected file bytes").into())
 }
 
@@ -158,7 +168,7 @@ pub(crate) fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(value, &key.into())
 }
 
-impl crate::scheduler::Run {
+impl crate::session::Run {
     pub(crate) fn defer_snapshot(&self, error: &JsValue) {
         let files: &VaultFiles = self.vault.as_ref();
         if files.is_snapshot_mismatch(error) {
@@ -198,6 +208,9 @@ impl<J: AsRef<Files>, T> ports::Hash for Platform<J, T> {
         self.hash_held(input, Default::default()).await
     }
     async fn hash_held(&self, input: JsBytes, hold: Hold) -> Result<(String, JsBytes), JsValue> {
+        if let Some(hash) = sync_platform::Bytes::snapshot_sha256(&input) {
+            return Ok((sync_runtime::execution::mutation::digest(&hash), input));
+        }
         hashed(wait_held(self.js.as_ref().hash(&input.0), hold).await?)
     }
 }

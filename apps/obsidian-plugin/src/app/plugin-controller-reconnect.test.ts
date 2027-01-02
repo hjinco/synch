@@ -1,7 +1,7 @@
 import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { afterEach, expect, it, vi } from "bun:test";
-import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
+import * as stores from "../adapters/dexie-store";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { t } from "../i18n";
 import { getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
@@ -37,7 +37,7 @@ it.each([
     },
     workspace: { getLeavesOfType: () => [] },
   });
-  const oldStore = await createDexieSyncStore(plugin);
+  const oldStore = await stores.createDexieSyncStore(plugin);
   const localVaultId = await oldStore.readLocalVaultId();
   await oldStore.writeSyncConnection({
     remoteVaultId: "vault-a", localVaultId, lastPulledCursor: 12,
@@ -98,9 +98,15 @@ it.each([
       storeReady.resolve();
       return start.call(this);
     });
+    const open = stores.createDexieSyncStore;
+    let attached: ReturnType<typeof open> | undefined;
+    vi.spyOn(stores, "createDexieSyncStore").mockImplementation(plugin => {
+      attached = open(plugin);
+      return attached;
+    });
     const reconnect = controller.connectRemoteVaultFromPrompt();
     await storeReady.promise;
-    const nextConnection = await readDexieSyncStoreConnection(plugin);
+    const nextConnection = await stores.readDexieSyncStoreConnection(plugin);
     expect(nextConnection?.remoteVaultId).toBe(nextId);
 
     lateToken.resolve(lateStatus === 200
@@ -116,24 +122,22 @@ it.each([
     }
     expect(controller.hasConnectedRemoteVault()).toBe(true);
     expect(controller.getRemoteVaultStatusLabel()).toBe(vault.name);
-    expect(await readDexieSyncStoreConnection(plugin)).toEqual(nextConnection);
+    expect(await stores.readDexieSyncStoreConnection(plugin)).toEqual(nextConnection);
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual({ remoteVaultKey: nextKey.remoteVaultKey });
     expect(getNotices().map((notice) => notice.message)).not.toContain(t("vault.remoteAccessUnavailable"));
 
     // Check the key used for a real edit after the stale response, as well as the stored key.
     noteExists = true;
     await controller.syncNow();
-    const store = await createDexieSyncStore(plugin);
-    try {
-      const [edit] = await store.listDirtyEntries();
-      if (!edit) throw new Error("Expected a queued note");
-      const metadata = await decryptSyncMetadata(nextKey.remoteVaultKey, edit.encryptedMetadata, {
-        entryId: edit.entryId, revision: edit.baseRevision + 1, op: edit.op, blobId: edit.blobId,
-      });
-      expect(metadata.path).toBe(note.path);
-    } finally {
-      await store.close();
-    }
+    const store = await attached;
+    if (!store) throw new Error("Expected the reconnected vault store");
+    expect(await store.readEntries(["all"])).toEqual([[]]);
+    const [edit] = await store.listDirtyEntries();
+    if (!edit) throw new Error("Expected a queued note");
+    const metadata = await decryptSyncMetadata(nextKey.remoteVaultKey, edit.encryptedMetadata, {
+      entryId: edit.entryId, revision: edit.baseRevision + 1, op: edit.op, blobId: edit.blobId,
+    });
+    expect(metadata.path).toBe(note.path);
   } finally {
     lateToken.resolve({ status: 403, json: { error: "forbidden" } });
     await controller.stop();

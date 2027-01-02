@@ -14,7 +14,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 use sync_content::blob::VerifiedContent;
-use sync_runtime::rules::{self, LocalTime, PathClass, PathRules};
+use sync_rules::{self as rules, LocalTime, PathClass, PathRules};
 use sync_vault_io::{
     Expected, Writer,
     staging::{Publish, StagedWrite},
@@ -58,7 +58,9 @@ fn stat(m: &fs::Metadata) -> Result<Stat> {
     })
 }
 pub fn local_time() -> LocalTime {
-    let t = Local::now();
+    local_time_from(Local::now())
+}
+pub(crate) fn local_time_from(t: chrono::DateTime<Local>) -> LocalTime {
     LocalTime {
         year: t.year() as u32,
         month: t.month(),

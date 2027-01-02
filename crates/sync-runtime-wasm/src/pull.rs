@@ -1,15 +1,21 @@
-use sync_runtime::realtime::Request as SocketRequest;
 mod content;
 mod execute;
 
-use crate::operations::Store as SyncStore;
-
-use crate::connection::Socket;
-use crate::scheduler::Run;
+use crate::{connection::Socket, session::Run, store::Store as SyncStore};
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
-use sync_runtime::application::pull::{PullFiles, PullPlatform, PullWorkspace};
-use sync_runtime::pull::*;
+use sync_content::{Context, Metadata};
+use sync_protocol::realtime::Request as SocketRequest;
+use sync_runtime::{
+    execution::listing::Request,
+    transfer::{
+        PullFiles,
+        v2::{
+            PullPlatform, PullWorkspace,
+            pull::{FileEvent, LocalFailure, Options, Page, Rollback},
+        },
+    },
+};
 use wasm_bindgen::prelude::*;
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
@@ -76,6 +82,7 @@ extern "C" {
 }
 
 pub(crate) struct Session {
+    files: crate::transfer::callbacks::FileCallbacks,
     host: Host,
     cipher: crate::crypto::OperationCipher,
     socket: Socket,
@@ -96,6 +103,7 @@ impl Run {
     ) -> (Io, Options) {
         Io::open(
             Session {
+                files: self.files.clone(),
                 host: self.vault.clone().into(),
                 cipher: Default::default(),
                 socket: socket.clone(),
@@ -130,11 +138,7 @@ impl PullPlatform for Session {
         let blobs: &crate::blob::BlobFetch = self.host.as_ref();
         blobs.vault_id("download").await
     }
-    async fn metadata(
-        &self,
-        envelope: &str,
-        context: &sync_runtime::mutation::Context<'_>,
-    ) -> Result<Metadata, JsValue> {
+    async fn metadata(&self, envelope: &str, context: &Context<'_>) -> Result<Metadata, JsValue> {
         self.cipher()?.open(envelope, context).await
     }
     fn content(&self, files: &PullFiles<Run>, vault: String) -> Result<Self::Content, JsValue> {
@@ -150,7 +154,7 @@ impl PullPlatform for Session {
     async fn recover(
         &self,
         files: &PullFiles<Run>,
-        state: &sync_runtime::coordinator::Coordinator,
+        state: &sync_runtime::execution::coordinator::Coordinator,
     ) -> Result<(), JsValue> {
         files
             .policy
@@ -199,7 +203,7 @@ impl PullPlatform for Session {
     }
     fn behind(&self) -> JsValue {
         self.host.rejection(
-            sync_runtime::realtime::CURSOR_AHEAD,
+            sync_protocol::realtime::CURSOR_AHEAD,
             "Recovery snapshot is behind this device's sync history.",
         )
     }
@@ -218,10 +222,10 @@ impl PullPlatform for Session {
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {
         self.host.exists(path).await
     }
-    fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
+    fn local_time(&self) -> Result<sync_rules::LocalTime, JsValue> {
         crate::rules::local_time(self.host.now())
     }
-    fn utc_time(timestamp: f64) -> Result<sync_runtime::rules::LocalTime, JsValue> {
+    fn utc_time(timestamp: f64) -> Result<sync_rules::LocalTime, JsValue> {
         crate::rules::utc_time(timestamp)
     }
     fn local_failure(&self, run: &Run, error: &JsValue) -> LocalFailure {
@@ -244,10 +248,11 @@ impl PullPlatform for Session {
         decode(self.host.changed_paths(error)?)
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
-        crate::platform::Primitives::download_log(self.host.as_ref()).event(
+        self.files.event(
+            sync_resources::transfer::Direction::Download,
             file.operation,
             &file.path,
-            sync_runtime::diagnostics::files::FileStatus::FileSyncFailed { reason },
+            sync_runtime::transfer::events::FileStatus::FileSyncFailed { reason },
         )
     }
 }

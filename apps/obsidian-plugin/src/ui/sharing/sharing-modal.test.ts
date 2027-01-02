@@ -107,7 +107,7 @@ it("leaves personal requests and password setup to Connect vault", async () => {
   expect(manager.recipientVerificationCode).not.toHaveBeenCalled();
   expect(getTextComponents()).toHaveLength(0);
   expect(buttonTexts()).not.toContain(t("sharing.restart"));
-  expect(buttonTexts()).not.toContain(t("sharing.save"));
+  expect(buttonTexts()).not.toContain(t("save"));
 });
 
 it("does not offer password recovery approval to administrators", async () => {

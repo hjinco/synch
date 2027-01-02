@@ -1,72 +1,81 @@
-import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
-import { App, Modal, Notice, Setting, setIcon } from "obsidian";
+import { App, ConfirmationModal, Notice, Setting, type ToggleComponent } from "obsidian";
 
+import type { ObsidianSyncDiagnostics } from "../../adapters/sync-diagnostics";
 import { t } from "../../i18n";
-import { copyReport } from "./diagnostic-report";
-import {
-  buildExportFilename,
-  buildExportText,
-  countBufferedRecords,
-  downloadTextFile,
-  filterSyncLogRecords,
-  formatLogTimestamp,
-  formatRecordDetailsSummary,
-  type SyncLogFilter,
-} from "./sync-logs-helpers";
-import type { SynchSyncLogs } from "../contracts";
+import type { SynchSyncLogs, SyncLogRow, TraceExport } from "../contracts";
+import { formatBytes } from "./format";
+import { downloadTrace, searchLogs } from "./sync-logs-helpers";
 
-const AUTO_SCROLL_THRESHOLD_PX = 24;
+type LogSource = Pick<ObsidianSyncDiagnostics,
+  "recording" | "loadHistory" | "getSnapshot" | "prepareExport" | "clear" | "subscribe"
+>;
 
-const FILTER_OPTIONS: readonly { id: SyncLogFilter; label: () => string }[] = [
-  { id: "all", label: () => t("diagnostics.filterAll") },
-  { id: "errors", label: () => t("diagnostics.filterErrors") },
-  { id: "warnings", label: () => t("diagnostics.filterWarnings") },
-  { id: "files", label: () => t("diagnostics.filterFiles") },
-];
+function renderRow(container: HTMLElement, record: SyncLogRow, previous?: SyncLogRow) {
+  const row = container.createEl("details", { cls: "synch-log-row" });
+  if (previous && previous.details.session !== record.details.session) row.addClass("is-session-start");
+  const summary = row.createEl("summary");
+  summary.createSpan({ cls: "synch-log-position", text: record.position });
+  summary.createSpan({ text: record.event });
+  if (record.context) summary.createSpan({ cls: "synch-log-context", text: record.context });
+  row.addEventListener("toggle", () => {
+    if (row.open && !row.querySelector("pre")) {
+      row.createEl("pre", { text: JSON.stringify(record.details, null, 2) });
+    }
+  });
+}
 
-export class SyncLogsModal extends Modal {
-  private unsubscribe: (() => void) | null = null;
+export class SyncLogsModal extends ConfirmationModal {
+  private unsubscribe?: () => void;
   private refreshTimer?: number;
-
-  private displayedSnapshot: SynchSyncLogs = { count: 0, text: "", records: [] };
-  private filter: SyncLogFilter = "all";
-  private query = "";
-  private paused = false;
-  private autoPaused = false;
-  private bufferedCount = 0;
-
-  private searchInputEl: HTMLInputElement | null = null;
-  private clearSearchButtonEl: HTMLButtonElement | null = null;
-  private filterButtons = new Map<SyncLogFilter, HTMLButtonElement>();
-  private pauseButtonEl: HTMLButtonElement | null = null;
-  private pauseButtonIconEl: HTMLElement | null = null;
-  private pauseButtonLabelEl: HTMLElement | null = null;
-  private countEl: HTMLElement | null = null;
-  private pausedBannerEl: HTMLElement | null = null;
-  private pausedBannerTextEl: HTMLElement | null = null;
-  private listEl: HTMLElement | null = null;
-  private renderedRecords: SyncDiagnosticRecord[] = [];
-  private renderedEmptyState = false;
+  private preview?: TraceExport;
+  private preparing = false;
+  private revision = 0;
+  private snapshot: SynchSyncLogs = { records: [] };
+  private rendered: readonly SyncLogRow[] = [];
+  private toggle!: ToggleComponent;
+  private statusEl!: HTMLElement;
+  private previewEl!: HTMLElement;
+  private searchEl!: HTMLInputElement;
+  private emptyEl!: HTMLElement;
+  private listEl!: HTMLElement;
 
   constructor(
     app: App,
-    private readonly options: {
-      getSyncLogs: () => SynchSyncLogs;
-      clearSyncLogs: () => void | Promise<void>;
-      subscribeSyncLogs: (listener: () => void) => () => void;
-    },
+    private readonly logs: LogSource,
+    private readonly setRecording: (enabled: boolean) => void,
   ) {
     super(app);
   }
 
   onOpen(): void {
+    this.setTitle(t("diagnostics.header"));
     this.modalEl.addClass("synch-logs-modal");
-    this.displayedSnapshot = this.options.getSyncLogs();
-    this.bufferedCount = 0;
-    this.render();
-    this.scrollToLatest();
+    const { contentEl } = this;
+    new Setting(contentEl)
+      .setName(t("diagnostics.record"))
+      .addToggle(toggle => {
+        this.toggle = toggle.onChange(enabled => {
+          this.setRecording(enabled);
+          toggle.setValue(this.logs.recording);
+        });
+      });
 
-    this.unsubscribe = this.options.subscribeSyncLogs(() => {
+    this.statusEl = contentEl.createDiv({ cls: "synch-logs-status" });
+    this.previewEl = contentEl.createDiv({ cls: "synch-logs-preview" });
+    const label = t("diagnostics.searchLabel");
+    this.searchEl = contentEl.createEl("input", {
+      cls: "synch-logs-search",
+      attr: { type: "search", placeholder: label, "aria-label": label },
+    });
+    this.searchEl.value = "";
+    this.searchEl.addEventListener("input", () => this.renderRows(true));
+    this.emptyEl = contentEl.createEl("p", { cls: "synch-diagnostics-empty" });
+    this.listEl = contentEl.createDiv({
+      cls: "synch-logs-list", attr: { role: "log", "aria-live": "off" },
+    });
+    void this.logs.loadHistory();
+    this.refresh(true);
+    this.unsubscribe = this.logs.subscribe(() => {
       this.refreshTimer ??= window.setTimeout(() => {
         this.refreshTimer = undefined;
         this.refresh();
@@ -76,463 +85,146 @@ export class SyncLogsModal extends Modal {
 
   onClose(): void {
     this.unsubscribe?.();
-    this.unsubscribe = null;
+    this.unsubscribe = undefined;
     window.clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
-    this.resetElementRefs();
+    this.invalidatePreview();
+    this.snapshot = { records: [] };
+    this.rendered = [];
+    this.listEl.empty();
     this.contentEl.empty();
   }
 
-  private resetElementRefs(): void {
-    this.searchInputEl = null;
-    this.clearSearchButtonEl = null;
-    this.filterButtons.clear();
-    this.pauseButtonEl = null;
-    this.pauseButtonIconEl = null;
-    this.pauseButtonLabelEl = null;
-    this.countEl = null;
-    this.pausedBannerEl = null;
-    this.pausedBannerTextEl = null;
-    this.listEl = null;
-    this.renderedRecords = [];
-  }
-
-  private isFilterActive(): boolean {
-    return this.filter !== "all" || this.query.trim().length > 0;
-  }
-
-  private getFilteredRecords(): SyncDiagnosticRecord[] {
-    return filterSyncLogRecords(this.displayedSnapshot.records, this.filter, this.query);
-  }
-
-  private render(): void {
-    const { contentEl } = this;
-    contentEl.empty();
-    this.resetElementRefs();
-
-    new Setting(contentEl).setName(t("diagnostics.title")).setHeading();
-
-    if (this.displayedSnapshot.count === 0) {
-      this.renderedEmptyState = true;
-      contentEl.createEl("p", {
-        cls: "synch-diagnostics-empty",
-        text: t("diagnostics.empty"),
-      });
-      this.renderActions(false);
-      return;
+  private refresh(resetActions = false) {
+    const latest = this.logs.getSnapshot();
+    const reset = this.snapshot.generation !== latest.generation;
+    const changed = this.snapshot.records !== latest.records;
+    const hasLogs = latest.records.length > 0;
+    if (reset || !hasLogs) {
+      this.invalidatePreview();
+      this.searchEl.value = "";
     }
-
-    this.renderedEmptyState = false;
-    this.renderToolbar(contentEl);
-    this.renderPausedBanner(contentEl);
-
-    const listEl = contentEl.createDiv({ cls: "synch-logs-list" });
-    listEl.setAttribute("role", "log");
-    listEl.setAttribute("aria-live", "off");
-    listEl.addEventListener("scroll", () => {
-      this.handleListScroll();
-    });
-    this.listEl = listEl;
-
-    this.renderLogRows();
-    this.updatePausedControls();
-    this.renderActions(true);
+    if (reset) this.rendered = [];
+    const actionsChanged = reset || hasLogs !== (this.snapshot.records.length > 0);
+    this.snapshot = latest;
+    this.toggle.setValue(this.logs.recording);
+    this.statusEl.setText([
+      latest.degraded && t("diagnostics.degraded"),
+      latest.startupOnly && t("diagnostics.startupOnly"),
+      latest.partial && t("diagnostics.partial"),
+    ].filter(Boolean).join(" · "));
+    if (reset || changed) this.renderRows();
+    if (resetActions || actionsChanged) this.renderActions();
   }
 
-  private renderToolbar(container: HTMLElement): void {
-    const toolbarEl = container.createDiv({ cls: "synch-logs-toolbar" });
+  private renderRows(searching = false) {
+    const { records } = this.snapshot;
+    const rows = searchLogs(records, this.searchEl.value);
+    const list = this.listEl;
+    const follow = !searching && list.scrollHeight - list.scrollTop - list.clientHeight <= 24;
+    this.searchEl.hidden = !records.length;
+    this.emptyEl.setText(rows.length ? "" : t(records.length ? "diagnostics.noMatches" : "diagnostics.empty"));
+    list.hidden = !rows.length;
 
-    // Search input
-    const searchWrap = toolbarEl.createDiv({ cls: "synch-logs-search" });
-    const searchIcon = searchWrap.createSpan({ cls: "synch-logs-search-icon" });
-    searchIcon.setAttribute("aria-hidden", "true");
-    setIcon(searchIcon, "search");
+    // Live updates only evict a prefix and append a suffix. Keep expanded rows intact.
+    const start = !searching && rows.length ? this.rendered.indexOf(rows[0]) : -1;
+    if (start === -1) list.empty();
+    else for (let i = 0; i < start; i++) list.firstElementChild?.remove();
+    const retained = start === -1 ? 0 : this.rendered.length - start;
+    for (let i = retained; i < rows.length; i++) renderRow(list, rows[i], rows[i - 1]);
+    this.rendered = rows;
+    if (searching) list.scrollTop = 0;
+    else if (follow) list.scrollTop = list.scrollHeight;
+  }
 
-    const searchInput = searchWrap.createEl("input", {
-      cls: "synch-logs-search-input",
-      attr: {
-        type: "text",
-        placeholder: t("diagnostics.searchPlaceholder"),
-        "aria-label": t("diagnostics.searchLabel"),
-      },
-    });
-    searchInput.value = this.query;
-    searchInput.addEventListener("input", () => {
-      this.query = searchInput.value;
-      this.updateClearSearchButton();
-      this.renderLogRows();
-    });
-    this.searchInputEl = searchInput;
+  private invalidatePreview() {
+    this.revision++;
+    this.preview = undefined;
+    this.preparing = false;
+    this.previewEl.empty();
+  }
 
-    const clearSearchButton = searchWrap.createEl("button", {
-      cls: "synch-logs-search-clear",
-      attr: {
-        type: "button",
-        "aria-label": t("diagnostics.clearSearch"),
-      },
-    });
-    setIcon(clearSearchButton, "x");
-    clearSearchButton.addEventListener("click", () => {
-      this.query = "";
-      if (this.searchInputEl) {
-        this.searchInputEl.value = "";
-        this.searchInputEl.focus();
-      }
-      this.updateClearSearchButton();
-      this.renderLogRows();
-    });
-    this.clearSearchButtonEl = clearSearchButton;
-    this.updateClearSearchButton();
-
-    // Segmented filter buttons
-    const filterGroup = toolbarEl.createDiv({
-      cls: "synch-logs-filters",
-      attr: { role: "group", "aria-label": t("diagnostics.searchLabel") },
-    });
-    for (const option of FILTER_OPTIONS) {
-      const button = filterGroup.createEl("button", {
-        cls: "synch-logs-filter-btn",
-        text: option.label(),
-        attr: { type: "button" },
-      });
-      if (option.id === this.filter) {
-        button.addClass("is-active");
-        button.setAttribute("aria-pressed", "true");
-      } else {
-        button.setAttribute("aria-pressed", "false");
-      }
-      button.addEventListener("click", () => {
-        if (this.filter === option.id) {
-          return;
+  private async export() {
+    if (this.preparing) return;
+    const revision = this.revision;
+    this.preparing = true;
+    try {
+      if (this.preview) {
+        const file = this.preview;
+        const valid = await file.mayShare();
+        if (this.revision !== revision) return;
+        if (!valid || !file.current()) throw new Error("Trace was cleared");
+        if (!await downloadTrace(file.bytes, this.contentEl.ownerDocument)) {
+          throw new Error("Cannot save trace");
         }
-        this.filter = option.id;
-        this.updateFilterButtons();
-        this.renderLogRows();
-      });
-      this.filterButtons.set(option.id, button);
-    }
-
-    // Pause / Resume + Match count
-    const rightGroup = toolbarEl.createDiv({ cls: "synch-logs-toolbar-right" });
-    const pauseButton = rightGroup.createEl("button", {
-      cls: "synch-logs-pause-btn",
-      attr: { type: "button" },
-    });
-    const pauseIcon = pauseButton.createSpan({ cls: "synch-logs-pause-icon" });
-    pauseIcon.setAttribute("aria-hidden", "true");
-    const pauseLabel = pauseButton.createSpan({ cls: "synch-logs-pause-label" });
-    pauseButton.addEventListener("click", () => {
-      if (this.paused) {
-        this.resumeLiveUpdates();
+        if (this.revision !== revision) return;
+        this.preview = undefined;
       } else {
-        this.paused = true;
-        this.autoPaused = false;
-        this.updatePausedControls();
+        const file = await this.logs.prepareExport();
+        if (revision !== this.revision) return;
+        if (!file.current()) throw new Error("Trace was cleared");
+        this.preview = file;
       }
-    });
-    this.pauseButtonEl = pauseButton;
-    this.pauseButtonIconEl = pauseIcon;
-    this.pauseButtonLabelEl = pauseLabel;
-
-    this.countEl = rightGroup.createSpan({ cls: "synch-logs-count" });
+    } catch (error) {
+      if (revision !== this.revision) return;
+      this.preview = undefined;
+      if (!(error instanceof Error && error.name === "AbortError")) new Notice(t("diagnostics.exportFailed"));
+    } finally {
+      if (revision === this.revision) {
+        this.preparing = false;
+        this.renderActions();
+      }
+    }
   }
 
-  private renderPausedBanner(container: HTMLElement): void {
-    const bannerEl = container.createDiv({ cls: "synch-logs-paused-banner" });
-    const messageWrap = bannerEl.createDiv({ cls: "synch-logs-paused-message" });
-    const dotEl = messageWrap.createSpan({ cls: "synch-logs-paused-dot" });
-    dotEl.setAttribute("aria-hidden", "true");
-    this.pausedBannerTextEl = messageWrap.createSpan();
-
-    const jumpButton = bannerEl.createEl("button", {
-      cls: "synch-logs-jump-btn",
-      text: t("diagnostics.jumpToLatest"),
-      attr: { type: "button" },
-    });
-    jumpButton.addEventListener("click", () => {
-      this.resumeLiveUpdates();
-    });
-
-    this.pausedBannerEl = bannerEl;
-  }
-
-  private renderLogRows(): void {
-    const listEl = this.listEl;
-    if (!listEl) {
-      return;
-    }
-
-    const filtered = this.getFilteredRecords();
-    const total = this.displayedSnapshot.count;
-    this.updateMatchCount(filtered.length, total);
-
-    // Snapshots share record objects. Live updates expire a prefix and append a suffix.
-    const previous = this.renderedRecords;
-    this.renderedRecords = filtered;
-    const first = filtered[0];
-    const start = first ? previous.indexOf(first) : -1;
-    const retained = previous.length - start;
-    if (
-      start >= 0 && retained <= filtered.length &&
-      previous.every((record, index) => index < start || record === filtered[index - start])
-    ) {
-      for (let i = 0; i < start; i++) listEl.firstElementChild?.remove();
-      for (const record of filtered.slice(retained)) this.renderLogRow(listEl, record);
-      return;
-    }
-
-    listEl.empty();
-    if (filtered.length === 0) {
-      listEl.createEl("p", {
-        cls: "synch-logs-no-matches",
-        text: t("diagnostics.noMatches"),
+  private renderActions(): void {
+    const file = this.preview;
+    this.previewEl.setText(file ? [
+      file.memoryOnly ? t("diagnostics.memoryOnly") : !file.startupOnly && t("diagnostics.scope", { sessions: file.sessions }),
+      file.gaps && t("diagnostics.gaps", { count: file.gaps }),
+      formatBytes(file.bytes.byteLength),
+      t("diagnostics.privacy"),
+    ].filter(Boolean).join(" · ") : "");
+    this.buttonContainerEl.empty();
+    // A previous plugin version may have saved logs outside this view.
+    this.addButton(button => {
+      button.setSecondary();
+      button.buttonEl.addClass("synch-logs-clear-btn");
+      let confirmed = false;
+      return button.setButtonText(t("diagnostics.clear")).onClick(async () => {
+        if (!confirmed) {
+          confirmed = true;
+          button.setButtonText(t("diagnostics.confirmClear"));
+          return true;
+        }
+        this.invalidatePreview();
+        try {
+          await this.logs.clear();
+        } catch {
+          new Notice(t("diagnostics.clearFailed"));
+        }
+        if (this.unsubscribe) this.refresh(true);
+        return true;
       });
-      return;
-    }
-
-    for (const record of filtered) {
-      this.renderLogRow(listEl, record);
-    }
-  }
-
-  private renderLogRow(container: HTMLElement, record: SyncDiagnosticRecord): void {
-    const rowEl = container.createDiv({ cls: "synch-log-row" });
-
-    const timeEl = rowEl.createSpan({
-      cls: "synch-log-time",
-      text: formatLogTimestamp(record.timestamp),
-    });
-    timeEl.setAttribute("title", record.timestamp);
-
-    rowEl.createSpan({
-      cls: `synch-log-badge synch-log-badge-${record.level}`,
-      text: record.level.toUpperCase(),
     });
 
-    const bodyEl = rowEl.createDiv({ cls: "synch-log-body" });
-    bodyEl.createSpan({ cls: "synch-log-event", text: record.event });
-
-    const summary = formatRecordDetailsSummary(record);
-    if (summary.path) {
-      bodyEl.createSpan({ cls: "synch-log-sep", text: " — " });
-      bodyEl.createSpan({ cls: "synch-log-path", text: summary.path });
-    }
-    if (summary.detailsText) {
-      bodyEl.createSpan({
-        cls: "synch-log-details",
-        text: summary.path ? ` (${summary.detailsText})` : ` — ${summary.detailsText}`,
-      });
-    }
-  }
-
-  private renderActions(hasLogs: boolean): void {
-    const actions = new Setting(this.contentEl);
-    actions.settingEl.addClass("synch-diagnostics-actions");
-    actions.settingEl.addClass("synch-logs-actions");
-
-    if (hasLogs) {
-      actions.addButton((button) => {
-        button.buttonEl.addClass("synch-logs-clear-btn");
-        return button.setButtonText(t("diagnostics.clear")).onClick(async () => {
-          try {
-            await this.options.clearSyncLogs();
-            new Notice(t("diagnostics.cleared"));
-          } catch {
-            new Notice(t("diagnostics.clearFailed"));
-          }
-        });
-      });
-
-      actions.addButton((button) =>
-        button.setButtonText(t("diagnostics.export")).onClick(() => {
-          const isFiltered = this.isFilterActive();
-          const exportText = buildExportText(
-            this.displayedSnapshot,
-            this.getFilteredRecords(),
-            isFiltered,
-          );
-          const ok = downloadTextFile(
-            buildExportFilename(),
-            exportText,
-            this.contentEl.ownerDocument,
-          );
-          new Notice(ok ? t("diagnostics.exported") : t("diagnostics.exportFailed"));
-        }),
-      );
-
-      actions.addButton((button) =>
-        button
-          .setButtonText(t("diagnostics.copy"))
-          .setCta()
+    if (this.snapshot.records.length) {
+      if (file?.memoryOnly) {
+        this.addButton(button => button.setButtonText(t("diagnostics.retryHistory")).onClick(async () => {
+          if (this.preparing) return true;
+          this.preview = undefined;
+          await this.export();
+          return true;
+        }));
+      }
+      this.addButton(button =>
+        button.setButtonText(file ? t("diagnostics.save") : t("diagnostics.export")).setCta()
           .onClick(async () => {
-            await copyReport(
-              this.options.getSyncLogs().text,
-              null,
-              { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
-            );
+            await this.export();
+            return true;
           }),
       );
     }
-
-    actions.addButton((button) =>
-      button.setButtonText(t("close")).onClick(() => {
-        this.close();
-      }),
-    );
-  }
-
-  private updateClearSearchButton(): void {
-    if (!this.clearSearchButtonEl) {
-      return;
-    }
-    if (this.query.length > 0) {
-      this.clearSearchButtonEl.removeClass("is-hidden");
-    } else {
-      this.clearSearchButtonEl.addClass("is-hidden");
-    }
-  }
-
-  private updateFilterButtons(): void {
-    for (const [id, button] of this.filterButtons) {
-      if (id === this.filter) {
-        button.addClass("is-active");
-        button.setAttribute("aria-pressed", "true");
-      } else {
-        button.removeClass("is-active");
-        button.setAttribute("aria-pressed", "false");
-      }
-    }
-  }
-
-  private updateMatchCount(shown: number, total: number): void {
-    if (!this.countEl) {
-      return;
-    }
-    this.countEl.setText(
-      this.isFilterActive()
-        ? t("diagnostics.matchCount", { shown, total })
-        : t("diagnostics.totalCount", { count: total }),
-    );
-  }
-
-  private updatePausedControls(): void {
-    if (this.pauseButtonEl && this.pauseButtonIconEl && this.pauseButtonLabelEl) {
-      setIcon(this.pauseButtonIconEl, this.paused ? "play" : "pause");
-      this.pauseButtonLabelEl.setText(
-        this.paused ? t("diagnostics.resume") : t("diagnostics.pause"),
-      );
-      this.pauseButtonEl.setAttribute("aria-pressed", String(this.paused));
-      if (this.paused) {
-        this.pauseButtonEl.addClass("is-paused");
-      } else {
-        this.pauseButtonEl.removeClass("is-paused");
-      }
-    }
-
-    if (this.pausedBannerEl && this.pausedBannerTextEl) {
-      if (this.paused) {
-        this.pausedBannerEl.removeClass("is-hidden");
-        this.pausedBannerTextEl.setText(
-          this.bufferedCount > 0
-            ? t("diagnostics.pausedBuffered", { count: this.bufferedCount })
-            : t("diagnostics.pausedBanner"),
-        );
-      } else {
-        this.pausedBannerEl.addClass("is-hidden");
-      }
-    }
-  }
-
-  private isScrolledToLatest(): boolean {
-    const listEl = this.listEl;
-    if (!listEl) {
-      return true;
-    }
-    const scrollHeight = listEl.scrollHeight ?? 0;
-    const clientHeight = listEl.clientHeight ?? 0;
-    const scrollTop = listEl.scrollTop ?? 0;
-    if (scrollHeight <= clientHeight) {
-      return true;
-    }
-    return scrollHeight - scrollTop - clientHeight <= AUTO_SCROLL_THRESHOLD_PX;
-  }
-
-  private scrollToLatest(): void {
-    const listEl = this.listEl;
-    if (!listEl) {
-      return;
-    }
-    const scrollHeight = listEl.scrollHeight ?? 0;
-    const clientHeight = listEl.clientHeight ?? 0;
-    listEl.scrollTop = Math.max(0, scrollHeight - clientHeight);
-  }
-
-  private handleListScroll(): void {
-    if (!this.isScrolledToLatest()) {
-      if (!this.paused) {
-        this.paused = true;
-        this.autoPaused = true;
-        this.updatePausedControls();
-      }
-      return;
-    }
-
-    if (this.paused && this.autoPaused) {
-      this.resumeLiveUpdates();
-    }
-  }
-
-  private resumeLiveUpdates(): void {
-    this.paused = false;
-    this.autoPaused = false;
-    this.bufferedCount = 0;
-
-    const latest = this.options.getSyncLogs();
-    this.displayedSnapshot = latest;
-    if (latest.count === 0) {
-      this.render();
-      return;
-    }
-    if (this.renderedEmptyState || !this.listEl) {
-      this.render();
-    } else {
-      this.renderLogRows();
-      this.updatePausedControls();
-    }
-    this.scrollToLatest();
-  }
-
-  private refresh(): void {
-    const latest = this.options.getSyncLogs();
-    if (latest.count === 0) {
-      this.displayedSnapshot = latest;
-      this.paused = false;
-      this.autoPaused = false;
-      this.bufferedCount = 0;
-      this.render();
-      return;
-    }
-
-    if (this.renderedEmptyState || !this.listEl) {
-      this.displayedSnapshot = latest;
-      this.bufferedCount = 0;
-      this.render();
-      this.scrollToLatest();
-      return;
-    }
-
-    if (this.paused) {
-      this.bufferedCount = countBufferedRecords(
-        this.displayedSnapshot.records,
-        latest.records,
-      );
-      this.updatePausedControls();
-      return;
-    }
-
-    this.displayedSnapshot = latest;
-    this.bufferedCount = 0;
-    this.renderLogRows();
-    this.scrollToLatest();
+    this.addCancelButton(t("close"));
   }
 }

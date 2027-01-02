@@ -9,10 +9,11 @@ import {
   type VaultConfigSyncRules,
 } from "@synch/sync-runtime/rules";
 import { getDefaultApiBaseUrl, normalizeApiBaseUrl } from "../config";
+import { normalizeSynchLanguagePreference, type SynchLanguagePreference } from "../i18n";
 
 export const SYNCH_SETTINGS_KEY = "settings";
-export const REALTIME_SYNC_INTERVAL_MS = 0;
-export const SYNC_INTERVAL_OPTIONS_MS = [
+const REALTIME_SYNC_INTERVAL_MS = 0;
+const SYNC_INTERVAL_OPTIONS_MS = [
   REALTIME_SYNC_INTERVAL_MS,
   30_000,
   60_000,
@@ -31,6 +32,7 @@ export interface SynchPluginSettings {
   syncEnabled: boolean;
   syncIntervalMs: number;
   conflictPolicy: SyncConflictPolicy;
+  language: SynchLanguagePreference;
 }
 
 export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
@@ -40,6 +42,7 @@ export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
   syncEnabled: true,
   syncIntervalMs: REALTIME_SYNC_INTERVAL_MS,
   conflictPolicy: "conflict-copy",
+  language: "auto",
 };
 
 export function normalizeSynchPluginSettings(
@@ -47,14 +50,7 @@ export function normalizeSynchPluginSettings(
   defaultApiBaseUrl = getDefaultApiBaseUrl(),
 ): SynchPluginSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return {
-      apiBaseUrl: defaultApiBaseUrl,
-      fileRules: DEFAULT_SYNC_FILE_RULES,
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-      syncEnabled: true,
-      syncIntervalMs: REALTIME_SYNC_INTERVAL_MS,
-      conflictPolicy: "conflict-copy",
-    };
+    return { ...DEFAULT_SYNCH_PLUGIN_SETTINGS, apiBaseUrl: defaultApiBaseUrl };
   }
 
   const record = value as Record<string, unknown>;
@@ -65,6 +61,7 @@ export function normalizeSynchPluginSettings(
     syncEnabled: typeof record.syncEnabled === "boolean" ? record.syncEnabled : true,
     syncIntervalMs: normalizeSyncIntervalMs(record.syncIntervalMs),
     conflictPolicy: normalizeSyncConflictPolicy(record.conflictPolicy),
+    language: normalizeSynchLanguagePreference(record.language),
   };
 }
 

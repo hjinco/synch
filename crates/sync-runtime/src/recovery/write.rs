@@ -9,6 +9,21 @@ pub(super) enum Install<'a> {
 pub(super) trait Destination {
     type Error;
     async fn unchanged(&self, expected: Option<&str>) -> Result<bool, Self::Error>;
+    fn writing(&self) -> Option<crate::execution::effects::Write<'_>> {
+        None
+    }
+    async fn publish(
+        &self,
+        write: impl Future<Output = Result<bool, Self::Error>>,
+    ) -> Result<bool, Self::Error> {
+        let step = self.writing();
+        let result = write.await;
+        if let Some(step) = step {
+            step.conditional(result)
+        } else {
+            result
+        }
+    }
     fn check_publish(&self) -> Result<(), Self::Error>;
     async fn cancel(&self) -> Result<(), Self::Error>;
 
@@ -40,7 +55,7 @@ pub(super) async fn install<I: Destination>(
         }
     };
     io.check_publish()?;
-    io.finish(staged.publish(mode).await?).await
+    io.finish(io.publish(staged.publish(mode)).await?).await
 }
 
 #[cfg(test)]

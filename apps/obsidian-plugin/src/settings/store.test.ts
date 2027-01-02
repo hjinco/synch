@@ -22,6 +22,7 @@ const customSettings = {
   vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
   syncIntervalMs: 0,
   conflictPolicy: "conflict-copy",
+  language: "auto",
 } satisfies SynchPluginSettings;
 
 describe("SynchSettingsStore", () => {
@@ -32,6 +33,7 @@ describe("SynchSettingsStore", () => {
     syncEnabled: (store: SynchSettingsStore) => store.updateSyncEnabled(false),
     conflictPolicy: (store: SynchSettingsStore) => store.updateConflictPolicy("prefer-remote"),
     syncIntervalMs: (store: SynchSettingsStore) => store.updateSyncIntervalMs(180_000),
+    language: (store: SynchSettingsStore) => store.updateLanguage("uk"),
   };
 
   it.each(Object.entries(updates))("retries %s after a failed save", async (_, update) => {
@@ -161,14 +163,18 @@ describe("SynchSettingsStore", () => {
     expect(pluginDataStore.saveCount).toBe(1);
   });
 
-  it("rejects invalid API base URL updates without saving", async () => {
+  it.each([
+    "ftp://api.synch.test",
+    "https://api.synch.test?env=dev",
+    "https://api.synch.test#dev",
+  ])("rejects API base URL %s without saving", async (apiBaseUrl) => {
     const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://api.synch.test",
       syncEnabled: true,
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
 
-    await expect(store.updateApiBaseUrl("ftp://api.synch.test")).rejects.toThrow();
+    await expect(store.updateApiBaseUrl(apiBaseUrl)).rejects.toThrow();
 
     expect(pluginDataStore.saveCount).toBe(0);
     expect(store.getSnapshot().apiBaseUrl).toBe("https://api.synch.test");
@@ -186,24 +192,6 @@ describe("SynchSettingsStore", () => {
 
     expect(store.getSnapshot().apiBaseUrl).toBe("https://custom.synch.test");
     expect(pluginDataStore.saveCount).toBe(1);
-  });
-
-  it("rejects API base URL updates with query strings or fragments", async () => {
-    const { pluginDataStore, store } = openStore({
-      apiBaseUrl: "https://api.synch.test",
-      syncEnabled: true,
-      fileRules: DEFAULT_SYNC_FILE_RULES,
-    });
-
-    await expect(
-      store.updateApiBaseUrl("https://api.synch.test?env=dev"),
-    ).rejects.toThrow();
-    await expect(
-      store.updateApiBaseUrl("https://api.synch.test#dev"),
-    ).rejects.toThrow();
-
-    expect(pluginDataStore.saveCount).toBe(0);
-    expect(store.getSnapshot().apiBaseUrl).toBe("https://api.synch.test");
   });
 
   it("preserves other settings when updating sync enabled", async () => {
@@ -242,6 +230,21 @@ describe("SynchSettingsStore", () => {
     await store.updateSyncIntervalMs(42_000);
     expect(store.getSnapshot().syncIntervalMs).toBe(0);
     expect(pluginDataStore.saveCount).toBe(2);
+  });
+
+  it("persists language overrides and normalizes unsupported values", async () => {
+    const { pluginDataStore, store } = openStore({ ...customSettings });
+
+    expect(await store.updateLanguage("uk")).toBe(true);
+    expect(store.getSnapshot().language).toBe("uk");
+    expect(await store.updateLanguage("uk")).toBe(false);
+
+    expect(await store.updateLanguage("ru")).toBe(true);
+    expect(store.getSnapshot().language).toBe("ru");
+
+    expect(await store.updateLanguage("fr" as never)).toBe(true);
+    expect(store.getSnapshot().language).toBe("auto");
+    expect(pluginDataStore.saveCount).toBe(3);
   });
 });
 

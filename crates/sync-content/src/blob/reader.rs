@@ -27,7 +27,7 @@ pub struct VerifiedRead<B, T> {
 pub struct ContentReader<'a, H: Hash, C: Crypto> {
     pub host: &'a H,
     /// A host worker may keep the decrypted bytes after the reader is cancelled.
-    pub hold: crate::memory::Hold,
+    pub hold: sync_resources::memory::Hold,
     pub cipher: fn(&H) -> &Cipher<C>,
     pub invalid: fn(&str) -> H::Error,
 }

@@ -36,10 +36,11 @@ export class SynchPluginSessionStore {
   async saveStoredRemoteVaultKeySecret(
     vault: StoredRemoteVaultKeySecret | null,
   ): Promise<void> {
-    this.storedRemoteVaultKeySecret = vault;
     if (vault) {
       await writeStoredRemoteVaultKeySecret(this.deps.plugin, vault);
+      this.storedRemoteVaultKeySecret = vault;
     } else {
+      this.storedRemoteVaultKeySecret = null;
       await clearStoredRemoteVaultKeySecret(this.deps.plugin);
     }
     this.deps.refreshUi();

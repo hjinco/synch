@@ -1,5 +1,5 @@
 //! Budget clones share reservations, eviction order and cancellation.
-//! A caller chooses each ciphertext cache's capacity and lifetime.
+//! A caller chooses each buffer cache's capacity and lifetime.
 use super::{
     AdmissionMetrics, Budget, CacheId, Kind, Lease, MemoryUsage, Policy, Purpose, Reservation,
     ResourceLimits, ResourceProfile, SharedBudget,
@@ -47,8 +47,9 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     }
 
     pub(super) fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
-        self.resource_limits()
-            .map_or(Policy::Bulk, |limits| purpose.policy(bytes, limits))
+        self.resource_limits().map_or(Policy::Bulk, |limits| {
+            Policy::for_purpose(purpose, bytes, limits)
+        })
     }
 
     pub(super) fn whole_file_policy(&self, bytes: u64, purpose: Purpose) -> Policy {
@@ -247,6 +248,8 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             Policy::Bounded,
             Some(work),
             Kind::Standalone,
+            Default::default(),
+            None,
         )
         .map_err(self.invalid)?
         .expect("standalone hash");
@@ -337,11 +340,11 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     }
 
     /// A cache cannot exceed its own byte limit or the shared budget.
-    /// Active work may reclaim cached ciphertext before waiting for memory.
-    pub fn create_cache(&self, limit: u64) -> Result<CiphertextCache<B, E>, E> {
+    /// Active work may reclaim cached buffers before waiting for memory.
+    pub fn create_cache(&self, limit: u64) -> Result<BufferCache<B, E>, E> {
         self.check()?;
         let id = self.inner.borrow_mut().open_cache(limit);
-        Ok(CiphertextCache {
+        Ok(BufferCache {
             budget: self.clone(),
             id,
         })
@@ -416,6 +419,9 @@ impl<B: 'static, E> Reservation for ContentReservation<B, E> {
     fn retain(&self, bytes: f64) -> Result<(), E> {
         self.lease.retain(bytes).map_err(self.budget.invalid)
     }
+    fn remaining(&self) -> Option<u64> {
+        self.lease.remaining()
+    }
     fn pin(&self) -> Result<super::Hold, E> {
         self.hold(0)
     }
@@ -424,18 +430,18 @@ impl<B: 'static, E> Reservation for ContentReservation<B, E> {
     }
 }
 
-pub struct CiphertextCache<B, E> {
+pub struct BufferCache<B, E> {
     budget: ByteBudget<B, E>,
     id: CacheId,
 }
 
-impl<B, E> Drop for CiphertextCache<B, E> {
+impl<B, E> Drop for BufferCache<B, E> {
     fn drop(&mut self) {
         self.budget.inner.borrow_mut().close_cache(self.id);
     }
 }
 
-impl<B: Bytes + Clone, E> CiphertextCache<B, E> {
+impl<B: Bytes + Clone, E> BufferCache<B, E> {
     pub fn budget(&self) -> &ByteBudget<B, E> {
         &self.budget
     }

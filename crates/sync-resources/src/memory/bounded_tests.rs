@@ -13,6 +13,21 @@ fn acquire(owner: &Memory, bytes: f64) -> ContentReservation<Vec<u8>, String> {
 }
 
 #[test]
+fn remaining_capacity_tracks_retained_and_detached_buffers() {
+    let grant = acquire(&budget(), 10.);
+    assert_eq!(grant.remaining(), Some(10));
+    grant.retain(3.).unwrap();
+    let pin = grant.hold(4).unwrap();
+    assert_eq!(grant.remaining(), Some(3));
+    drop(pin);
+    assert_eq!(grant.remaining(), Some(7));
+    grant.release();
+    assert_eq!(grant.remaining(), Some(0));
+    let legacy = Memory::new(Some(10.), str::to_owned).unwrap();
+    assert_eq!(acquire(&legacy, 10.).remaining(), None);
+}
+
+#[test]
 fn a_shared_ceiling_must_distinguish_one_more_bounded_byte() {
     let max = sync_platform::MAX_SAFE_INTEGER;
     assert!(Memory::new(Some((max + 1) as f64), str::to_owned).is_err());

@@ -13,10 +13,19 @@ mod replica;
 mod roundtrip;
 mod workspace;
 use disk::Disk;
+use sync_content::Metadata;
 use sync_vault_store::{self as store, read};
 
-use crate::pull::*;
+use crate::Progress;
+use crate::execution::{
+    listing::{After, Request},
+    selection::{
+        Lookup, Marker, PathFilter, SelectionCache, SelectionCheck, SelectionStore,
+        has_newly_included_files,
+    },
+};
 use crate::test_support::{Gate, faults::Point};
+use crate::transfer::v2::pull::*;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
@@ -24,7 +33,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
 };
 
-const TEST_TIME: crate::rules::LocalTime = crate::rules::LocalTime {
+const TEST_TIME: sync_rules::LocalTime = sync_rules::LocalTime {
     year: 2026,
     month: 1,
     day: 2,
@@ -125,7 +134,7 @@ struct SelectionState {
 #[derive(Default)]
 struct PolicySettings {
     prefer_remote: Cell<bool>,
-    wall_clock: Cell<Option<crate::rules::LocalTime>>,
+    wall_clock: Cell<Option<sync_rules::LocalTime>>,
     policy_reads: Cell<usize>,
     managed_reads: Cell<usize>,
 }

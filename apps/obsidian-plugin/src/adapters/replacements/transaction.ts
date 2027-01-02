@@ -108,18 +108,24 @@ export class ReplacementFiles {
 
   // A copy interrupted by e.g. a full disk may leave a prefix. Keep even
   // that prefix as a conflict file, since a user could have saved it too.
-  private async interrupted(from: string, expected: string): Promise<boolean> {
+  private async interrupted(from: string, expected: string, verified?: Uint8Array): Promise<boolean> {
     const { path } = this.record;
     const stage = await this.adapter.stat(from);
     const live = await this.adapter.stat(path);
     if (stage?.type !== "file" || live?.type !== "file" || live.size >= stage.size ||
         await this.digest(from) !== expected) return false;
     if (stage.size > this.limit || live.size > this.limit) throw new Error("Recovery file grew");
-    const prefix = new Uint8Array(await this.adapter.readBinary(path));
-    if (prefix.length !== live.size) throw new Error("Recovery prefix changed");
-    const bytes = new Uint8Array(await this.adapter.readBinary(from));
-    if (bytes.length !== stage.size) throw new Error("Recovery stage changed");
-    return prefix.length < bytes.length && prefix.every((byte, i) => byte === bytes[i]);
+    if (!Number.isSafeInteger(live.size) || live.size < 0) throw new Error("Invalid recovery prefix");
+    // Keep only a digest across reads. Immediate rollback can reuse the
+    // verified download. A restart reads the private stage under its grant.
+    const prefix = await this.prefixHash(from, stage.size, live.size, verified);
+    return await this.digest(path) === prefix;
+  }
+
+  private async prefixHash(from: string, size: number, length: number, verified?: Uint8Array) {
+    const bytes = verified ?? new Uint8Array(await this.adapter.readBinary(from));
+    if (bytes.length !== size) throw new Error("Recovery stage changed");
+    return hashBytes(bytes.subarray(0, length));
   }
 
   // During staging the original has not moved. After a crash, defer an
@@ -145,7 +151,7 @@ export class ReplacementFiles {
     }
   }
 
-  private async restore(hash: string): Promise<void> {
+  private async restore(hash: string, verified?: Uint8Array): Promise<void> {
     const { path, expected, target, phase } = this.record;
     // A failed rollback can leave a second prefix at the live path. Keep
     // the previous one before reusing the private name on this retry.
@@ -154,7 +160,9 @@ export class ReplacementFiles {
     let live = folder ? null : await this.digest(path);
     if ((phase === "publishing" || phase === "restoring") && live !== null && live !== target && live !== hash &&
         !await this.adapter.exists(this.partial) &&
-        await this.interrupted(phase === "publishing" ? this.incoming : this.source, phase === "publishing" ? target : hash)) {
+        (phase === "publishing"
+          ? await this.interrupted(this.incoming, target, verified)
+          : await this.interrupted(this.source, hash))) {
       await this.adapter.rename(path, this.partial);
       live = await this.digest(path);
     }
@@ -192,7 +200,7 @@ export class ReplacementFiles {
     if (hash !== null) {
       // Never recreate a file deleted after publication. An open editor
       // could still have modified the captured file before release.
-      if (phase !== "installed" || hash !== expected) await this.restore(hash);
+      if (phase !== "installed" || hash !== expected) await this.restore(hash, bytes);
       await this.adapter.remove(this.source);
     }
     if (phase === "publishing" || phase === "restoring") {

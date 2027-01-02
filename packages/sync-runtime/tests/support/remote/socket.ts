@@ -30,7 +30,7 @@ export async function openRealtimeSession(
     onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged,
     setStorageStatus(value) { if (value) input.callbacks?.onStorageStatusUpdated?.(value); },
   });
-  app.diagnostics.record = event => { if (event.type === "connection_state_changed") states.push(event.state); };
+  app.onSchedulerNotice = event => { if (event.type === "connection_state_changed") states.push(event.state); };
   const client = new SyncRealtimeClient({
     create() {
       queueMicrotask(() => {
@@ -44,7 +44,7 @@ export async function openRealtimeSession(
   const session = testSessionRuntime({}, app, client);
   await session.attachVault(store, "vault-1");
   onTestFinished(async () => { await session.dispose(); await store.close(); });
-  const opening = session.startAutoSync();
+  const opening = session.startTransfers();
   if (!input.closeBeforeHello) {
     await waitForSentMessage(socket, 0);
     const hello = socket.sentMessageAt(0);

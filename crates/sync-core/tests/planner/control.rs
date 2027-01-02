@@ -4,13 +4,40 @@ use sync_core::{
         control::{
             Command, Control, Drain, Event, Link, Notice, Report, RetryPlan,
             failure::{Kind, SyncFailure},
-            scan::{Next, Recheck, Scan, TransferRequest as Transfer},
+            scan::{AfterProbe, Next, Poll, Recheck, Scan, TransferRequest as Transfer},
             snapshots::SnapshotRetries,
-            time::{Delays, Gates, Timer, Timers},
+            time::{Delays, Gates, Timer, Timers, periodic_covers_poll},
         },
     },
     scheduler::turns::{Action, Completed, Settled, Work},
 };
+
+#[test]
+fn polling_accepts_timer_jitter_in_either_order_but_never_a_future_scan() {
+    let now = 1_000.;
+    assert!(periodic_covers_poll(now, Some(750.), None));
+    assert!(periodic_covers_poll(now, Some(1_250.), None));
+    assert!(periodic_covers_poll(now, None, Some(750.)));
+    assert!(periodic_covers_poll(now, Some(2_000.), Some(now)));
+    assert!(!periodic_covers_poll(now, Some(749.), Some(749.)));
+    assert!(!periodic_covers_poll(now, Some(1_251.), Some(1_001.)));
+    assert!(!periodic_covers_poll(now, None, None));
+    assert!(!periodic_covers_poll(f64::NAN, Some(now), Some(now)));
+}
+
+#[test]
+fn overlapping_scans_invalidate_a_probe_but_do_not_starve_the_poll() {
+    for unchanged in [false, true] {
+        let mut poll = Poll::default();
+        assert_eq!(poll.observed(true, unchanged), AfterProbe::Retry);
+        assert_eq!(poll.observed(true, true), AfterProbe::Scan);
+
+        let mut poll = Poll::default();
+        assert_eq!(poll.observed(true, unchanged), AfterProbe::Retry);
+        assert_eq!(poll.observed(false, true), AfterProbe::Unchanged);
+    }
+    assert_eq!(Poll::default().observed(false, false), AfterProbe::Scan);
+}
 
 fn live() -> Control {
     let mut state = Planner::control();
@@ -46,7 +73,10 @@ fn late_success_failure_and_wrong_direction_cannot_consume_a_new_delivery() {
             state.completed(old.delivery, Completed::Pull),
             Report::Stale
         );
-        assert_eq!(state.failed(Some(old.delivery), Some(Kind::Paused)), None);
+        assert_eq!(
+            state.failed(Some(old.delivery), Some(Kind::Paused), 0),
+            None
+        );
         assert_eq!(state.completed(current.delivery, PUSH), Report::Stale);
         assert_eq!(state, unchanged);
         assert_eq!(
@@ -79,6 +109,7 @@ fn a_saved_edit_gets_one_turn_then_a_dependency_gets_retried_first() {
     let failed = state.failed(
         Some(save.delivery),
         Some(Kind::Dependencies(vec!["owner".into()])),
+        0,
     );
     assert!(matches!(
         failed,

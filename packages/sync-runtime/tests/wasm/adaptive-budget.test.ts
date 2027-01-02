@@ -20,6 +20,16 @@ it("selects a scheduled profile on request and uses available memory when known"
   }
 });
 
+it.each([[true, 1024], [false, 4096]] as const)("preserves the full byte ceiling across Wasm (mobile=%s)", (mobile, mib) => {
+  const budget = createAdaptiveBudget(mobile, undefined, { bytes: (mib + 1) * MiB }, {});
+  try {
+    expect(budget.resourceLimits?.bytes).toBe(mib * MiB);
+    expect(budget.limit).toBe(mib * MiB);
+  } finally {
+    budget.dispose();
+  }
+});
+
 it("rejects invalid caps before clamping, including non-finite values across the Wasm bridge", () => {
   for (const value of [-1, 0, 1.5, NaN, Infinity, -Infinity, 2 ** 53]) {
     expect(() => createAdaptiveBudget(false, 100, { bytes: 1 }, { bytes: value })).toThrow(TypeError);

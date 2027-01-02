@@ -1,4 +1,4 @@
-import { App, Modal, Setting } from "obsidian";
+import { App, ConfirmationModal } from "obsidian";
 
 import { t } from "../../i18n";
 
@@ -29,7 +29,7 @@ export async function confirmSignOut(app: App): Promise<boolean> {
   );
 }
 
-class ConfirmModal extends Modal {
+class ConfirmModal extends ConfirmationModal {
   private confirmed = false;
   private resolver: ((confirmed: boolean) => void) | null = null;
 
@@ -50,27 +50,16 @@ class ConfirmModal extends Modal {
   }
 
   onOpen(): void {
-    this.contentEl.empty();
     if (this.title) {
       this.setTitle(this.title);
     }
     this.contentEl.createEl("p", { text: this.message });
-    new Setting(this.contentEl)
-      .addButton((button) =>
-        button.setButtonText(t("cancel")).onClick(() => {
-          this.close();
-        }),
-      )
-      .addButton((button) =>
-        button
-          .setButtonText(this.confirmText)
-          .setDestructive()
-          .setCta()
-          .onClick(() => {
-            this.confirmed = true;
-            this.close();
-          }),
-      );
+    this.addCancelButton(t("cancel"));
+    this.addButton((button) => {
+      button.setButtonText(this.confirmText).setDestructive().setCta().onClick(() => {
+        this.confirmed = true;
+      });
+    });
   }
 
   onClose(): void {

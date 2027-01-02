@@ -4,7 +4,7 @@ import type { SyncAccessClientLike } from "./token-manager";
 import { SyncTokenManager } from "./token-manager";
 
 describe("SyncTokenManager", () => {
-  it("issues a token for the active vault", async () => {
+  it("issues a token for the active vault and reuses it before expiry", async () => {
     const issueSyncToken = vi.fn(async (): Promise<SyncTokenResponse> => ({
       token: "sync-token-1",
       expiresAt: 1_000 + 120,
@@ -16,7 +16,8 @@ describe("SyncTokenManager", () => {
     const token = await manager.getTokenForActiveRemoteVault();
 
     expect(token.token).toBe("sync-token-1");
-    expect(issueSyncToken).toHaveBeenCalledWith("http://127.0.0.1:8787", "session-token", {
+    expect(await manager.getTokenForActiveRemoteVault()).toBe(token);
+    expect(issueSyncToken).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:8787", "session-token", {
       vaultId: "vault-1",
       localVaultId: "local-vault-1",
     });
@@ -81,22 +82,6 @@ describe("SyncTokenManager", () => {
     expect((await manager.getTokenForActiveRemoteVault()).token).toBe("fresh");
     expect((await manager.getTokenForActiveRemoteVault()).token).toBe("fresh");
     expect(issueSyncToken).toHaveBeenCalledTimes(3);
-  });
-
-  it("reuses a cached token before expiry", async () => {
-    const issueSyncToken = vi.fn(async (): Promise<SyncTokenResponse> => ({
-      token: "sync-token-1",
-      expiresAt: 1_120,
-      vaultId: "vault-1",
-      localVaultId: "local-vault-1",
-    }));
-    const manager = createManager({ syncAccessClient: { issueSyncToken } });
-
-    const first = await manager.getTokenForActiveRemoteVault();
-    const second = await manager.getTokenForActiveRemoteVault();
-
-    expect(first).toBe(second);
-    expect(issueSyncToken).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes when the cached token is near expiry", async () => {
@@ -244,24 +229,13 @@ describe("SyncTokenManager", () => {
     expect(issueSyncToken).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects when there is no auth session", async () => {
-    const manager = createManager({ getAuthSessionToken: () => " " });
-
-    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({ code: "not_signed_in" });
-  });
-
-  it("rejects when there is no active vault", async () => {
-    const manager = createManager({ getRemoteVaultId: () => null });
-
-    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({ code: "no_active_vault" });
-  });
-
-  it("rejects when the local vault id is missing", async () => {
-    const manager = createManager({ getLocalVaultId: async () => " " });
-
-    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({
-      code: "missing_local_vault_id",
-    });
+  it.each([
+    ["not_signed_in", { getAuthSessionToken: () => " " }],
+    ["no_active_vault", { getRemoteVaultId: () => null }],
+    ["missing_local_vault_id", { getLocalVaultId: async () => " " }],
+  ] as const)("rejects incomplete token requests with %s", async (code, overrides) => {
+    const manager = createManager(overrides);
+    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({ code });
   });
 });
 

@@ -3,11 +3,19 @@ mod v2;
 pub(crate) use v2::{Confirmation, Reply};
 
 use super::*;
-use crate::realtime::SyncProtocol;
 
 type ConfirmationResult = Result<usize, &'static str>;
 
 const PURGE: &str = "Purge results do not match the submitted entries.";
+pub(super) const LEGACY_MISMATCH: &str = "Cannot restore v3 history with a legacy request";
+
+// Preparing the restore can suspend after the session was selected.
+fn require_legacy<I: Transport>(io: &I) -> Result<(), I::Error> {
+    match io.protocol()? {
+        SyncProtocol::V2 => Ok(()),
+        SyncProtocol::V3 => Err(I::invalid(LEGACY_MISMATCH)),
+    }
+}
 
 // Local preparation is shared. Each protocol explicitly chooses wire fields.
 pub(super) struct Prepared {
@@ -94,7 +102,7 @@ pub trait Recovery: Errors {
 }
 
 async fn prepare<I: Prepare>(io: &I, entry: Entry, version: Version) -> Result<Prepared, I::Error> {
-    if entry.revision >= crate::MAX_SAFE_INTEGER {
+    if entry.revision >= sync_platform::MAX_SAFE_INTEGER {
         return Err(I::invalid(
             "The restored revision exceeds the supported range.",
         ));
@@ -177,14 +185,8 @@ impl<E> History<E> {
         io: &I,
         prepared: Prepared,
     ) -> Result<(), E> {
-        let confirmed = match io.protocol()? {
-            SyncProtocol::V3 => {
-                return Err(I::invalid(
-                    "Cannot restore v3 history with a legacy request",
-                ));
-            }
-            SyncProtocol::V2 => v2::restore(self, io, &prepared).await?,
-        };
+        require_legacy(io)?;
+        let confirmed = v2::restore(self, io, &prepared).await?;
         self.finish(io, confirmed).await.map(drop)
     }
 
@@ -219,14 +221,8 @@ impl<E> History<E> {
         let restored = if prepared.is_empty() {
             0
         } else {
-            let confirmed = match io.protocol()? {
-                SyncProtocol::V3 => {
-                    return Err(I::invalid(
-                        "Cannot restore v3 history with a legacy request",
-                    ));
-                }
-                SyncProtocol::V2 => v2::restore_many(self, io, &prepared, &mut failures).await?,
-            };
+            require_legacy(io)?;
+            let confirmed = v2::restore_many(self, io, &prepared, &mut failures).await?;
             self.finish(io, confirmed).await?
         };
         Ok(Restored { restored, failures })

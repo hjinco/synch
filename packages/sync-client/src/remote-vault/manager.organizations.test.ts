@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { RemoteVaultClient } from "./client";
 import { RemoteVaultManager } from "./manager";
+import type { SharingOrganizationSummary } from "../sharing/client";
 import type { HttpResponseLike } from "@synch/sync-transport/http";
 
 function managerFor(response: HttpResponseLike) {
@@ -28,7 +29,7 @@ describe("vault creation organization discovery", () => {
   });
 
   it("only offers organizations the user can manage on newer servers", async () => {
-    const organizations = [
+    const organizations: SharingOrganizationSummary[] = [
       { id: "owned", name: "Personal", role: "owner" },
       { id: "admin", name: "Team", role: "admin" },
       { id: "member", name: "Other", role: "member" },

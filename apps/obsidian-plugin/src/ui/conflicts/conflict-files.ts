@@ -2,8 +2,18 @@ import { findConflictPaths } from "@synch/sync-runtime/rules";
 
 import type { SynchConflictFile } from "../contracts";
 
+/** Custom per-hunk merged text produced interactively in ConflictPreviewModal. */
+export interface CustomMergeConflictAction {
+  type: "merge-custom";
+  mergedText: string;
+}
+
 /** What the user chose for one conflict copy. */
-export type ConflictAction = "keep-original" | "keep-copy" | "merge";
+export type ConflictAction =
+  | "keep-original"
+  | "keep-copy"
+  | "merge"
+  | CustomMergeConflictAction;
 
 /** Minimal view of a vault file, so this module stays testable without Obsidian. */
 export interface ConflictVaultFile {

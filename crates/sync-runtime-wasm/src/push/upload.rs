@@ -3,9 +3,11 @@
 use super::service::Io;
 use crate::platform::*;
 use js_sys::{Error, Promise, Uint8Array};
-use sync_runtime::{
-    crypto::Cipher,
-    push::v2::payload::{ContentHost, Host, Uploaded},
+use sync_content::{crypto::Cipher, upload::Host as ContentHost};
+use sync_protocol::transport::v2::Uploaded;
+use sync_runtime::transfer::v2::{
+    UploadContent,
+    push::payload::{Host, SourceInfo},
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -35,8 +37,8 @@ extern "C" {
 
 #[derive(Clone)]
 pub(super) struct Uploads {
-    pub content: sync_runtime::application::UploadContent<crate::transfer::Browser, JsBytes>,
-    pub run: crate::scheduler::Run,
+    pub content: UploadContent<crate::transfer::Browser, JsBytes>,
+    pub run: crate::session::Run,
 }
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
@@ -82,10 +84,20 @@ impl Host for JsUploads {
     async fn read_source(
         &self,
         path: &str,
-        source: sync_runtime::push::v2::payload::SourceInfo,
+        source: SourceInfo,
+        expected_hash: &str,
         _: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {
+        if let Ok(digest) = sync_runtime::execution::mutation::parse_digest(expected_hash)
+            && let Some(bytes) = self.context.run.scans.current().uploads.take(path, digest)
+            && bytes.observed_mtime() == source.mtime
+            && source
+                .bytes
+                .is_some_and(|size| size.0 == bytes.0.length() as f64)
+        {
+            return Ok(sync_content::upload::SourceData::Bytes(bytes));
+        }
         let bounded = self
             .context
             .content

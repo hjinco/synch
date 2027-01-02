@@ -2,15 +2,54 @@ import { getLanguage } from "obsidian";
 import type { VaultPasswordValidation } from "@synch/vault-crypto";
 
 import { messages } from "./messages";
-import type { SynchErrorContextKey, SynchLocale, SynchMessageKey } from "./types";
+import type {
+  SynchErrorContextKey,
+  SynchLanguagePreference,
+  SynchLocale,
+  SynchMessageKey,
+} from "./types";
 
-export type { SynchErrorContextKey, SynchLocale, SynchMessageKey } from "./types";
+export type {
+  SynchErrorContextKey,
+  SynchLanguagePreference,
+  SynchLocale,
+  SynchMessageKey,
+} from "./types";
+
+let languagePreference: SynchLanguagePreference = "auto";
+
+export function normalizeSynchLanguagePreference(
+  value: unknown,
+): SynchLanguagePreference {
+  if (
+    typeof value === "string" &&
+    (value === "auto" || Object.prototype.hasOwnProperty.call(messages, value))
+  ) {
+    return value as SynchLanguagePreference;
+  }
+  return "auto";
+}
+
+export function getSynchLanguagePreference(): SynchLanguagePreference {
+  return languagePreference;
+}
+
+export function setSynchLanguagePreference(
+  value: SynchLanguagePreference,
+): void {
+  languagePreference = normalizeSynchLanguagePreference(value);
+}
 
 export function getSynchLocale(): SynchLocale {
+  if (languagePreference !== "auto") {
+    return languagePreference;
+  }
   const language = getLanguage().toLowerCase();
   if (language === "ko" || language.startsWith("ko-")) return "ko";
   if (language === "ja" || language.startsWith("ja-")) return "ja";
   if (language === "de" || language.startsWith("de-")) return "de";
+  if (language === "uk" || language.startsWith("uk-")) return "uk";
+  if (language === "ru" || language.startsWith("ru-")) return "ru";
   if (language === "zh-tw" || language === "zh-hk" || language === "zh-hant" || language.startsWith("zh-hant-")) return "zh-tw";
   if (language === "zh" || language === "zh-cn" || language === "zh-sg" || language === "zh-hans" || language.startsWith("zh-hans-")) return "zh-cn";
   return "en";
@@ -30,17 +69,34 @@ export function t<K extends SynchMessageKey>(
   return value;
 }
 
+const ERROR_CODE_KEYS: Readonly<Record<string, SynchMessageKey>> = {
+  cursor_ahead_of_server: "sync.cursorMismatch",
+  sync_paused: "error.code.sync_paused",
+  sharing_suspended: "error.code.sharing_suspended",
+  quota_exceeded: "error.code.quota_exceeded",
+  vault_name_exists: "error.code.vault_name_exists",
+  vault_limit_exceeded: "error.code.vault_limit_exceeded",
+  vault_access_denied: "error.code.vault_access_denied",
+};
+
+function extractErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error)) {
+    return null;
+  }
+  return typeof error.code === "string" ? error.code.trim() || null : null;
+}
+
 export function formatErrorNotice(
   error: unknown,
   contextKey: SynchErrorContextKey,
 ): string {
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    error.code === "cursor_ahead_of_server"
-  ) {
-    return t("sync.cursorMismatch");
+  const code = extractErrorCode(error);
+  if (code) {
+    const key = ERROR_CODE_KEYS[code];
+    if (typeof key === "string") {
+      return t(key);
+    }
+    return t("error.unknownCode", { context: t(contextKey), code });
   }
 
   const message = error instanceof Error ? error.message : String(error);

@@ -80,7 +80,7 @@ describe("device file selection", () => {
       beforeRequest!();
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during push."));
       expect(send).not.toHaveBeenCalled();
@@ -145,7 +145,7 @@ describe("device file selection", () => {
       throw new Error("Retry should have stopped before sending");
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       loop.advanceCursor();
       await loop.drain();
       expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during pull."));
@@ -175,7 +175,7 @@ describe("device file selection", () => {
       beforeRequest!();
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       expect(onRetryScheduled).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ describe("device file selection", () => {
     const onRetryScheduled = vi.fn();
     const loop = await service.openLoop(session(1, [pdf], [pdf]), { onError, onRetryScheduled });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       loop.advanceCursor();
       await loop.drain();
       expect(onRetryScheduled).toHaveBeenCalledOnce();

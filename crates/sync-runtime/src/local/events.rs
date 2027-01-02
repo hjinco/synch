@@ -3,12 +3,11 @@ mod gate;
 pub(crate) mod journal;
 mod rename;
 use super::*;
-use crate::mutation::{Edit, LocalFormat};
-use crate::{Operation, coordinator::Coordinator};
+use crate::execution::coordinator::Coordinator;
+use crate::execution::mutation::{Edit, LocalFormat};
 pub use gate::EventGate;
-use sync_content::v3::Id;
-use sync_core::publication::Save;
-use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, UploadPhase, read};
+use sync_content::Operation;
+use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, read};
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -64,7 +63,6 @@ enum Recording {
     AlreadyRecorded,
     Rescan,
     Pending,
-    UploadSave { upload: Id, changed: bool },
     Refresh(Op),
     RemoveDraft(Op),
     Queue(Op),
@@ -86,23 +84,33 @@ pub(super) enum Event {
 async fn deleted<E: Events>(
     io: &E,
     path: &str,
-    pending: &[PendingRow],
-) -> Result<Option<Row>, E::Error> {
-    for edit in pending.iter().filter(|p| p.op == Operation::Delete) {
+    pending: &[read::PendingOwner],
+) -> Result<Option<StateRow>, E::Error> {
+    for owner in pending.iter().filter(|p| p.edit.op == Operation::Delete) {
+        let edit = &owner.edit;
         if edit.v3.is_some() {
-            if let Some(state) = io.query(read::state(edit.entry_id.clone())).await?
-                && state.base.path.as_deref() == Some(path)
-            {
-                if !state.editable_v3(crate::VAULT_KEY_VERSION) {
-                    return Err(E::unresolved(Unresolved::Deletion));
-                }
-                return Ok(state.local);
+            if owner.base_path.as_deref() != Some(path) {
+                continue;
             }
-            continue;
+            // A legacy delete earlier in the queue may have awaited decryption.
+            // Recheck only the owner whose base actually matches this name.
+            let state = io
+                .query(read::state(edit.entry_id.clone()))
+                .await?
+                .filter(|s| {
+                    s.base.path.as_deref() == Some(path)
+                        && s.dirty.as_ref() == Some(edit)
+                        && s.editable_v3(crate::VAULT_KEY_VERSION)
+                })
+                .ok_or_else(|| E::unresolved(Unresolved::Deletion))?;
+            return Ok(Some(state));
         }
         let pending = Pending::from(edit.clone());
         if io.decrypt(&pending).await? == path {
-            return io.query(read::local(pending.entry_id)).await;
+            return Ok(io
+                .query(read::state(pending.entry_id))
+                .await?
+                .filter(|s| s.local.is_some()));
         }
     }
     Ok(None)
@@ -124,13 +132,13 @@ async fn owner<E: Events>(
     old: Option<&str>,
     source: Source,
     hash: &str,
-) -> Result<(Option<Row>, Source), E::Error> {
+) -> Result<(Option<StateRow>, Source), E::Error> {
     if let Some(old) = old
-        && let Some(row) = io.local_at(old).await?
+        && let Some(row) = io.query(read::LocalStateAt(old)).await?
     {
         return Ok((Some(row), Source::Rename));
     }
-    if let Some(row) = io.local_at(path).await? {
+    if let Some(row) = io.query(read::LocalStateAt(path)).await? {
         let source = if old.is_some() {
             Source::Rename
         } else {
@@ -141,16 +149,19 @@ async fn owner<E: Events>(
     let check_moves =
         matches!(source, Source::Edit) && old.is_none() && LocalFormat::current(io).blocks();
     let pending = io
-        .query(read::pending_owners(check_moves.then_some(hash)))
+        .query(read::PendingOwners {
+            path,
+            old_path: old,
+            hash: check_moves.then_some(hash),
+        })
         .await?;
     // Do not assign a new identity to a conflict copy that appeared
     // just before the adapter was interrupted.
-    for edit in pending.iter().filter(|p| p.displacing()) {
-        if let Some(state) = io.query(read::state(edit.entry_id.clone())).await?
-            && state.pending_displacement_path().as_deref() == Some(path)
-        {
-            return Ok((None, Source::PossibleMove));
-        }
+    if pending
+        .iter()
+        .any(|p| p.displacement_path.as_deref() == Some(path))
+    {
+        return Ok((None, Source::PossibleMove));
     }
     // A scan can queue a deletion before the rename event arrives.
     if let Some(old) = old
@@ -162,7 +173,7 @@ async fn owner<E: Events>(
     // After startup, a missed move can still be identified by an unsent
     // edit or a dispatch awaiting its receipt. A separate create with the
     // same bytes must not compete for that identity during the scan.
-    if check_moves && local.is_none() && pending.iter().any(|p| possible_move(p, hash)) {
+    if check_moves && local.is_none() && pending.iter().any(|p| possible_move(&p.edit, hash)) {
         return Ok((None, Source::PossibleMove));
     }
     Ok((local, source))
@@ -233,132 +244,90 @@ pub(super) async fn record<E: Events>(
             }
             return Ok(Decision::Rescan);
         }
-        Recording::UploadSave { upload, changed } => {
-            coordinator.observe_upload_save(upload, changed);
-            return Ok(Decision::UploadSave);
-        }
         Recording::Pending => return Ok(Decision::Pending),
         Recording::Refresh(op) => (op, Decision::AlreadyRecorded),
         Recording::RemoveDraft(op) => (op, Decision::DraftRemoved),
         Recording::Queue(op) => (op, Decision::Queued),
         Recording::QueueAndRescan(op) => {
             let _rescan = coordinator.rescan_after_write();
-            io.commit(op).await?;
+            super::evidence::commit(io, coordinator.trace(), op, false).await?;
             return Ok(Decision::QueuedAndRescan);
         }
     };
-    io.commit(op).await?;
+    super::evidence::commit(io, coordinator.trace(), op, false).await?;
     Ok(decision)
-}
-
-enum Base {
-    Pending(Recording),
-    Editable(Option<Row>),
 }
 
 enum Intent<'a> {
     Delete(&'a str),
     Save,
-    Modify(&'a str, &'a str),
     Return,
 }
 
-// Keep the dispatched snapshot intact. Cancellation rescans the file,
-// and acknowledgement queues newer bytes against the accepted base.
-async fn save_during_upload<E: Events>(
-    io: &E,
+fn protected_edit<E: Events>(
     state: &StateRow,
-    path: &str,
-    hash: &str,
-) -> Result<Option<Recording>, E::Error> {
-    let (Some(local), Some(pending)) = (&state.local, &state.dirty) else {
-        return Ok(None);
-    };
-    if !matches!(
-        pending.upload_phase(),
-        Some(UploadPhase::Sending | UploadPhase::Committing)
-    ) || pending.blocked.is_some()
-        || pending.displacing()
-        || !pending.matches_v3_edit(local, &state.base)
-        || !state.keys_available(crate::VAULT_KEY_VERSION)
-    {
-        return Ok(None);
-    }
-    let Some(original) = local.live_hash(path) else {
-        return Ok(None);
-    };
-    let Some(vault) = io.upload_vault().await? else {
-        return Ok(None);
-    };
-    let Ok(work) = crate::engine::outgoing(state, vault) else {
-        return Ok(None);
-    };
-    Ok(match work.saved(original != hash) {
-        Ok(Save::Stage { changed }) => Some(Recording::UploadSave {
-            upload: state.upload_id().map_err(E::invalid)?,
-            changed,
-        }),
-        Ok(Save::AwaitReceipt) => Some(Recording::Pending),
-        Err(_) => None,
-    })
-}
-
-async fn edit_base<E: Events>(
-    io: &E,
-    id: &str,
     intent: Intent<'_>,
     protected: bool,
-) -> Result<Base, E::Error> {
-    let state = io.query(read::state(id.into())).await?;
-    if let Some(s) = &state
-        && s.has_v3()
-        && !s.editable_v3(crate::VAULT_KEY_VERSION)
-    {
-        if let Intent::Modify(path, hash) = intent
-            && let Some(recording) = save_during_upload(io, s, path, hash).await?
-        {
-            return Ok(Base::Pending(recording));
-        }
+) -> Result<Option<Recording>, E::Error> {
+    if state.has_v3() && !state.editable_v3(crate::VAULT_KEY_VERSION) {
         // A save at the intermediate name can still be unclaimed. Only
         // defer the move back for an outstanding dispatch. An editable
         // owner must record the observed bytes even if its stat matches.
         if matches!(intent, Intent::Return)
-            && s.dirty
+            && state
+                .dirty
                 .as_ref()
-                .is_some_and(|p| p.v3.is_some() && !p.queued_block() && p.blocked.is_none())
+                .is_some_and(|p| p.v3.is_some() && !p.queued() && p.blocked.is_none())
         {
-            return Ok(Base::Pending(Recording::Rescan));
+            return Ok(Some(Recording::Rescan));
         }
         return Err(E::unresolved(Unresolved::Revision));
     }
     if protected
-        && let Some(s) = &state
-        && let Some(p) = s
+        && let Some(p) = state
             .dirty
             .as_ref()
-            .filter(|p| p.v3.is_none() && !p.queued_v2())
+            .filter(|p| p.v3.is_none() && !p.queued())
     {
         // Keep the exact request for echo verification. A missing file alone
         // cannot authorize a follow-up deletion after an accepted upsert.
         let delete_path = match intent {
             Intent::Delete(path) => Some(path),
-            Intent::Save | Intent::Modify(..) | Intent::Return => None,
+            Intent::Save | Intent::Return => None,
         };
         let deleted = delete_path.is_some();
         if p.op == Operation::Upsert
             && p.deleted_after_v2() != deleted
-            && delete_path
-                .is_none_or(|path| s.local.as_ref().and_then(|l| l.path.as_deref()) == Some(path))
+            && delete_path.is_none_or(|path| {
+                state.local.as_ref().and_then(|l| l.path.as_deref()) == Some(path)
+            })
         {
-            return Ok(Base::Pending(Recording::Queue(Op::FollowV2 {
-                entry: id.into(),
+            return Ok(Some(Recording::Queue(Op::FollowV2 {
+                entry: state.entry_id.clone(),
                 mutation: p.mutation_id.clone(),
                 deleted,
             })));
         }
-        return Ok(Base::Pending(Recording::Pending));
+        return Ok(Some(Recording::Pending));
     }
-    Ok(Base::Editable(state.and_then(|s| s.remote).map(Into::into)))
+    Ok(None)
+}
+
+use sync_trace::evidence::Comparison;
+
+pub(super) fn compare(
+    same_content: bool,
+    same_stat: Option<bool>,
+    same_target: bool,
+    pending_matches: bool,
+) -> Comparison {
+    if !(same_content && same_target && pending_matches) {
+        Comparison::Edit
+    } else if same_stat == Some(false) {
+        Comparison::Refresh
+    } else {
+        Comparison::Duplicate
+    }
 }
 
 async fn plan<E: Events>(
@@ -390,10 +359,14 @@ async fn plan<E: Events>(
             if coordinator.is_move_source(&id, path) {
                 return Ok(Recording::Rescan);
             }
-            let base = match edit_base(io, &id, Intent::Delete(path), protected).await? {
-                Base::Pending(result) => return Ok(result),
-                Base::Editable(base) => base,
-            };
+            let state = io.query(read::state(id.clone())).await?;
+            super::evidence::baseline(coordinator.trace(), path, state.as_ref());
+            if let Some(s) = &state
+                && let Some(result) = protected_edit::<E>(s, Intent::Delete(path), protected)?
+            {
+                return Ok(result);
+            }
+            let base = state.and_then(|s| s.remote).map(Into::into);
             if !server_backed(base.as_ref()) {
                 return Ok(Recording::RemoveDraft(Op::Delete(id)));
             }
@@ -415,10 +388,12 @@ async fn plan<E: Events>(
             source,
         } => (hash, *stat, old_path, *source),
     };
-    let (existing, source) = owner(io, path, old.as_deref(), source, hash).await?;
+    let (snapshot, source) = owner(io, path, old.as_deref(), source, hash).await?;
+    super::evidence::baseline(coordinator.trace(), path, snapshot.as_ref());
+    let existing = snapshot.as_ref().and_then(|s| s.local.as_ref());
     // The last occupied path may be the only one still indexed. A
     // second rename can also pass through an unclaimed intermediate.
-    if let Some(row) = &existing
+    if let Some(row) = existing
         && let Some(at) = row.live_path()
     {
         let replaced = coordinator.is_replaced(&row.entry_id, at);
@@ -442,7 +417,7 @@ async fn plan<E: Events>(
     // A save or another move *from* a vacated name belongs to the
     // replacement. Preserve the original snapshot until the scan can
     // assign both identities, even if the upload has just been reopened.
-    if let Some(row) = &existing
+    if let Some(row) = existing
         && let Some(from) = row.live_path()
         && old.as_deref().unwrap_or(path) == from
         && row
@@ -453,7 +428,7 @@ async fn plan<E: Events>(
         return Ok(Recording::Rescan);
     }
     if matches!(source, Source::Rename)
-        && let Some(row) = &existing
+        && let Some(row) = existing
         && row.v3.is_some()
     {
         if row.path.as_deref() == Some(path) {
@@ -467,7 +442,7 @@ async fn plan<E: Events>(
             }
         }
     }
-    let owner_id = match &existing {
+    let owner_id = match existing {
         Some(r) => Some(r.entry_id.clone()),
         None => {
             let owners = io.query(read::OwnersAt(path)).await?;
@@ -492,44 +467,59 @@ async fn plan<E: Events>(
             owners.visible
         }
     };
-    let (id, base) = match owner_id {
+    let fresh;
+    let (id, state) = match owner_id {
         Some(id) => {
             let intent = if let Some(from) = old.as_deref()
                 && from != path
-                && existing
-                    .as_ref()
-                    .is_some_and(|r| r.v3.is_some() && r.live_path() == Some(path))
+                && existing.is_some_and(|r| r.v3.is_some() && r.live_path() == Some(path))
                 && coordinator.awaiting_scan(from, hash)
             {
                 coordinator.undo_move(&id, from, path, hash);
                 Intent::Return
-            } else if matches!(source, Source::Edit | Source::PossibleMove) {
-                Intent::Modify(path, hash)
             } else {
                 Intent::Save
             };
-            let result = edit_base(io, &id, intent, protected).await;
             // Another watcher event with identical bytes must wait for
             // the owner's receipt too. A different save is still an edit.
-            if result.is_err()
-                && let Some(from) = old.as_deref()
-                && LocalFormat::current(io).blocks()
-            {
-                if from != path
-                    && existing
-                        .as_ref()
-                        .is_some_and(|r| r.live_hash(from) == Some(hash))
+            let on_error = |_: &E::Error| {
+                if let Some(from) = old.as_deref()
+                    && LocalFormat::current(io).blocks()
                 {
-                    coordinator.rescan_move(&id, from, path, hash, None);
-                } else {
-                    coordinator.rescan_path(path, hash);
+                    if from != path && existing.is_some_and(|r| r.live_hash(from) == Some(hash)) {
+                        coordinator.rescan_move(&id, from, path, hash, None);
+                    } else {
+                        coordinator.rescan_path(path, hash);
+                    }
+                }
+            };
+            // A rename may have awaited other owners. Ordinary saves still
+            // hold the path guard and have not yielded since the local read.
+            let state = if old.is_some() || snapshot.is_none() {
+                fresh = io
+                    .query(read::state(id.clone()))
+                    .await
+                    .inspect_err(on_error)?;
+                fresh.as_ref()
+            } else {
+                snapshot.as_ref()
+            };
+            if old.is_some() || snapshot.is_none() {
+                super::evidence::baseline(coordinator.trace(), path, state);
+            }
+            if let Some(state) = state {
+                // Keep the exact request until acknowledgement. The rescan
+                // will apply the later save against the confirmed revision.
+                if old.is_none() && state.dirty.as_ref().is_some_and(|p| p.upload_commit()) {
+                    return Ok(Recording::Rescan);
+                }
+                if let Some(recording) =
+                    protected_edit::<E>(state, intent, protected).inspect_err(on_error)?
+                {
+                    return Ok(recording);
                 }
             }
-            let base = match result? {
-                Base::Pending(result) => return Ok(result),
-                Base::Editable(base) => base,
-            };
-            (id, base)
+            (id, state)
         }
         // An earlier rename can be missing from the store if its watcher
         // was interrupted or its source still awaits a receipt. With no
@@ -545,26 +535,45 @@ async fn plan<E: Events>(
         None => (io.uuid()?, None),
     };
     let rename = matches!(source, Source::Rename);
-    if let Some(row) = existing.as_ref()
-        && row.matches_hash(hash)
-        && (!rename || row.path.as_deref() == Some(path))
-        && io
-            .query(read::dirty(id.clone()))
-            .await?
-            .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(hash))
-    {
-        if let Some(stat) = stat
-            && !row.matches_stat(stat)
-        {
-            return Ok(Recording::Refresh(Op::ApplyLocal(refresh(
-                row.clone(),
-                stat,
-            ))));
+    if let Some(row) = existing {
+        let same_content = row.matches_hash(hash);
+        let same_target = !rename || row.path.as_deref() == Some(path);
+        let pending_matches = state
+            .and_then(|s| s.dirty.as_ref())
+            .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(hash));
+        let same_stat = stat.map(|s| row.matches_stat(s));
+        let result = compare(same_content, same_stat, same_target, pending_matches);
+        let trace = coordinator.trace();
+        if trace.enabled() {
+            use sync_trace::evidence::{Local, Subject};
+            trace.local(
+                Subject::file(&id).at(path),
+                Local::Compare {
+                    same_content,
+                    same_stat,
+                    same_target,
+                    pending_matches,
+                    result,
+                },
+            );
         }
-        return Ok(Recording::AlreadyRecorded);
+        match result {
+            Comparison::Duplicate => return Ok(Recording::AlreadyRecorded),
+            Comparison::Refresh => {
+                if let Some(stat) = stat {
+                    return Ok(Recording::Refresh(Op::ApplyLocal(refresh(
+                        row.clone(),
+                        stat,
+                    ))));
+                }
+            }
+            Comparison::Edit => {}
+        }
     }
+    let base = state.and_then(|s| s.remote.clone()).map(Into::into);
     let mut target = path.to_owned();
-    if !rename && let Some(remote) = alias(io, path, existing.as_ref(), base.as_ref()).await? {
+    if !rename && let Some(remote) = alias(io, path, existing, base.as_ref()).await? {
+        // Alias resolution awaited the filesystem. Recheck the authenticated spelling.
         target = spelling(
             io,
             remote,
@@ -579,7 +588,7 @@ async fn plan<E: Events>(
     let edit = Edit::Upsert {
         local_path: path,
         hash,
-        previous: existing.as_ref(),
+        previous: existing,
         stat,
     };
     let update = mutation::EditIntent {

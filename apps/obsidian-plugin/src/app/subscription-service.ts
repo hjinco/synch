@@ -42,30 +42,12 @@ export class SynchSubscriptionService {
     return this.subscriptionStatus;
   }
 
-  async ensureSubscriptionStatusCheck(): Promise<void> {
-    this.cache.syncContext();
-    if (
-      !this.deps.hasAuthenticatedSession() ||
-      getServerDeployment(this.deps.getApiBaseUrl()) !== "official_cloud"
-    ) {
-      this.clearSubscriptionStatus();
-      return;
-    }
-
-    await this.checkSubscriptionStatus();
+  ensureSubscriptionStatusCheck(): Promise<void> {
+    return this.checkSubscriptionStatus(false);
   }
 
-  async retrySubscriptionStatusCheck(): Promise<void> {
-    this.cache.syncContext();
-    if (
-      !this.deps.hasAuthenticatedSession() ||
-      getServerDeployment(this.deps.getApiBaseUrl()) !== "official_cloud"
-    ) {
-      this.clearSubscriptionStatus();
-      return;
-    }
-
-    await this.checkSubscriptionStatus(true);
+  retrySubscriptionStatusCheck(): Promise<void> {
+    return this.checkSubscriptionStatus(true);
   }
 
   clearSubscriptionStatus(): void {
@@ -81,19 +63,24 @@ export class SynchSubscriptionService {
   }
 
   private openBillingWebPage(page: BillingWebPage): void {
-    const url = buildBillingWebPageUrl(
+    openExternalUrl(buildBillingWebPageUrl(
       this.deps.getApiBaseUrl(),
       page,
       getSynchLocale(),
-    );
-    const scopedUrl = new URL(url);
-    const organizationId = this.deps.getOrganizationId?.();
-    if (organizationId)
-      scopedUrl.searchParams.set("organizationId", organizationId);
-    openExternalUrl(scopedUrl.toString());
+      this.deps.getOrganizationId?.(),
+    ));
   }
 
-  private async checkSubscriptionStatus(force = false): Promise<void> {
+  private async checkSubscriptionStatus(force: boolean): Promise<void> {
+    this.cache.syncContext();
+    if (
+      !this.deps.hasAuthenticatedSession() ||
+      getServerDeployment(this.deps.getApiBaseUrl()) !== "official_cloud"
+    ) {
+      this.clearSubscriptionStatus();
+      return;
+    }
+
     const sessionToken = this.deps.getAuthSessionToken().trim();
     if (!sessionToken) {
       this.clearSubscriptionStatus();

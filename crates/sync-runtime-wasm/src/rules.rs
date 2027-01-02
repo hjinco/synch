@@ -1,12 +1,15 @@
 use js_sys::{Array, JsString, Object};
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::operations::FileSelection;
-use sync_runtime::{application::SessionFiles, operations::FileOperation, rules as core};
+use sync_rules as core;
+use sync_runtime::{
+    ports::SessionFiles,
+    session::{FileOperation, FileSelection},
+};
 use wasm_bindgen::prelude::*;
 
 use crate::{
     local::{decode, encode},
-    scheduler::Run,
+    session::Run,
 };
 pub(crate) type Policy = FileOperation<Run>;
 
@@ -108,20 +111,47 @@ fn vault_paths(paths: JsValue) -> Result<Vec<String>, JsValue> {
     decode(paths).map_err(|_| js_sys::Error::new("Invalid Unicode in vault path").into())
 }
 
-/// One byte per indexed vault path, in listing order.
+fn filter_paths(paths: JsValue, include: impl Fn(&str) -> bool) -> Result<Vec<u8>, JsValue> {
+    Ok(vault_paths(paths)?
+        .iter()
+        .map(|name| u8::from(include(name)))
+        .collect())
+}
+
+/// One byte per vault path, in listing order.
 #[wasm_bindgen(js_name = filterSyncPaths)]
 pub fn filter_sync_paths(
     #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
     #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
     dir: &JsString,
 ) -> Result<Vec<u8>, JsValue> {
-    let paths = vault_paths(paths)?;
     let rules: core::FileRules = decode(rules)?;
     let dir = path(dir)?;
-    Ok(paths
-        .iter()
-        .map(|name| u8::from(syncable_vault_path(name, &rules, &dir)))
-        .collect())
+    filter_paths(paths, |name| syncable_vault_path(name, &rules, &dir))
+}
+
+#[wasm_bindgen(js_name = filterVaultConfigPaths)]
+pub fn filter_vault_config_paths(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').VaultConfigSyncRules")]
+    rules: JsValue,
+    dir: &JsString,
+) -> Result<Vec<u8>, JsValue> {
+    let rules: core::ConfigRules = decode(rules)?;
+    let dir = path(dir)?;
+    filter_paths(paths, |name| rules.includes(name, &dir))
+}
+
+#[wasm_bindgen(js_name = filterVaultConfigFolders)]
+pub fn filter_vault_config_folders(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').VaultConfigSyncRules")]
+    rules: JsValue,
+    dir: &JsString,
+) -> Result<Vec<u8>, JsValue> {
+    let rules: core::ConfigRules = decode(rules)?;
+    let dir = path(dir)?;
+    filter_paths(paths, |name| rules.may_contain_files(name, &dir))
 }
 
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
@@ -194,6 +224,7 @@ pub fn normalize_file_rules(
         |key| flag(&value, key),
         &folders(property(&value, "excludedFolders")?)?,
         &folders(property(&value, "includedHiddenFolders")?)?,
+        &folders(property(&value, "excludedPatterns")?)?,
         &config_dir(dir)?,
         |a, b| {
             JsString::from(a)
@@ -202,6 +233,36 @@ pub fn normalize_file_rules(
         },
     )?;
     crate::local::encode(&rules)
+}
+
+#[wasm_bindgen(js_name = validateGlobPattern, unchecked_return_type = "string | null")]
+pub fn validate_glob_pattern(pattern: &JsString) -> Result<JsValue, JsValue> {
+    match core::validate_pattern(&path(pattern)?) {
+        Ok(_) => Ok(JsValue::NULL),
+        Err(error) => Ok(JsValue::from_str(error.message())),
+    }
+}
+
+#[wasm_bindgen(js_name = matchExcludedPatterns)]
+pub fn match_excluded_patterns(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] patterns: JsValue,
+) -> Result<Vec<u8>, JsValue> {
+    let paths = vault_paths(paths)?;
+    let raw_patterns = vault_paths(patterns)?;
+    let normalized_patterns = core::normalize_patterns(&raw_patterns);
+    Ok(paths
+        .iter()
+        .map(|name| {
+            let normalized = core::normalize(name);
+            u8::from(
+                !normalized.is_empty()
+                    && normalized_patterns
+                        .iter()
+                        .any(|pattern| core::matches_pattern(normalized, pattern)),
+            )
+        })
+        .collect())
 }
 
 #[wasm_bindgen(js_name=normalizeVaultConfigSyncRules,unchecked_return_type="import('../rules/types').VaultConfigSyncRules")]

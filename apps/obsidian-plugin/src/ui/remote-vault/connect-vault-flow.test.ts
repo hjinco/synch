@@ -204,4 +204,18 @@ describe("vault connection safety", () => {
     await expect(flow.request("vault")).rejects.toThrow(t("vault.invitedNeedsEmpty"));
     expect(manager.begin).not.toHaveBeenCalled();
   });
+
+  it("requires a merge warning only for personal vaults with existing local files", async () => {
+    const { flow, deps, vault } = setup();
+    const item = { vault, organizationName: "Team", sharingEnabled: true };
+
+    deps.hasExistingFiles.mockResolvedValue(true);
+    expect(await flow.needsMergeWarning(item)).toBe(false);
+
+    vault.personal = true;
+    expect(await flow.needsMergeWarning(item)).toBe(true);
+
+    deps.hasExistingFiles.mockResolvedValue(false);
+    expect(await flow.needsMergeWarning(item)).toBe(false);
+  });
 });

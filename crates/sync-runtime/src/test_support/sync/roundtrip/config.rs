@@ -1,8 +1,8 @@
 //! Exercise config restores against the same encrypted server and store as normal sync.
 use super::selection::DeviceRules;
 use super::*;
-use crate::{blob, rules::PathRules};
-use sync_content::ports;
+use sync_content::{blob, ports};
+use sync_rules::PathRules;
 use sync_vault_store::EntryRow;
 
 impl ports::Hash for Device {
@@ -32,7 +32,7 @@ impl blob::Fetch for Device {
     }
 }
 
-impl operations::config::Vault for Device {
+impl session::config::Vault for Device {
     type Owners = Disk;
     type Bytes = Vec<u8>;
     fn owners(&self) -> &Disk {
@@ -60,7 +60,7 @@ impl operations::config::Vault for Device {
             &self.disk().writer,
             path,
             bytes,
-            &crate::mutation::Writer::uuid(&self.disk())?,
+            &crate::execution::mutation::Writer::uuid(&self.disk())?,
         )
         .await
     }
@@ -72,7 +72,7 @@ impl operations::config::Vault for Device {
         self.disk()
     }
     fn now(&self) -> f64 {
-        crate::mutation::Writer::now(&self.disk())
+        crate::execution::mutation::Writer::now(&self.disk())
     }
     fn invalid(message: &'static str) -> String {
         message.into()
@@ -86,7 +86,7 @@ const LOCAL: &str = r#"{"theme":"local"}"#;
 async fn reapply(device: &Device) -> Result<usize> {
     device
         .engine
-        .core
+        .session
         .reapply(&device, || panic!("unexpected retry"))
         .await
 }
@@ -195,7 +195,7 @@ fn disabling_main_settings_during_the_delete_check_keeps_the_remote_file() {
         b.start_connected().await.unwrap();
         let lookup = &b.disk().spellings.lookup;
         lookup.close();
-        let mut push = Box::pin(b.engine.core.scheduler.sync_now(&b));
+        let mut push = Box::pin(b.engine.session.scheduler.sync_now(&b));
         assert!(push.as_mut().now_or_never().is_none());
         b.replace_rules(DeviceRules::WithoutMainSettings);
         lookup.open();
@@ -233,9 +233,9 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
             let mut requested = None;
             let result = b
                 .engine
-                .core
+                .session
                 .reapply(&&b, || {
-                    requested = Some(b.engine.core.scheduler.request_pull(&b));
+                    requested = Some(b.engine.session.scheduler.request_pull(&b));
                     Ok(())
                 })
                 .await;
@@ -249,17 +249,17 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
             if restart {
                 assert_eq!(b.disk().text(APP), None);
                 b.restart();
-                assert!(!b.engine.core.pending_config(&&b).unwrap());
+                assert!(!b.engine.session.pending_config(&&b).unwrap());
                 b.scan().await.unwrap();
-                assert!(b.engine.core.pending_config(&&b).unwrap());
+                assert!(b.engine.session.pending_config(&&b).unwrap());
                 b.start_connected().await.unwrap();
             }
-            b.engine.core.scheduler.flush_and_wait(&b).await.unwrap();
+            b.engine.session.scheduler.flush_and_wait(&b).await.unwrap();
             assert_eq!(b.vault.trace.downloads.borrow().as_slice(), [blob, blob]);
             assert_eq!(b.cursor(), 1);
             assert_eq!(b.disk().text(APP).as_deref(), Some(REMOTE));
             assert!(b.vault.mutations().await.unwrap().is_empty());
-            assert!(!b.engine.core.pending_config(&&b).unwrap());
+            assert!(!b.engine.session.pending_config(&&b).unwrap());
         }
         .now_or_never()
         .expect("retry stalled")

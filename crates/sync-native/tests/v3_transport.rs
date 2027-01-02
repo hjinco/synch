@@ -6,7 +6,7 @@ use std::{
 };
 use sync_content::ContentRef;
 use sync_native::{Error, access::Access};
-use sync_runtime::{
+use sync_protocol::{
     realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol},
     transport::v3::{Reply, Root, Upload, direct},
 };
@@ -124,5 +124,42 @@ async fn transfer_replays_ciphertext_only_on_auth_refresh_and_limits_direct_read
         matches!(upload.status(None,None).unwrap().send(&access,None,admit).await,
         Err(Error::Remote{status:Some(404),code,..}) if code=="upload_not_found")
     );
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn v2_download_checks_headers_and_each_chunk_against_the_grant() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let token = r#"{"token":"fresh","expiresAt":4102444800,"vaultId":"v","localVaultId":"l"}"#;
+        for response in [
+            format!("Content-Length: {}\r\n\r\n{token}", token.len()),
+            // Reject from the headers even if the body never arrives.
+            "Content-Length: 9\r\n\r\n".into(),
+            "Transfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n4\r\nfghi\r\n0\r\n\r\n".into(),
+            "Transfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n3\r\nfgh\r\n0\r\n\r\n".into(),
+            "Content-Length: 8\r\n\r\nabcdefgh".into(),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n{response}").unwrap();
+        }
+    });
+    let access = Access::new(base, "v".into(), "l".into(), "session".to_owned().into()).unwrap();
+    for _ in 0..2 {
+        assert!(
+            matches!(access.download("b",8,&|| Ok(())).await, Err(Error::Local(s)) if s.contains("exceeds its bound"))
+        );
+    }
+    for limit in [20, 8] {
+        let bytes = access.download("b", limit, &|| Ok(())).await.unwrap();
+        assert_eq!(bytes, b"abcdefgh");
+        assert_eq!(bytes.capacity(), 8);
+    }
     server.join().unwrap();
 }

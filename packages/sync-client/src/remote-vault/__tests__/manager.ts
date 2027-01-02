@@ -28,6 +28,7 @@ type RemoteVaultClientOverrides = Partial<{
 export function createManager(input: {
   storedVaultId?: string | null;
   storedVault?: StoredRemoteVaultKeySecret | null;
+  saveSecret?: (vault: StoredRemoteVaultKeySecret | null) => Promise<void>;
   savedVaults?: Array<StoredRemoteVaultKeySecret | null>;
   refreshUi?: () => void;
   notify?: (event: RemoteVaultNoticeEvent) => void;
@@ -39,9 +40,9 @@ export function createManager(input: {
     hasAuthenticatedSession: () => true,
     getStoredRemoteVaultId: () => input.storedVaultId ?? null,
     getStoredRemoteVaultKeySecret: () => input.storedVault ?? null,
-    saveStoredRemoteVaultKeySecret: async (vault) => {
+    saveStoredRemoteVaultKeySecret: input.saveSecret ?? (async (vault) => {
       input.savedVaults?.push(vault);
-    },
+    }),
     refreshUi: input.refreshUi ?? vi.fn(),
     notify: input.notify ?? vi.fn(),
     remoteVaultClient: {

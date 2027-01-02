@@ -10,15 +10,26 @@ function trackWasmDecoding() {
   return vi.spyOn(bytes, "fromBase64");
 }
 
+it("displays progress without initializing Wasm", async () => {
+  const decode = trackWasmDecoding();
+  const { getUserVisibleSyncDisplayPercent: display } = await import("@synch/sync-runtime");
+  const counts = { completedEntries: 2, totalEntries: 3 };
+  expect(display("syncing", counts)).toBe(66);
+  expect(display("syncing", { ...counts, direction: "pull", totalKnown: false })).toBe(0);
+  expect(display("up_to_date", { completedEntries: 0, totalEntries: 0 })).toBe(100);
+  expect(display("offline")).toBe(0);
+  expect(decode).not.toHaveBeenCalled();
+});
+
 it.each(["function", "constructor"])("loads the embedded module once on first %s use", async first => {
   const decode = trackWasmDecoding();
   const { isImagePath } = await import("@synch/sync-runtime/rules");
   const { SyncRuntime } = await import("@synch/sync-runtime");
-  const { testPlatform } = await import("../support/platform");
+  const { testRuntimeDeps } = await import("../support/platform");
   expect(decode).not.toHaveBeenCalled();
 
   if (first === "function") expect(isImagePath("photo.png")).toBe(true);
-  const runtime = new SyncRuntime(testPlatform());
+  const runtime = new SyncRuntime(testRuntimeDeps());
   await runtime.dispose();
   expect(isImagePath("note.md")).toBe(false);
   expect(decode).toHaveBeenCalledTimes(1);
@@ -66,10 +77,12 @@ it("matches the persisted Rust record and omits absent IndexedDB keys", async ()
   const { countEntryProgress } = await import("@synch/sync-runtime/store");
   type EntryRecord = ReturnType<typeof createEmptyEntryRecord>;
   expectTypeOf(stored).toMatchTypeOf<EntryRecord>();
-  type OptionalV3 = "remoteV3" | "baseV3" | "localV3" | "pendingV3" | "pendingBaseV3";
+  type OptionalV3 = "remoteV3" | "baseV3" | "localV3" | "pendingV3";
   expectTypeOf<keyof EntryRecord>().toEqualTypeOf<Exclude<keyof typeof stored, "legacy"> | "localPathKey" | OptionalV3>();
   expect(countEntryProgress([stored]).totalEntries).toBe(1);
-  const columns = Object.keys(stored).filter(key => key !== "legacy" && key !== "remotePathKey");
+  // Legacy stores wrote null for every absent pending field.
+  const columns = Object.keys(stored).filter(key =>
+    key !== "legacy" && key !== "remotePathKey" && !key.startsWith("pending"));
   const empty = createEmptyEntryRecord("a");
   expect(Object.keys(empty).sort()).toEqual(columns.sort());
   expect(empty).not.toHaveProperty("remotePathKey");

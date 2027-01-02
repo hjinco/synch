@@ -10,9 +10,11 @@ import {
 } from "@synch/sync-client/remote";
 import { normalizeSyncFileRules, type SyncFileRules } from "@synch/sync-runtime/rules";
 import type { Plugin } from "obsidian";
+import { captureTrace } from "@synch/sync-runtime/trace";
 
 import { ObsidianAuthSessionTokenStore } from "../adapters/auth-session-storage";
 import { SynchPluginDataStore } from "../adapters/plugin-data";
+import { setSynchLanguagePreference } from "../i18n";
 import { SynchSettingsStore } from "../settings/store";
 import { SynchPluginUpdateService } from "./update-service";
 import { recoverReplacements } from "../adapters/replacements";
@@ -27,13 +29,14 @@ export interface SyncApplicationDeps extends Pick<SynchReadinessCoordinatorDeps,
 > {
   plugin: Plugin;
   transport?: ObsidianSyncTransport;
+  captureRecoveryFailure?: () => (() => void) | undefined;
   auth: Pick<AuthManagerDeps, "getLocale" | "deviceLoginReturnUri" | "openExternalUrl" | "notify">;
   vault: Pick<RemoteVaultManagerDeps, "getCachedVaultName" | "notify">;
   sync: Omit<SyncControllerDeps,
     "plugin" | "runtime" | "hasAuthenticatedSession" | "hasConnectedRemoteVault" | "onRemoteVaultUnavailable"
     | "compatibility" | "notify"
   >;
-  notify: (message: string, timeout?: number) => { hide(): void };
+  notify: (message: string | DocumentFragment, timeout?: number) => { hide(): void };
   pauseRequested: () => boolean;
   refreshUi: () => void;
   onVaultChanged: () => void;
@@ -116,21 +119,27 @@ export class ObsidianSyncApplication {
       compatibility: this.updates,
       notify: deps.notify,
       runtime: {
-        getApiBaseUrl,
-        getSyncFileRules: () => this.getSyncFileRules(),
-        getVaultConfigSyncRules: () => this.settings.getSnapshot().vaultConfigSync,
-        getSyncIntervalMs: () => this.settings.getSnapshot().syncIntervalMs,
-        getConflictPolicy: () => this.settings.getSnapshot().conflictPolicy,
         transport,
-        getSyncToken: () => this.getSyncTokenForActiveRemoteVault(),
-        invalidateSyncToken: () => this.clearSyncTokenState(),
-        getRemoteVaultKey: () => {
-          const session = this.vault.getActiveSession();
-          if (!session) throw new Error("Vault session is not loaded.");
-          return session.remoteVaultKey;
+        access: {
+          getApiBaseUrl,
+          getSyncToken: () => this.getSyncTokenForActiveRemoteVault(),
+          invalidateSyncToken: () => this.clearSyncTokenState(),
         },
-        immutableRuleSnapshots: true,
-        hasActiveRemoteVaultSession: () => this.vault.getActiveSession() !== null,
+        rules: {
+          getSyncFileRules: () => this.getSyncFileRules(),
+          getVaultConfigSyncRules: () => this.settings.getSnapshot().vaultConfigSync,
+          getConflictPolicy: () => this.settings.getSnapshot().conflictPolicy,
+          immutableRuleSnapshots: true,
+        },
+        session: {
+          getSyncIntervalMs: () => this.settings.getSnapshot().syncIntervalMs,
+          getRemoteVaultKey: () => {
+            const session = this.vault.getActiveSession();
+            if (!session) throw new Error("Vault session is not loaded.");
+            return session.remoteVaultKey;
+          },
+          hasActiveRemoteVaultSession: () => this.vault.getActiveSession() !== null,
+        },
       },
       hasConnectedRemoteVault: () => this.vault.hasConnectedRemoteVault(),
       hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
@@ -169,11 +178,24 @@ export class ObsidianSyncApplication {
 
   async initialize(layoutReady: Promise<void>): Promise<void> {
     // Captured files must be available even on an offline or signed-out launch.
+    const failed = this.deps.captureRecoveryFailure?.();
     try {
       await recoverReplacements(this.deps.plugin.app);
     } catch (error) {
+      failed?.();
       this.deps.notifyError(error, "error.vaultRestore");
     }
+    const sink = captureTrace(this.deps.sync.diagnostics);
+    try {
+      await this.openLocalState(layoutReady);
+    } catch (error) {
+      try { sink?.issue("store_initialization", "unexpected"); }
+      catch { /* Report the original startup failure. */ }
+      throw error;
+    }
+  }
+
+  private async openLocalState(layoutReady: Promise<void>) {
     await this.pluginData.initialize();
     await this.sessionStore.migrateLegacySecrets();
     await this.sessionStore.loadStoredRemoteVaultKeySecret();
@@ -182,6 +204,7 @@ export class ObsidianSyncApplication {
     } catch (error) {
       this.deps.notifyError(error, "error.pluginSettingsInitialization");
     }
+    setSynchLanguagePreference(this.settings.getSnapshot().language);
     await this.updates.restoreServerNotice();
     const connection = await this.sync.readStoredConnection();
     this.sessionStore.setStoredRemoteVaultId(connection?.remoteVaultId ?? null);
@@ -248,6 +271,7 @@ export class ObsidianSyncApplication {
 
   stop(): Promise<void> {
     this.lifetime.abort();
+    setSynchLanguagePreference("auto");
     this.deps.onStop();
     this.updates.resetServerCompatibility();
     this.sync.suspendVaultEvents();

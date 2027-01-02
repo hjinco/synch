@@ -145,3 +145,44 @@ fn a_peer_woken_by_stage_or_payload_release_can_invalidate_the_result() {
         drained(&memory, &peer);
     }
 }
+
+#[test]
+fn full_lookahead_does_not_repoll_a_producer_for_an_unrelated_release() {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Wake, Waker},
+    };
+    struct Flag(AtomicBool);
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let memory = mobile(1);
+    let queue = memory.stages().unwrap();
+    let peer = memory.stages().unwrap();
+    let busy = queue.try_start(0, upload(), 3, finish).unwrap().unwrap();
+    let first = queue.try_start(0, upload(), 3, finish).unwrap().unwrap();
+    let second = queue.try_start(0, upload(), 3, finish).unwrap().unwrap();
+    let flag = Arc::new(Flag(AtomicBool::new(false)));
+    let waker = Waker::from(flag.clone());
+    let mut producer = Box::pin(peer.wait_for_space(0, edit(Stage::Disk, 1), 0));
+    assert!(
+        producer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(run_immediate(queue.request(0, bulk(Stage::Http, 0))).unwrap());
+    assert!(!flag.0.load(Ordering::Relaxed));
+
+    // Once lookahead reopens, a producer may enqueue behind the busy disk.
+    drop(first);
+    assert!(flag.0.load(Ordering::Relaxed));
+    run_immediate(producer).unwrap();
+    drop((second, busy));
+    drained(&memory, &peer);
+}

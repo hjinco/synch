@@ -3,9 +3,7 @@
 //! an edit inferred from two plaintext digests, even for identical bytes.
 use super::{Planner, state::Image};
 use crate::{
-    Action, Draft, Entry, EntryId, Error, File, Head, Local, Mutation, Policy, Token,
-    publication::{Proof, Submission, Work, recovery::Rejection},
-    scan::Source,
+    Draft, Error, File, Head, Local, MAX_REVISION, Mutation, Token, publication::Work, scan::Source,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,45 +41,19 @@ pub struct Push {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
+pub enum Command<M = Mutation> {
     /// Wait for the next external observation. A scan can legitimately
     /// leave an unreadable file unchanged, so do not schedule one here.
     AwaitHash,
-    Metadata(Metadata),
-    Body(Body),
+    Metadata(Metadata<M>),
+    Body,
+    ReplayUpload(M),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Metadata {
+pub enum Metadata<M = Mutation> {
     Verify,
-    Replay(Mutation),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Body {
-    Seal,
-    Resume(Mutation),
-    Resolve(Mutation),
-}
-
-impl Body {
-    /// A one-file caller without a queue still has to honor the same
-    /// durable operation before it can plan new bytes.
-    pub fn restore(work: Option<Work>) -> Result<Self, Error> {
-        match work {
-            None | Some(Work::Seal) => Ok(Self::Seal),
-            Some(Work::Resume(id)) => Ok(Self::Resume(id)),
-            Some(Work::Resolve(id, Proof::Transfer)) => Ok(Self::Resolve(id)),
-            _ => Err(Error::WrongOutcome),
-        }
-    }
-
-    pub fn previous(self) -> Option<Mutation> {
-        match self {
-            Self::Seal => None,
-            Self::Resume(id) | Self::Resolve(id) => Some(id),
-        }
-    }
+    Replay(M),
 }
 
 impl Planner {
@@ -103,13 +75,20 @@ impl Planner {
 
 impl Push {
     pub fn plan(self) -> Result<Command, Error> {
-        match (self.request, self.draft.local) {
+        self.request.plan(self.draft.local)
+    }
+}
+
+impl<M> Work<M> {
+    /// Only presence and verification affect the command.
+    pub fn plan<F>(self, local: Local<F>) -> Result<Command<M>, Error> {
+        match (self, local) {
             (Work::VerifyMetadata | Work::Seal, Local::Unverified) => Ok(Command::AwaitHash),
             (Work::VerifyMetadata, _) => Ok(Command::Metadata(Metadata::Verify)),
-            (Work::Resolve(id, Proof::Metadata), _) => Ok(Command::Metadata(Metadata::Replay(id))),
+            (Work::ReplayUpload(id), _) => Ok(Command::ReplayUpload(id)),
+            (Work::ReplayMetadata(id), _) => Ok(Command::Metadata(Metadata::Replay(id))),
             (Work::Seal, Local::Verified(None)) => Err(Error::Invariant),
-            // Look up a dispatched mutation before requiring a readable file.
-            (work, _) => Body::restore(Some(work)).map(Command::Body),
+            (Work::Seal, Local::Verified(Some(_))) => Ok(Command::Body),
         }
     }
 }
@@ -149,104 +128,19 @@ impl Planner {
     }
 }
 
-/// Actual output of sealing. A cached retry may resend only the exact
-/// ciphertext bound to the durable dispatch. A reused root still needs
-/// the transfer proof, even when the two plaintext digests agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Payload {
-    Block { moved: bool },
-    Reused,
-    Manifest,
-    Retry,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Upload {
-    Batchable,
-    Individual,
-}
-
-impl Work {
-    /// Only the post-CAS work can release this effect. An old worker may
-    /// not turn a completed or replaced dispatch into a fresh upload.
-    pub fn upload(self, operation: Mutation, payload: Payload) -> Result<Upload, Error> {
-        let bound = match self {
-            Self::Resume(saved) => saved == operation,
-            Self::Resolve(saved, Proof::Transfer) => {
-                saved == operation && payload == Payload::Retry
-            }
-            _ => false,
-        };
-        if !bound {
-            return Err(Error::WrongOutcome);
-        }
-        Ok(match payload {
-            Payload::Block { moved: false } => Upload::Batchable,
-            _ => Upload::Individual,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceCheck {
-    Current,
-    Changed,
-    Unreadable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterCheck {
-    Cancel,
-    KeepJournal,
-    RecordCommit,
-    Replay,
-}
-
-impl Submission {
-    /// The source is checked under the path guard. An authenticated
-    /// rollback capability is required to abandon even a failed read.
-    pub fn checked(self, source: SourceCheck, rollback: bool) -> AfterCheck {
-        match (self, source) {
-            (Self::VerifyAndMark, SourceCheck::Current) => AfterCheck::RecordCommit,
-            (Self::VerifyReplay, SourceCheck::Current) => AfterCheck::Replay,
-            _ if rollback => AfterCheck::Cancel,
-            _ => AfterCheck::KeepJournal,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterMetadata {
+pub enum AfterMetadata<M = Mutation> {
     Dispatch,
-    Replay(Mutation),
+    Replay(M),
     Defer,
 }
 
-impl Metadata {
-    pub fn verified(self, receipt_valid: impl FnOnce() -> bool) -> AfterMetadata {
+impl<M> Metadata<M> {
+    pub fn verified(self, receipt_valid: impl FnOnce() -> bool) -> AfterMetadata<M> {
         match self {
             Self::Verify => AfterMetadata::Dispatch,
             Self::Replay(id) if receipt_valid() => AfterMetadata::Replay(id),
             Self::Replay(_) => AfterMetadata::Defer,
-        }
-    }
-}
-
-/// An untrusted transport error is never a rejection. Only validated
-/// replies enter this transition. Keep an ambiguous dispatch intact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Finish {
-    Acknowledge,
-    Reopen,
-    KeepJournal,
-}
-
-impl Planner {
-    pub fn published(reply: Result<(), Rejection>) -> Finish {
-        match reply {
-            Ok(()) => Finish::Acknowledge,
-            Err(Rejection::Stale) => Finish::Reopen,
-            Err(Rejection::InvalidTransfer | Rejection::Other) => Finish::KeepJournal,
         }
     }
 }
@@ -258,16 +152,27 @@ pub enum FollowUp {
     Create,
 }
 
-impl Planner {
-    /// Both a confirmed installation and an acknowledged upload can leave
-    /// newer local bytes behind. Reconcile against the newly accepted head.
-    pub fn after_install(id: EntryId, head: Head, current: File) -> Result<FollowUp, Error> {
-        let entry = Entry::reconcile(id, head, Some(current), head, Policy::default())?;
-        match entry.checkpoint().attempt {
-            None => Ok(FollowUp::Settled),
-            Some(Action::Seal(_)) => Ok(FollowUp::Edit),
-            Some(Action::Recreate(_)) => Ok(FollowUp::Create),
-            _ => Err(Error::Invariant),
+impl FollowUp {
+    /// A newer save over a tombstone always needs a fresh identity.
+    pub fn decide(deleted: bool, same_content: bool) -> Self {
+        if deleted {
+            Self::Create
+        } else if same_content {
+            Self::Settled
+        } else {
+            Self::Edit
         }
+    }
+}
+
+impl Planner {
+    /// The base and remote are the same accepted head at this boundary.
+    pub fn after_install(head: Head, current: File) -> Result<FollowUp, Error> {
+        head.validate()?;
+        let next = FollowUp::decide(head.deleted(), head.content == Some(current));
+        if next == FollowUp::Edit && head.revision == MAX_REVISION {
+            return Err(Error::Exhausted);
+        }
+        Ok(next)
     }
 }

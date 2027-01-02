@@ -287,6 +287,73 @@ fn rejects_inconsistent_repeated_ids_across_pages_and_incomplete_plans() {
 }
 
 #[test]
+fn private_snapshots_reuse_the_file_digest_and_keep_the_same_block_plan() {
+    use sync_platform::Bytes;
+
+    struct Snapshot(Vec<u8>, FileDigest);
+    impl Bytes for Snapshot {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn read(&self, offset: usize, out: &mut [u8]) {
+            assert!(
+                self.len() > MIN_BLOCK,
+                "direct plans must not reread the snapshot"
+            );
+            out.copy_from_slice(&self.0[offset..offset + out.len()]);
+        }
+        fn from_vec(bytes: Vec<u8>) -> Self {
+            let file = FileDigest::of(&bytes);
+            Self(bytes, file)
+        }
+        fn to_vec(&self) -> Vec<u8> {
+            panic!("no snapshot copy")
+        }
+        fn snapshot_sha256(&self) -> Option<Digest> {
+            Some(self.1.sha256)
+        }
+    }
+
+    async {
+        let start = |n| Scan::new(scope(), MemoryIndex::default(), Journal::default(), None, n);
+        for n in [0, 4, MIN_BLOCK, MIN_BLOCK + 1, MAX_BLOCK + 1] {
+            let bytes = Snapshot::from_vec(vec![7; n]);
+            let mut reference = start(n as u64).await.unwrap();
+            reference.push(&bytes.0).await.unwrap();
+            let (expected, _) = reference.finish().await.unwrap();
+            let (actual, _) = start(n as u64)
+                .await
+                .unwrap()
+                .snapshot(&bytes, async || Ok(()))
+                .await
+                .unwrap();
+            assert_eq!(actual.file(), bytes.1);
+            match (expected, actual) {
+                (Root::Block(a), Root::Block(b)) => assert_eq!(a, b),
+                (Root::Manifest { manifest: a, .. }, Root::Manifest { manifest: b, .. }) => {
+                    assert_eq!(a, b)
+                }
+                _ => panic!("snapshot changed block layout"),
+            }
+        }
+        let bytes = Snapshot::from_vec(vec![1; 4]);
+        let mut partial = start(5).await.unwrap();
+        partial.push(b"a").await.unwrap();
+        assert!(partial.snapshot(&bytes, async || Ok(())).await.is_err());
+        assert!(
+            start(3)
+                .await
+                .unwrap()
+                .snapshot(&bytes, async || Ok(()))
+                .await
+                .is_err()
+        );
+    }
+    .now_or_never()
+    .unwrap();
+}
+
+#[test]
 fn interrupted_scans_never_finalize_and_the_memory_index_is_bounded() {
     async {
         let start = |n| Scan::new(scope(), MemoryIndex::default(), Journal::default(), None, n);

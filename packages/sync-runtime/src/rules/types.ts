@@ -6,6 +6,7 @@ export interface SyncFileRules {
   includeOtherFiles: boolean;
   excludedFolders: string[];
   includedHiddenFolders: string[];
+  excludedPatterns: string[];
 }
 
 export interface VaultConfigSyncRules {

@@ -65,26 +65,6 @@ fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
 }
 
 #[test]
-fn absent_legacy_version_is_accepted_but_invalid_versions_are_rejected() {
-    assert_eq!(connected().capabilities().unwrap().api_version, None);
-    for version in [
-        Value::Null,
-        json!(123),
-        json!("2025.02.29"),
-        json!("unknown"),
-    ] {
-        let mut s = Session::new(Deployment::SelfHosted);
-        s.begin(Request::Hello, 1).unwrap();
-        let mut ack = frames()["helloAck"].take();
-        ack["apiVersion"] = version;
-        assert!(
-            matches!(receive(&mut s, &ack), Event::Reply(1, Err(Fault::Server {code, ..})) if code == "server_update_required")
-        );
-        assert!(s.negotiated.is_none());
-    }
-}
-
-#[test]
 fn interleaved_push_and_reversed_replies_do_not_decode_bulk_payloads() {
     let mut s = connected();
     let frames = frames();
@@ -331,6 +311,7 @@ fn handshake_uses_the_shared_server_protocol() {
 fn a_second_hello_cannot_replace_the_negotiated_protocol_or_policy() {
     let mut s = connected();
     let initial = s.negotiated.unwrap();
+    assert_eq!(s.capabilities().unwrap().api_version, None);
     assert_eq!(initial.protocol, SyncProtocol::V2);
     let policy = s.policy;
     let mut ack = frames()["helloAck"].take();
@@ -383,6 +364,8 @@ fn default_negotiation_uses_v3_from_the_first_supported_release() {
         (Unknown, json!("2026.12.14"), None),
         (Unknown, json!("2026.12.15"), Some(V3)),
         (SelfHosted, Value::Null, None),
+        (SelfHosted, json!("unknown"), None),
+        (SelfHosted, json!("2025.02.29"), None),
         (SelfHosted, json!("2027.02.29"), None),
         (SelfHosted, json!(20270101), None),
     ] {
@@ -395,7 +378,9 @@ fn default_negotiation_uses_v3_from_the_first_supported_release() {
             assert_eq!(reply, Event::Reply(1, Ok(Request::Hello)));
         } else {
             assert!(
-                matches!(reply, Event::Reply(1, Err(Fault::Server { code, .. })) if code == "server_update_required")
+                matches!(reply, Event::Reply(1, Err(Fault::Server { code, .. })) if code == "server_update_required"),
+                "{deployment:?} version {}",
+                ack["apiVersion"]
             );
             assert_eq!(session.cursor, 0);
             assert_eq!(session.policy, Policy::default());

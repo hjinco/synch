@@ -6,7 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./content": "./src/content.ts",
-    "./diagnostics": "./src/diagnostics.ts",
+    "./trace": "./src/trace.ts",
     "./rules": "./src/rules.ts",
     "./store": "./src/store.ts",
     "./vault": "./src/vault.ts",

@@ -6,6 +6,7 @@ mod content;
 mod lifecycle;
 mod local;
 mod manifest;
+mod memory;
 #[cfg(test)]
 mod metrics_tests;
 mod pull;
@@ -19,13 +20,14 @@ use crate::{
 use futures_util::future::{AbortHandle, Abortable};
 use recovery::RecoverySource;
 use std::{cell::RefCell, ops::Deref, rc::Rc};
+use sync_content::crypto::Cipher;
 use sync_resources::memory::{AdmissionMetrics, ByteBudget};
 use sync_runtime::{
     SyncRuntime,
-    application::{self, LiveSession, activity},
-    crypto::Cipher,
-    operations::{self, FileOperation, FileSelection},
-    scheduler::{self, connection},
+    driver::{self, connection},
+    ports::SessionFiles,
+    runtime::activity,
+    session::{self, FileOperation, FileSelection, LiveSession},
 };
 use zeroize::Zeroizing;
 type Crypto = MappedCrypto<Error>;
@@ -33,7 +35,7 @@ type Policy = FileOperation<Run>;
 fn invalid(s: &str) -> Error {
     Error::Local(s.into())
 }
-fn cipher_error(e: sync_runtime::crypto::Error<Error>) -> Error {
+fn cipher_error(e: sync_content::crypto::Error<Error>) -> Error {
     e.into_host(invalid)
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -119,8 +121,8 @@ impl connection::Abort for Cancellation {
 /// Optional platform callbacks for clients that control when background work begins.
 pub trait SessionObserver {
     fn defer(&self) -> bool;
-    fn connected(&self, policy: sync_runtime::realtime::Policy, cursor: u64);
-    fn file(&self, path: &str, status: sync_runtime::FileStatus<'_>);
+    fn connected(&self, policy: sync_protocol::realtime::Policy, cursor: u64);
+    fn file(&self, path: &str, status: sync_runtime::transfer::events::FileStatus<'_>);
     fn accepted(&self, entry_id: &str, cursor: u64);
     fn conflict(&self);
 }
@@ -163,10 +165,36 @@ impl Run {
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
+        Self::open_recording(store, access, key, tasks, None).await
+    }
+
+    pub async fn open_recording(
+        store: Store,
+        access: Access,
+        key: Zeroizing<Vec<u8>>,
+        tasks: LocalTasks<Error>,
+        recording: Option<&mut crate::trace::Recording>,
+    ) -> Result<Self> {
+        let engine = recording
+            .map(|trace| trace.attach(&tasks))
+            .unwrap_or_default();
         #[cfg(synch_adaptive_e2e)]
-        return adaptive_e2e::open(store, access, key, tasks).await;
+        return adaptive_e2e::open(store, access, key, tasks, engine).await;
         #[cfg(not(synch_adaptive_e2e))]
-        Self::open_with_options(store, access, key, tasks, Default::default(), None).await
+        Self::start_engine(
+            store,
+            access,
+            key,
+            tasks,
+            (Default::default(), None),
+            ByteBudget::for_sync(
+                sync_resources::memory::ResourceProfile::Cli,
+                memory::limits(),
+                invalid,
+            )?,
+            engine,
+        )
+        .await
     }
 
     pub async fn open_with_options(
@@ -174,7 +202,7 @@ impl Run {
         access: Access,
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
-        file_rules: sync_runtime::rules::FileRules,
+        file_rules: sync_rules::FileRules,
         observer: Option<Rc<dyn SessionObserver>>,
     ) -> Result<Self> {
         Self::open_with_budget(
@@ -186,7 +214,7 @@ impl Run {
             observer,
             ByteBudget::for_sync(
                 sync_resources::memory::ResourceProfile::Cli,
-                Default::default(),
+                memory::limits(),
                 invalid,
             )?,
         )
@@ -200,21 +228,47 @@ impl Run {
         access: Access,
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
-        file_rules: sync_runtime::rules::FileRules,
+        file_rules: sync_rules::FileRules,
         observer: Option<Rc<dyn SessionObserver>>,
         budget: ByteBudget<Vec<u8>, Error>,
     ) -> Result<Self> {
+        Self::start_engine(
+            store,
+            access,
+            key,
+            tasks,
+            (file_rules, observer),
+            budget,
+            Default::default(),
+        )
+        .await
+    }
+
+    async fn start_engine(
+        store: Store,
+        access: Access,
+        key: Zeroizing<Vec<u8>>,
+        tasks: LocalTasks<Error>,
+        options: (sync_rules::FileRules, Option<Rc<dyn SessionObserver>>),
+        budget: ByteBudget<Vec<u8>, Error>,
+        engine: Rc<SyncRuntime<Socket, Store>>,
+    ) -> Result<Self> {
+        let (file_rules, observer) = options;
         if key.len() != 32 {
             return Err(invalid("Invalid vault key"));
         }
         let live = LiveSession::open(budget, tasks.clone())?;
         let mut vault = store.vault()?;
         std::sync::Arc::make_mut(&mut vault.rules).file_rules = file_rules;
-        vault.recover_writes()?;
+        let trace = engine.trace_observer();
+        trace.note(|| sync_trace::HostEvent::Startup(sync_trace::Startup::Recovering));
+        vault.recover_writes().inspect_err(|_| {
+            trace.note(|| sync_trace::HostEvent::Startup(sync_trace::Startup::RecoveryFailed))
+        })?;
         let selection = Rc::new(FileSelection::new((*vault.rules).clone()));
         let run = Self(Rc::new(Session {
             observer,
-            engine: Default::default(),
+            engine,
             vault,
             store: store.clone(),
             access: Rc::new(access.with_tasks(tasks.clone())),
@@ -277,7 +331,7 @@ impl activity::Host<Store> for Run {
         Ok(())
     }
 }
-impl application::SessionFiles for Run {
+impl SessionFiles for Run {
     async fn storage_excluded(&self, path: &str) -> Result<bool> {
         self.vault.excluded(path)
     }

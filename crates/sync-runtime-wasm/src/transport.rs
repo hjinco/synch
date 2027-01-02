@@ -1,7 +1,7 @@
 use crate::local::encode;
 use js_sys::JsString;
+use sync_protocol::transport;
 use sync_resources::transfer::Direction;
-use sync_runtime::transport;
 use wasm_bindgen::prelude::*;
 
 // Reject malformed identifiers before wasm-bindgen can replace them with U+FFFD.
@@ -19,13 +19,13 @@ pub fn socket_defaults() -> Result<JsValue, JsValue> {
 
 #[wasm_bindgen(js_name = serverUpgradeDeadline)]
 pub fn server_upgrade_deadline() -> Option<String> {
-    sync_runtime::realtime::server_upgrade_deadline().map(str::to_owned)
+    sync_protocol::realtime::server_upgrade_deadline().map(str::to_owned)
 }
 
 // The same hostname classifier drives settings and both realtime clients.
 #[wasm_bindgen(js_name = isManagedSyncHost)]
 pub fn is_managed_sync_host(hostname: &str) -> bool {
-    use sync_runtime::realtime::Deployment;
+    use sync_protocol::realtime::Deployment;
     Deployment::from_hostname(Some(hostname)) == Deployment::Managed
 }
 
@@ -45,10 +45,7 @@ pub fn blob_path(vault: &JsString, blob: &JsString) -> Result<String, JsValue> {
 
 #[wasm_bindgen(js_name = blobError, unchecked_return_type = "{ code: string, message: string }")]
 pub fn blob_error(
-    #[wasm_bindgen(
-        unchecked_param_type = "import('../diagnostics/types').SyncDiagnosticFileDirection"
-    )]
-    direction: &str,
+    #[wasm_bindgen(unchecked_param_type = "'upload' | 'download'")] direction: &str,
     status: &str,
     error: Option<String>,
     message: Option<String>,

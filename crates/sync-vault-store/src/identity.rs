@@ -237,7 +237,6 @@ impl StateRow {
             && self.dirty.as_ref().is_some_and(|p| {
                 p.op == Operation::Delete
                     && p.blocked.is_none()
-                    && p.upload_attempt().is_none()
                     && self
                         .local
                         .as_ref()

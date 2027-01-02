@@ -44,6 +44,19 @@ describe("RemoteVaultManager bootstrap", () => {
     expect(vaults[0]?.name).toBe("Remote");
   });
 
+  it("rejects a bootstrap containing only an unscoped password", async () => {
+    const password = "vault-password";
+    const wrapper = await createPasswordWrappedRemoteVaultKey(password, {
+      kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
+    });
+    const response = await bootstrapClient(wrapper).getRemoteVaultBootstrap("", "", "vault-remote");
+    response.wrappers[0]!.userId = null;
+    const manager = createManager({ remoteVaultClient: { getRemoteVaultBootstrap: async () => response } });
+    await expect(manager.bootstrapRemoteVault({ vaultId: "vault-remote", password }))
+      .rejects.toThrow("No active password wrapper");
+    expect(manager.getActiveSession()).toBeNull();
+  });
+
   it("connects the selected remote vault", async () => {
     const savedVaults: Array<StoredRemoteVaultKeySecret | null> = [];
     const createdWrapper = await createPasswordWrappedRemoteVaultKey("vault-password", {
@@ -68,6 +81,21 @@ describe("RemoteVaultManager bootstrap", () => {
     expect(summary.vaultName).toBe("Remote");
     expect(savedVaults[savedVaults.length - 1]?.remoteVaultKey).toBeInstanceOf(Uint8Array);
     expect(manager.getRemoteVaultStatus()).toEqual({ state: "loaded", label: "Remote" });
+  });
+
+  it("leaves no active session on a failed key write and can retry the same vault", async () => {
+    const input = { vaultId: "vault-remote", password: "vault-password" };
+    const wrapper = await createPasswordWrappedRemoteVaultKey(input.password, {
+      kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
+    });
+    const saveSecret = vi.fn().mockRejectedValueOnce(new Error("Storage unavailable")).mockResolvedValueOnce(undefined);
+    const manager = createManager({ saveSecret, remoteVaultClient: bootstrapClient(wrapper) });
+
+    await expect(manager.bootstrapRemoteVault(input)).rejects.toThrow("Storage unavailable");
+    expect(manager.hasConnectedRemoteVault()).toBe(false);
+    expect(saveSecret.mock.calls[0]![0].remoteVaultKey).toEqual(new Uint8Array(32));
+    await manager.bootstrapRemoteVault(input);
+    expect(manager.getActiveSession()?.remoteVaultKey).toEqual(wrapper.remoteVaultKey);
   });
 
   it("does not announce a connection if the host clears the session during refresh", async () => {

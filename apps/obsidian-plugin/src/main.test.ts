@@ -10,20 +10,24 @@ import { SyncController } from "./app/sync-controller";
 import { createDexieSyncStore } from "./adapters/dexie-store";
 import { storedConnection } from "./app/__tests__/readiness-helpers";
 import { createTestPlugin } from "./test-support/test-plugin";
-import { t } from "./i18n";
+import { getSynchLocale, setSynchLanguagePreference, t, type SynchLanguagePreference } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setRequestUrlMock,
+  Notice, Platform, TFile, TFolder, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setLanguage, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import { DeletedFilesModal } from "./ui/settings/modals";
 import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
+const defaultMobile = Platform.isMobile;
+
 afterEach(() => {
+  Platform.isMobile = defaultMobile;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetObsidianMocks();
+  setSynchLanguagePreference("auto");
 });
 
 function createPlugin() {
@@ -31,7 +35,7 @@ function createPlugin() {
   return new SynchPlugin(host.app, host.manifest);
 }
 
-it("refreshes status indicators only for sync and storage events", () => {
+it("refreshes status indicators only for sync, storage, and conflict count events", () => {
   const plugin = createPlugin();
   const handleUiEvent = vi.fn();
   const queueRefresh = vi.fn();
@@ -59,6 +63,11 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(desktop).toHaveBeenCalledTimes(2);
   expect(mobile).toHaveBeenCalledTimes(2);
   expect(handleUiEvent).toHaveBeenCalledTimes(3);
+
+  plugin["handleUiEvent"]({ type: "conflict-count-changed" });
+  expect(desktop).toHaveBeenCalledTimes(3);
+  expect(mobile).toHaveBeenCalledTimes(3);
+  expect(handleUiEvent).toHaveBeenLastCalledWith({ type: "conflict-count-changed" });
 });
 
 it("wires file-open, active-leaf-change, and layout-change to version history refresh handlers", () => {
@@ -101,13 +110,26 @@ it("wires file-open, active-leaf-change, and layout-change to version history re
 async function loadPlugin({
   syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0,
   apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787", deferToken = false,
+  language,
+}: {
+  syncEnabled?: boolean;
+  connected?: boolean;
+  plugin?: SynchPlugin;
+  cursor?: number;
+  apiVersion?: string;
+  apiBaseUrl?: string;
+  deferToken?: boolean;
+  language?: SynchLanguagePreference;
 } = {}) {
-  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl } });
+  vi.spyOn(plugin, "loadData").mockResolvedValue({
+    [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl, ...(language ? { language } : {}) },
+  });
   const layout = Promise.withResolvers<void>();
   const workspace = {
     onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
     on: vi.fn(),
     getLeavesOfType: () => [],
+    iterateAllLeaves: vi.fn(),
     ensureSideLeaf: vi.fn(),
   };
   const vault = createTestPlugin().app.vault;
@@ -171,7 +193,8 @@ async function loadPlugin({
   await plugin.onload();
   const syncNow = commands.get("sync-now")?.callback;
   if (!syncNow) throw new Error("Missing sync command");
-  expect(addStatusBarItem).toHaveBeenCalledOnce();
+  expect(addStatusBarItem).toHaveBeenCalledTimes(Platform.isMobile ? 0 : 1);
+  expect(commands.has("show-sync-status")).toBe(Platform.isMobile);
   expect(commands.has("disconnect-vault")).toBe(false);
   expect(settingTabs[0]?.getSettingDefinitions()).toEqual([
     { name: t("authentication"), desc: t("loading") },
@@ -187,7 +210,8 @@ const verified = { status: 200, json: { user: { id: "user", email: "test@example
 
 const startupNotice = { message: t("sync.state.syncing"), timeout: 0 };
 
-it("shows the startup notice before layout and hides it when the first sync finishes", async () => {
+it.each(["desktop", "mobile"])("shows the startup notice until the first sync finishes on %s", async platform => {
+  Platform.isMobile = platform === "mobile";
   const app = await loadPlugin();
   try {
     expect(getNotices()).toEqual([startupNotice]);
@@ -299,6 +323,42 @@ it.each([{ syncEnabled: false }, { connected: false }])("skips the startup notic
   }
 });
 
+it("stops the application but keeps diagnostics accessible when the first store read fails", async () => {
+  setLanguage("ko-KR");
+  const plugin = createPlugin();
+  plugin.app.saveLocalStorage("synch.recordSync", true);
+  const cleanup: (() => void)[] = [];
+  const commands: Command[] = [];
+  const tabs: SynchSettingTab[] = [];
+  Object.assign(plugin.app, {
+    workspace: { onLayoutReady: vi.fn() },
+    vault: Object.assign(createTestPlugin().app.vault, { on: vi.fn() }),
+  });
+  Object.assign(plugin, {
+    registerView: vi.fn(), register: (callback: () => void) => cleanup.push(callback),
+    addCommand: (command: Command) => commands.push(command),
+    addSettingTab: (tab: SynchSettingTab) => tabs.push(tab),
+  });
+  vi.spyOn(SyncController.prototype, "readStoredConnection").mockRejectedValue(new Error("PRIVATE"));
+  const stop = vi.spyOn(SyncController.prototype, "stop");
+  const startup = vi.spyOn(SyncController.prototype, "ensureAutoSyncState");
+  const load = vi.spyOn(ObsidianSyncDiagnostics.prototype, "loadHistory");
+  await plugin.onload();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(startup).not.toHaveBeenCalled();
+  expect(commands.map(command => command.id)).toEqual(["open-sync-logs"]);
+  expect(tabs[0]?.getSettingDefinitions()[0]).toMatchObject({ desc: t("sync.runtimeUnavailable") });
+  commands[0]?.callback?.();
+  const modal = getOpenModals()[0]!;
+  await load.mock.results[0].value;
+  await new Promise(resolve => setTimeout(resolve, 80));
+  expect(getCreatedElements().map(element => element.text)).toContain("store unexpected");
+  expect(JSON.stringify(getCreatedElements())).not.toContain("PRIVATE");
+  modal.close();
+  plugin.onunload();
+  for (const callback of cleanup) callback();
+});
+
 it("captures vault renames when the layout is ready even while local settings are loading", async () => {
   const plugin = createPlugin();
   const localSettings = Promise.withResolvers<unknown>();
@@ -321,8 +381,9 @@ it("captures vault renames when the layout is ready even while local settings ar
 it("loads the UI during authentication and shares vault restoration with a queued manual sync", async () => {
   const history = Promise.withResolvers<void>();
   const plugin = createPlugin();
+  plugin.app.saveLocalStorage("synch.recordSync", true);
   const previous = new ObsidianSyncDiagnostics(plugin);
-  await previous.initialize();
+  previous.initialize();
   const closing = previous.close(history.promise);
   const app = await loadPlugin({ plugin });
   history.resolve();
@@ -480,4 +541,156 @@ it("opens SyncLogsModal and DeletedFilesModal from Command Palette commands", as
   } finally {
     app.plugin.onunload();
   }
+});
+
+async function loadFileMenu() {
+  const { plugin } = await loadPlugin({ syncEnabled: false, connected: false });
+  const controller = plugin["controller"]!;
+  type Action = { title: string; click: () => Promise<void> };
+  let handler!: (menu: unknown, file: TFile | TFolder) => void;
+  Object.assign(plugin.app.workspace, {
+    on: (name: string, callback: typeof handler) => {
+      expect(name).toBe("file-menu");
+      handler = callback;
+      return {};
+    },
+  });
+  plugin["registerFileMenu"](controller);
+  function menu(file: TFile | TFolder) {
+    const actions: Action[] = [];
+    handler({
+      addItem(build: (item: unknown) => void) {
+        build({
+          setTitle: (title: string) => ({
+            setIcon: () => ({
+              onClick: (click: Action["click"]) => actions.push({ title, click }),
+            }),
+          }),
+        });
+      },
+    }, file);
+    return actions;
+  }
+  return { plugin, controller, menu };
+}
+
+it("offers only effective exclusions and keeps root file rules anchored", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const folder = new TFolder("Archive");
+    expect(menu(folder)[0]?.title).toBe(t("fileMenu.exclude"));
+    await menu(folder)[0]!.click();
+    expect(controller.getSyncFileRules().excludedFolders).toEqual(["Archive"]);
+    expect(getNotices().at(-1)?.message).toBe(t("fileMenu.excludedNotice", { path: "Archive" }));
+    expect(menu(new TFolder("Archive/2025"))).toEqual([]);
+    expect(menu(new TFolder(".git"))).toEqual([]);
+    expect(menu(folder)[0]?.title).toBe(t("fileMenu.include"));
+    await menu(folder)[0]!.click();
+    expect(controller.getSyncFileRules().excludedFolders).toEqual([]);
+    expect(getNotices().at(-1)?.message).toBe(t("fileMenu.includedNotice", { path: "Archive" }));
+
+    const file = new TFile("notes/scratch.md");
+    expect(menu(file)[0]?.title).toBe(t("fileMenu.exclude"));
+    await menu(file)[0]!.click();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual(["notes/scratch.md"]);
+    expect(menu(file)[0]?.title).toBe(t("fileMenu.include"));
+    await menu(file)[0]!.click();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual([]);
+    await menu(new TFile("scratch.md"))[0]!.click();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual(["/scratch.md"]);
+    expect(menu(file)[0]?.title).toBe(t("fileMenu.exclude"));
+    await controller.updateExclusions("excludedPatterns", ["/scratch.md"], ["*.md"]);
+    expect(menu(file)).toEqual([]);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+it("keeps concurrent file and folder menu changes across saves", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const targets = [new TFile("a.md"), new TFile("b.md"), new TFolder("A"), new TFolder("B")];
+    await Promise.all(targets.map(target => menu(target)[0]!.click()));
+    expect(controller.getSyncFileRules()).toMatchObject({
+      excludedPatterns: ["/a.md", "/b.md"], excludedFolders: ["A", "B"],
+    });
+    await Promise.all(targets.map(target => menu(target)[0]!.click()));
+    expect(controller.getSyncFileRules()).toMatchObject({ excludedPatterns: [], excludedFolders: [] });
+  } finally {
+    plugin.onunload();
+  }
+});
+
+it("does not confirm a menu exclusion when the settings write fails", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const save = vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+    const file = new TFile("private.md");
+    await menu(file)[0]!.click();
+    expect(save).toHaveBeenCalled();
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual([]);
+    const success = t("fileMenu.excludedNotice", { path: file.path });
+    expect(getNotices().map(n => n.message)).not.toContain(success);
+    await menu(file)[0]!.click();
+    expect(getNotices().at(-1)?.message).toBe(success);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+it("preserves menu changes while saving an older settings view", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    const key = "excludedPatterns";
+    await controller.updateExclusions(key, [], ["/old.md"]);
+    const initial = controller.getSyncFileRules()[key];
+    await Promise.all([
+      menu(new TFile("old.md"))[0]!.click(),
+      menu(new TFile("private.md"))[0]!.click(),
+      controller.updateExclusions(key, initial, [...initial, "*.tmp"]),
+    ]);
+    expect(controller.getSyncFileRules()[key]).toEqual(["*.tmp", "/private.md"]);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+it("reports an earlier failed exclusion even when the next one saves", async () => {
+  const { plugin, controller, menu } = await loadFileMenu();
+  try {
+    vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+    await Promise.all(["a.md", "b.md"].map(path => menu(new TFile(path))[0]!.click()));
+    expect(controller.getSyncFileRules().excludedPatterns).toEqual(["/b.md"]);
+    const messages = getNotices().map(n => n.message);
+    expect(messages).toContain(t("fileMenu.excludedNotice", { path: "b.md" }));
+    expect(messages).not.toContain(t("fileMenu.excludedNotice", { path: "a.md" }));
+    expect(messages.filter(message => typeof message === "string" && message.includes("disk full"))).toHaveLength(1);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+it("applies a saved plugin language on startup, updates it from settings, and resets on unload", async () => {
+  setLanguage("en");
+  const app = await loadPlugin({ syncEnabled: false, connected: false, language: "uk" });
+  try {
+    expect(getSynchLocale()).toBe("uk");
+    expect(app.commands.get("sync-now")?.name).toBe("Синхронізувати зараз");
+    expect(app.settings.getControlValue("language")).toBe("uk");
+
+    const saveData = vi.spyOn(app.plugin, "saveData").mockResolvedValue(undefined);
+    const refresh = vi.spyOn(app.settings, "refresh");
+    await app.settings.setControlValue("language", "ru");
+
+    expect(getSynchLocale()).toBe("ru");
+    expect(app.settings.getControlValue("language")).toBe("ru");
+    expect(app.commands.get("sync-now")?.name).toBe(t("sync.now"));
+    expect(saveData).toHaveBeenCalledWith(expect.objectContaining({
+      [SYNCH_SETTINGS_KEY]: expect.objectContaining({ language: "ru" }),
+    }));
+    expect(refresh).toHaveBeenCalled();
+  } finally {
+    app.plugin.onunload();
+  }
+  expect(getSynchLocale()).toBe("en");
 });

@@ -914,10 +914,7 @@ fn competing_creation_preserves_both_copies_and_reports_only_the_final_name() {
 
 #[test]
 fn incompatible_remote_warning_clears_once_on_rename_or_delete() {
-    use crate::push::{
-        blocked,
-        ports::{MetadataContext, MetadataReader},
-    };
+    use crate::transfer::v2::push::{MetadataContext, MetadataReader, blocked};
     struct NoLocalChanges;
     impl MetadataReader for NoLocalChanges {
         type Error = String;

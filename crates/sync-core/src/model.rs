@@ -56,10 +56,10 @@ impl Head {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Local {
+pub enum Local<F = File> {
     /// A notification invalidates previous bytes. It does not prove absence.
     Unverified,
-    Verified(Option<File>),
+    Verified(Option<F>),
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

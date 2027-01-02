@@ -304,6 +304,7 @@ describe("live region announcements across plugin surfaces", () => {
       assertCurrentAccount: vi.fn(),
       list: vi.fn(async () => [item]),
       blockingReason: vi.fn(async (): Promise<string | null> => null),
+      needsMergeWarning: vi.fn(async (): Promise<boolean> => false),
       localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => request),
       verificationCode: vi.fn(async () => "ABCD-1234"),
       request: vi.fn(async () => {}),
@@ -361,11 +362,14 @@ describe("live region announcements across plugin surfaces", () => {
       listBlockedSyncFiles: async () => [],
       getStorageStatus: () => storageStatus,
       getStorageDisplayState: () => storageDisplayState,
+      getApiBaseUrl: () => "https://api.synch.run",
+      getOrganizationRole: () => "owner",
     } as unknown as SynchSettingsController;
 
     const syncSetting = new Setting({} as HTMLElement);
     const syncControls = populateSyncStatusSetting(syncSetting, controller);
     const storageSetting = new Setting({} as HTMLElement);
+    const addStorageButton = vi.spyOn(storageSetting, "addButton");
     const storageControls = populateStorageStatusSetting(storageSetting, controller);
 
     const [syncPolite, storagePolite] = getLiveRegions("polite");
@@ -399,6 +403,11 @@ describe("live region announcements across plugin surfaces", () => {
     expect(getLiveRegions("polite")[1]?.text).toBe(
       `${t("storage.label")}: ${t("storage.warning", { usage: "95 B / 100 B (95%)" })}`,
     );
+
+    storageStatus = { storageUsedBytes: 100, storageLimitBytes: 100 };
+    storageDisplayState = "needs_more_storage";
+    storageControls.refreshStorageStatus();
+    expect(addStorageButton).not.toHaveBeenCalled();
 
     // Cleanup removes live region nodes.
     syncControls.dispose();

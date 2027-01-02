@@ -19,6 +19,20 @@ describe("SyncBlobClient HTTP", () => {
     await expect(client.downloadBlob("v", "valid")).resolves.toHaveLength(2);
   });
 
+  it("checks v2 body size before handing it off or parsing errors", async () => {
+    const parse = vi.fn();
+    const request = vi.fn<AuthorizedRequests["request"]>()
+      .mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(33) })
+      .mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(34) })
+      .mockResolvedValue({ status: 500, arrayBuffer: new ArrayBuffer(128 * 1024 + 1), get json() { return parse(); } });
+    const client = new SyncBlobClient({ request });
+    await expect(client.downloadBlob("v", "exact", undefined, 33)).resolves.toHaveLength(33);
+    await expect(client.downloadBlob("v", "over", undefined, 33)).rejects.toThrow("oversized");
+    await expect(client.downloadBlob("v", "error", undefined, 33)).rejects.toMatchObject({ status: 500 });
+    await expect(client.uploadBlob("v", "error", new Uint8Array(1))).rejects.toMatchObject({ status: 500 });
+    expect(parse).not.toHaveBeenCalled();
+  });
+
   it("passes duplicate status to the runtime for both directions", async () => {
     const client = createBlobClient([], { status: 409 });
     await expect(client.uploadBlob("v", "b", new Uint8Array(1))).rejects.toMatchObject({ status: 409 });

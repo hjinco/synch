@@ -1,4 +1,4 @@
-import { queryEntries as query, runEntryOp as run } from "../../src/wasm/bindings.js";
+import { queryEntries as query, runEntryOp as run } from "../wasm/bindings.js";
 import type {
   EntryQueryInput,
   EntryOp,

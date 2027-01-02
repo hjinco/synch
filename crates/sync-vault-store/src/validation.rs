@@ -1,6 +1,5 @@
 //! Reject ambiguous v3 state before a host publishes it. Old rows can
 //! still be incomplete and are read under the legacy rules.
-use super::UploadPhase;
 use super::{Invalid, Mutation, Reconcile, Record, RevisionInfo, StateInput, StateRow};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sync_content::Operation;
@@ -55,40 +54,6 @@ impl StateRow {
             .is_some_and(|marker| self.chained_move_binding(vault).as_ref() == Some(marker))
     }
 
-    /// Bind only stable source and revision fields. A host may refresh its
-    /// stat cache independently of the upload. The sealed revision is still
-    /// authenticated separately before any replay.
-    pub(super) fn upload_binding(
-        &self,
-        vault: Id,
-        phase: UploadPhase,
-    ) -> Option<serde_json::Value> {
-        let p = self.dirty.as_ref()?;
-        let local = self.local.as_ref()?;
-        if p.queued_block != (phase == UploadPhase::Planning) {
-            return None;
-        }
-        let partition = sync_content::v3::PARTITION_VERSION;
-        // A concurrent pull can journal a newer remote head while this
-        // draft still names the old base. Only a push requires them to match.
-        let snapshot = serde_json::to_vec(&(
-            vault,
-            partition,
-            phase,
-            &self.base,
-            &local.path,
-            &local.hash,
-            &local.v3,
-            local.deleted,
-            p,
-        ))
-        .ok()?;
-        Some(serde_json::json!({
-            "phase": phase, "partition": partition, "operation": p.mutation_id,
-            "snapshot": STANDARD.encode(sync_content::v3::FileDigest::of(&snapshot).sha256),
-        }))
-    }
-
     // The preimage remains the queued edit until the conditional write is
     // verified. Only the exact remote head and edit can use this output.
     pub(super) fn merge_binding(
@@ -100,8 +65,7 @@ impl StateRow {
         let p = self.dirty.as_ref()?;
         let local = self.local.as_ref()?;
         let remote = self.remote.as_ref()?;
-        if !p.queued_block
-            || p.upload_attempt.is_some()
+        if !p.queued_block()
             || p.blocked.is_some()
             || !p.matches_v3_edit(local, &self.base)
             || self.base.v3.is_none()
@@ -179,8 +143,7 @@ impl StateRow {
         } else {
             self.remote_matches_live_v3_base() && source != self.base.path.as_deref()?
         };
-        if !p.queued_block
-            || p.upload_attempt.is_some()
+        if !p.queued_block()
             || p.merge_output.is_some()
             || p.blocked.is_some()
             || !p.matches_v3_edit(local, &self.base)
@@ -211,14 +174,6 @@ impl StateRow {
         let marker = self.dirty.as_ref()?.displacement.as_deref()?;
         let slot = marker["slot"].as_u64()?.try_into().ok()?;
         (self.displacement_binding(vault, owner, slot)? == *marker).then_some(slot)
-    }
-
-    pub fn matches_upload(&self, vault: Id) -> bool {
-        let Some(p) = self.dirty.as_ref().filter(|p| p.upload_attempt.is_some()) else {
-            return true;
-        };
-        p.upload_phase()
-            .is_some_and(|phase| self.upload_binding(vault, phase) == p.upload_attempt)
     }
 
     /// Check each referenced key before replacing or replaying an edit.
@@ -259,11 +214,7 @@ impl StateRow {
         };
         if let Some(p) = &self.dirty {
             if p.displacing()
-                || !reopened
-                    && (!p.queued_block
-                        || p.upload_attempt
-                            .as_ref()
-                            .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION))
+                || !reopened && !p.queued_block()
                 || p.blocked.is_some()
                 || !p.matches_v3_edit(local, &self.base)
             {
@@ -306,12 +257,17 @@ impl Record {
             || self.local_v3.is_some()
             || self.base_v3.is_some()
             || self.pending_v3.is_some()
-            || self.pending_base_v3.is_some()
     }
 
     /// Old rows may be partial. Validate the new fields only where a v3
     /// revision is present. Authentication still happens at the crypto boundary.
     pub fn validate_v3(&self) -> Result<(), Invalid> {
+        if !self.is_dirty() && (self.pending_mutation_id.is_some() || self.pending_op.is_some()) {
+            return Err(Invalid("Missing pending status".into()));
+        }
+        if self.is_dirty() && self.base_v3.is_some() && self.pending_v3.is_none() {
+            return Err(Invalid("Missing pending v3 revision".into()));
+        }
         if !self.has_v3() {
             return Ok(());
         }
@@ -349,23 +305,8 @@ impl Record {
             }
             check(info, &self.base_blob_id, &self.base_hash, self.base_deleted)?;
         }
-        if let Some(info) = &self.pending_base_v3 {
-            if self.pending_v3.is_none() || self.pending_base_revision.is_none_or(|n| n == 0) {
-                return Err(invalid("Missing pending v3 revision"));
-            }
-            check(
-                info,
-                &self.pending_base_blob_id,
-                &self.pending_base_hash,
-                info.content_ref.is_none(),
-            )?;
-        }
         if let Some(info) = &self.pending_v3 {
-            if !self.has_pending()
-                || self
-                    .pending_base_revision
-                    .is_none_or(|n| n >= MAX_SAFE_INTEGER)
-            {
+            if !self.has_pending() || self.base_revision >= MAX_SAFE_INTEGER {
                 return Err(invalid("Incomplete v3 mutation"));
             }
             self.pending_mutation_id
@@ -397,7 +338,7 @@ impl Record {
     pub(super) fn validate_replacement(&self, old: &Self) -> Result<(), Invalid> {
         let downgrades = (old.remote_v3.is_some() && self.remote_known && self.remote_v3.is_none())
             || (old.local_v3.is_some() && self.local_known && self.local_v3.is_none())
-            || (old.pending_v3.is_some() && self.dirty && self.pending_v3.is_none())
+            || (old.pending_v3.is_some() && self.is_dirty() && self.pending_v3.is_none())
             || (old.base_v3.is_some() && self.base_revision > 0 && self.base_v3.is_none());
         if downgrades {
             return Err(Invalid(
@@ -473,7 +414,7 @@ impl Reconcile {
                 .is_some_and(|p| {
                     p.op == Operation::Upsert && p.base_revision == 0 && p.v3.is_some()
                 });
-        if let Some(key) = self.local_v3_key
+        if let Some(key) = self.local_v3_key()
             && !create
             && !old.is_some_and(|r| r.state().editable_v3(key))
         {
@@ -482,7 +423,7 @@ impl Reconcile {
         if self.delete_entry {
             // The entry may have changed since the legacy scan selected it.
             if let Some(record) = old.filter(|r| r.has_v3()) {
-                if self.local_v3_key.is_some()
+                if self.local_v3_key().is_some()
                     && record.base_revision == 0
                     && self.local == record.local()
                 {
@@ -498,7 +439,7 @@ impl Reconcile {
         if let Some(Some(mutation)) = &self.dirty {
             // A fresh create has no prior snapshot to check. A replacement
             // must also keep the new revisions readable by this session.
-            if let Some(key) = self.local_v3_key
+            if let Some(key) = self.local_v3_key()
                 && [
                     self.local.as_ref().and_then(|row| row.v3.as_deref()),
                     mutation.v3.as_deref(),
@@ -535,13 +476,12 @@ impl StateInput {
         }
         if let Some(mutation) = &self.dirty {
             check_mutation(&self.entry_id, mutation)?;
-            if mutation.v3.is_some()
-                && (mutation.base_revision != self.base.revision
-                    || mutation.base_v3 != self.base.v3
-                    || mutation.base_blob_id != self.base.blob_id
-                    || mutation.base_hash != self.base.hash)
+            if mutation.base_revision != self.base.revision
+                || mutation.base_v3 != self.base.v3
+                || mutation.base_blob_id != self.base.blob_id
+                || mutation.base_hash != self.base.hash
             {
-                return Err(Invalid("Inconsistent pending v3 snapshot base".into()));
+                return Err(Invalid("Inconsistent pending snapshot base".into()));
             }
         }
         Ok(())

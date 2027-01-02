@@ -11,6 +11,15 @@ use std::{
     task::{Poll, Waker},
 };
 
+pub(crate) fn trace_segment(trace: sync_trace::Trace, session: u8) -> sync_trace::archive::Segment {
+    sync_trace::fixture::segment(
+        trace,
+        session,
+        crate::driver::ENGINE_ID,
+        crate::driver::FEATURES,
+    )
+}
+
 /// Suspend a host operation until the test explicitly lets its waiters proceed.
 #[derive(Default)]
 pub(crate) struct Gate(RefCell<Option<Vec<Waker>>>);
@@ -39,7 +48,7 @@ impl Gate {
     }
 }
 
-use crate::rules::{ConfigRules, FileRules, PathRules};
+use sync_rules::{ConfigRules, FileRules, PathRules};
 pub(crate) fn rules(enabled: bool) -> PathRules {
     PathRules {
         config_dir: ".obsidian".into(),
@@ -51,6 +60,7 @@ pub(crate) fn rules(enabled: bool) -> PathRules {
             include_other_files: false,
             excluded_folders: vec![],
             included_hidden_folders: vec![],
+            excluded_patterns: vec![],
         },
         vault_config_rules: ConfigRules {
             enabled,
@@ -96,3 +106,6 @@ pub(crate) fn run_ready<T>(work: impl Future<Output = T>) -> T {
         assert!(ready.0.swap(false, Ordering::Relaxed), "no runnable tasks");
     }
 }
+
+pub(crate) const DECISIONS: &str =
+    include_str!("../../../packages/sync-runtime/tests/fixtures/decisions.json");

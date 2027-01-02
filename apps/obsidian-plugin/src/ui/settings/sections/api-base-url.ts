@@ -58,7 +58,12 @@ export function populateServerUrlSetting(
   const visibleApiBaseUrl =
     getServerDeployment(apiBaseUrl) === "official_cloud" ? "" : apiBaseUrl;
   let apiBaseUrlInput = visibleApiBaseUrl;
+  let saving = false;
+  let saveButton: { setDisabled(disabled: boolean): unknown } | null = null;
   const saveApiBaseUrl = async (): Promise<void> => {
+    if (saving || !options.canChangeApiBaseUrl) return;
+    saving = true;
+    saveButton?.setDisabled(true);
     try {
       await controller.updateApiBaseUrl(apiBaseUrlInput);
       new Notice(t("server.saved"));
@@ -68,6 +73,9 @@ export function populateServerUrlSetting(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       new Notice(t("server.saveFailed", { message }));
+    } finally {
+      saving = false;
+      saveButton?.setDisabled(!options.canChangeApiBaseUrl);
     }
   };
 
@@ -85,10 +93,11 @@ export function populateServerUrlSetting(
         });
       submitOnEnter(text.inputEl, saveApiBaseUrl);
     })
-    .addButton((button) =>
+    .addButton((button) => {
+      saveButton = button;
       button
         .setButtonText(t("save"))
         .setDisabled(!options.canChangeApiBaseUrl)
-        .onClick(saveApiBaseUrl),
-    );
+        .onClick(saveApiBaseUrl);
+    });
 }

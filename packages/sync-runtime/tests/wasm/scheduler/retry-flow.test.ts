@@ -13,7 +13,7 @@ describe("SyncRuntime retry flow", () => {
     const getSyncToken = vi.fn(async () => createToken());
     const onTerminalStop = vi.fn();
     const loop = await sync.create({ getSyncToken, onTerminalStop });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     getSyncToken.mockClear();
 
     sync.callbacks[0]!.onClose({ code: 1012, reason: "refresh sync credentials" });
@@ -37,15 +37,16 @@ describe("SyncRuntime retry flow", () => {
       },
     });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     expect(sync.callbacks).toHaveLength(1);
 
     sync.callbacks[0]?.onError(new SyncRealtimeConnectionError("sync websocket connection failed"));
     sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
     expect(onError).not.toHaveBeenCalled();
     expect(states).toContain("reconnecting");
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(2); // One vault poll and one reconnect.
     await vi.advanceTimersToNextTimerAsync();
+    expect(vi.getTimerCount()).toBe(1);
 
     expect(sync.callbacks).toHaveLength(2);
     expect(states[states.length - 1]).toBe("live");
@@ -57,7 +58,7 @@ describe("SyncRuntime retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = await sync.create({ onRemoteVaultUnavailable });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
 
     sync.callbacks[0]?.onClose({ code: 4403, reason: "vault deleted" });
     await vi.runOnlyPendingTimersAsync();
@@ -76,7 +77,7 @@ describe("SyncRuntime retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = await sync.create({ onRemoteVaultUnavailable });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
 
     sync.callbacks[0]?.onClose({
       code: 0,
@@ -92,7 +93,7 @@ describe("SyncRuntime retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const onTerminalStop = vi.fn();
     const loop = await sync.create({ onRemoteVaultUnavailable, onTerminalStop });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     sync.callbacks[0]!.onClose({ code, reason: "sync paused for vault repair" });
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
       type: "sync_paused", error: expect.any(Error),
@@ -108,7 +109,7 @@ describe("server pause terminal handling", () => {
     new SyncRealtimeError("sync_paused", "paused"),
   ];
 
-  it.for(errors)("passes the original token error to the pause callback", async (error, { sync }) => {
+  it.for(errors)("passes the original $name ($code) from token lookup to the pause callback", async (error, { sync }) => {
     const onTerminalStop = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
     const loop = await sync.create({
@@ -116,7 +117,7 @@ describe("server pause terminal handling", () => {
       onTerminalStop,
       onRemoteVaultUnavailable,
     });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
     expect(onTerminalStop.mock.calls[0]![0].error).toBe(error);
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();

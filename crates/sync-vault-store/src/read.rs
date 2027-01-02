@@ -9,8 +9,10 @@ mod private {
     impl<T> Sealed for super::ById<T> {}
     impl Sealed for super::States<'_> {}
     impl Sealed for super::EntryAt {}
+    impl Sealed for super::LocalStateAt<'_> {}
     impl Sealed for super::OwnersAt<'_> {}
     impl Sealed for super::Pending {}
+    impl Sealed for super::PendingOwners<'_> {}
     impl Sealed for super::Remotes {}
     impl Sealed for super::ReconcileStates {}
     impl Sealed for super::ObservedMoves {}
@@ -110,6 +112,17 @@ impl Read for EntryAt {
     }
 }
 
+/// Keep the local file, its base and the pending mutation from the same lookup.
+/// A remote path alone must not claim a local save.
+pub struct LocalStateAt<'a>(pub &'a str);
+impl Read for LocalStateAt<'_> {
+    type Output = Option<StateRow>;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        let rows = read_checked(store, &[Lookup::LocalPath(self.0.into())]).await?;
+        Ok(rows[0].first().filter(|r| r.local_known).map(Record::state))
+    }
+}
+
 /// A remote name can be hidden from EntryAt by a pending local move or
 /// deletion. Read both claims from the same snapshot before creating an ID.
 pub struct OwnersAt<'a>(pub &'a str);
@@ -140,15 +153,6 @@ pub struct Pending(Vec<Lookup>);
 pub fn pending() -> Pending {
     Pending(vec![Lookup::pending(None, vec![])])
 }
-pub fn pending_owners(hash: Option<&str>) -> Pending {
-    Pending(vec![Lookup::Pending {
-        limit: None,
-        exclude: vec![],
-        event: Some(super::PendingEvent {
-            hash: hash.map(str::to_owned),
-        }),
-    }])
-}
 pub fn all_blocked() -> Pending {
     Pending(super::blocked_lookups().collect())
 }
@@ -157,6 +161,65 @@ impl Read for Pending {
     async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
         let rows = read_checked(store, &self.0).await?;
         Ok(rows.iter().flatten().filter_map(Record::pending).collect())
+    }
+}
+
+/// A path can be absent from both unique indexes while a deletion or a
+/// conflict copy is pending. Keep its claims from the same queue snapshot.
+pub struct PendingOwners<'a> {
+    pub path: &'a str,
+    pub old_path: Option<&'a str>,
+    pub hash: Option<&'a str>,
+}
+
+pub struct PendingOwner {
+    pub edit: PendingRow,
+    pub base_path: Option<String>,
+    pub displacement_path: Option<String>,
+}
+
+impl Read for PendingOwners<'_> {
+    type Output = Vec<PendingOwner>;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        let lookup = Lookup::Pending {
+            limit: None,
+            exclude: vec![],
+            event: Some(super::PendingEvent {
+                path: self.path.to_owned(),
+                old_path: self.old_path.map(str::to_owned),
+                hash: self.hash.map(str::to_owned),
+            }),
+        };
+        let rows = read_checked(store, &[lookup]).await?;
+        Ok(rows
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                // Avoid copying unrelated v3 delete journals. A legacy
+                // deletion can name a different encrypted path.
+                if row.pending_op == Some(sync_content::Operation::Delete)
+                    && row.pending_v3.is_some()
+                    && !row.extra.contains_key(Record::DISPLACEMENT)
+                    && !row
+                        .base_path
+                        .as_deref()
+                        .is_some_and(|p| p == self.path || Some(p) == self.old_path)
+                {
+                    return None;
+                }
+                let edit = row.pending()?;
+                let displacement_path = if edit.displacing() {
+                    row.state().pending_displacement_path()
+                } else {
+                    None
+                };
+                Some(PendingOwner {
+                    edit,
+                    base_path: row.base_path,
+                    displacement_path,
+                })
+            })
+            .collect())
     }
 }
 

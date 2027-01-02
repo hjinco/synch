@@ -1,7 +1,19 @@
 import { createEngineHost } from "../../src/engine";
 import { runtimeBudget, SyncContentRuntime as Content, type SyncContentRuntimeOptions } from "../../src/content/runtime";
-import type { SyncEngineDeps } from "../../src/host/platform";
+import type { SyncEngineDeps as PlatformDeps } from "../../src/host/platform";
 import { SharedBudget, SyncRuntime, hashLocalFile } from "../wasm/bindings.js";
+
+export type SchedulerNotice =
+  | { type: "connection_state_changed"; state: "connecting" | "live" | "reconnecting" }
+  | { type: "retry_scheduled"; attempt: number; delayMs: number }
+  | { type: "work_scheduled"; mode: "immediate" | "deferred" }
+  | { type: "storage_quota_exceeded" }
+  | { type: "installation_deferred"; reason: "unsupported_write" | "disk_full" | "buffer_unavailable" };
+
+export interface SyncEngineDeps extends PlatformDeps {
+  onSchedulerNotice?(notice: SchedulerNotice): void;
+  onSyncStarted?(source: "startup" | "manual" | "periodic" | "snapshot_retry" | "local_change"): void;
+}
 
 export type SyncEngine = Omit<SyncRuntime, "free" | typeof Symbol.dispose>;
 

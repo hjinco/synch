@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { Command } from "obsidian";
 
-import { t } from "../i18n";
+import { setSynchLanguagePreference, t } from "../i18n";
 import {
   createMockPlugin,
   findLatestButton,
@@ -22,6 +22,7 @@ function createCommandController(
   return {
     showAuthStatus: vi.fn(async () => {}),
     showRemoteVaultStatus: vi.fn(async () => {}),
+    isChangingApiServer: () => false,
     beginDeviceLogin: vi.fn(async () => {}),
     signOutDevice: vi.fn(async () => {}),
     createRemoteVaultFromPrompt: vi.fn(async () => {}),
@@ -55,6 +56,21 @@ function registerCommands(overrides: Partial<SynchCommandController> = {}) {
 
 describe("registerSynchAccountCommands", () => {
   beforeEach(resetObsidianMocks);
+
+  it("disables sign-in commands until the server save finishes", () => {
+    let saving = true;
+    const { commands, controller } = registerCommands({ isChangingApiServer: () => saving });
+    const command = commands.get("sign-in-on-this-device");
+    expect(command?.checkCallback?.(true)).toBe(false);
+    expect(command?.checkCallback?.(false)).toBe(false);
+    expect(controller.beginDeviceLogin).not.toHaveBeenCalled();
+    expect(getNotices()).toEqual([]);
+
+    saving = false;
+    expect(command?.checkCallback?.(true)).toBe(true);
+    expect(command?.checkCallback?.(false)).toBe(true);
+    expect(controller.beginDeviceLogin).toHaveBeenCalledTimes(1);
+  });
 
   it("requires confirmation before disconnecting the vault from the command palette", async () => {
     const disconnectRemoteVault = vi.fn(async () => {});
@@ -168,4 +184,40 @@ describe("registerSynchCommands", () => {
     expect(controller.openSyncLogs).toHaveBeenCalledTimes(1);
     expect(controller.openDeletedFiles).toHaveBeenCalledTimes(1);
   });
+});
+
+it("relabels existing commands without replacing callbacks or losing the Obsidian prefix", () => {
+  const plugin = createMockPlugin();
+  const commands = new Map<string, Command>();
+  Object.assign(plugin, {
+    addCommand(command: Command) {
+      const registered = { ...command, name: "Synchrun: " + command.name };
+      commands.set(command.id, registered);
+      return registered;
+    },
+  });
+  const controller = createCommandController();
+  try {
+    setSynchLanguagePreference("en");
+    const showStatus = vi.fn();
+    const initialize = vi.fn();
+    const refresh = registerSynchCommands(plugin, controller, { initialize, showMenu: showStatus });
+    expect(initialize).toHaveBeenCalledWith(commands.get("show-sync-status"));
+    expect(commands.get("show-sync-status")?.icon).toBe("cloud");
+    commands.get("show-sync-status")?.callback?.();
+    expect(showStatus).toHaveBeenCalledOnce();
+    const refreshAccount = registerSynchAccountCommands(plugin, controller);
+    const callback = commands.get("sync-now")?.callback;
+    for (const locale of ["uk", "ru", "auto"] as const) {
+      setSynchLanguagePreference(locale);
+      refresh();
+      refreshAccount();
+      expect(commands.get("show-sync-status")?.name).toBe("Synchrun: " + t("status.show"));
+      expect(commands.get("sync-now")?.name).toBe("Synchrun: " + t("sync.now"));
+      expect(commands.get("sync-now")?.callback).toBe(callback);
+      expect(commands.get("disconnect-vault")?.name).toBe("Synchrun: " + t("vault.disconnect"));
+    }
+  } finally {
+    setSynchLanguagePreference("auto");
+  }
 });

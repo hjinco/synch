@@ -14,11 +14,18 @@ export interface PluginUpdateRowContent {
   desc: string;
 }
 
+const SERVER_GUIDE_SUFFIXES: Partial<Record<SynchLocale, string>> = {
+  ko: "ko",
+  ja: "ja",
+  de: "de",
+  "zh-cn": "zh-CN",
+  "zh-tw": "zh-TW",
+};
+
 function serverGuideUrl(locale: SynchLocale): string {
   const root = "https://github.com/hjinco/synch/blob/main/docs";
-  if (locale === "en") return `${root}/server-upgrade.md`;
-  const suffix = { ko: "ko", ja: "ja", de: "de", "zh-cn": "zh-CN", "zh-tw": "zh-TW" }[locale];
-  return `${root}/i18n/server-upgrade.${suffix}.md`;
+  const suffix = SERVER_GUIDE_SUFFIXES[locale];
+  return suffix ? `${root}/i18n/server-upgrade.${suffix}.md` : `${root}/server-upgrade.md`;
 }
 
 export function populatePluginUpdateSetting(

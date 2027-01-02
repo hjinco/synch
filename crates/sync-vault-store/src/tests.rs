@@ -8,14 +8,22 @@ use serde_json::{Value, json};
 type Memory = fixture::Memory<()>;
 
 #[test]
-fn records_keep_the_stored_layout_and_unknown_fields() {
-    let stored: Value = serde_json::from_str(include_str!(
+fn compact_records_reopen_legacy_nulls_and_preserve_unknown_fields() {
+    let mut stored: Value = serde_json::from_str(include_str!(
         "../../../packages/sync-runtime/tests/fixtures/entry-record.json"
     ))
     .unwrap();
     let record: Record = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(record.extra["legacy"], json!([1]));
     let mut written = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Record>(written.clone()).unwrap(),
+        record
+    );
+    let fields = stored.as_object_mut().unwrap();
+    let before = fields.len();
+    fields.retain(|key, value| !key.starts_with("pending") || !value.is_null());
+    assert_eq!(before - fields.len(), 8);
     // Integral floats serialize with a fraction, which JSON.parse reads as the same number.
     assert_eq!(written["localUpdatedAt"], json!(0.0));
     written["localUpdatedAt"] = json!(0);
@@ -77,21 +85,64 @@ fn applies_local_state_and_pending_mutations() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(!row.dirty && row.pending_mutation_id.is_none() && row.pending_base_revision.is_none());
+    assert!(!row.is_dirty() && row.pending_mutation_id.is_none());
     // The base stays where the cleared mutation left it.
     assert_eq!(row.base_revision, 1);
 }
 
 #[test]
-fn typed_reconciliation_matches_the_persisted_update_format() {
-    let policy = EditPolicy {
-        track_v2: true,
-        key_version: sync_content::v3::KeyVersion::MIN,
-    };
+fn status_alone_protects_pending_and_blocked_edits_on_restart() {
+    for status in ["pending", "blocked"] {
+        let store = Memory::default();
+        let mut edit = mutation("a");
+        edit["status"] = json!(status);
+        if status == "blocked" {
+            edit["blockedReason"] = json!("incompatible_path");
+        }
+        apply(&store, json!({"markDirty":{"mutation":edit}})).unwrap();
+        let saved = json!(store.get("a").unwrap());
+        assert!(saved.get("dirty").is_none());
+        assert_eq!(saved["pendingStatus"], status);
+        let mut row: Record = serde_json::from_value(saved).unwrap();
+        assert!(row.is_dirty() && row.has_pending());
+        row.pending_status = None;
+        assert!(!row.has_pending());
+        assert!(row.validate_v3().is_err());
+    }
+}
 
+#[test]
+fn a_shared_pending_base_requires_an_explicit_revision_even_for_a_draft() {
+    let store = Memory::default();
+    apply(&store, json!({"markDirty":{"mutation":mutation("a")}})).unwrap();
+    let mut saved = json!(store.get("a").unwrap());
+    saved.as_object_mut().unwrap().remove("baseRevision");
+    assert!(serde_json::from_value::<Record>(saved.clone()).is_err());
+    saved["baseRevision"] = json!(0);
+    saved["baseBlobId"] = Value::Null;
+    saved["baseHash"] = Value::Null;
+    let draft: Record = serde_json::from_value(saved).unwrap();
+    assert_eq!(draft.pending().unwrap().base_revision, 0);
+    // Legacy projections omit the base entirely.
+    let projected: Record = serde_json::from_value(json!({"entryId":"a"})).unwrap();
+    assert_eq!(projected.base_revision, 0);
+}
+
+#[test]
+fn rejects_a_snapshot_that_would_silently_rebase_an_edit() {
+    let state: StateInput = serde_json::from_value(json!({
+        "entryId":"a", "base":remote("a", "a.md", 3), "dirty":mutation("a")
+    }))
+    .unwrap();
+    assert!(state.validate_v3_entry().is_err());
+}
+
+#[test]
+fn typed_reconciliation_matches_the_persisted_update_format() {
     let check = |update: Update| {
         let wire: Reconcile = serde_json::from_value(json!(update)).unwrap();
-        let Op::Reconcile(typed) = Op::reconcile([update], policy) else {
+        let Op::Reconcile(typed) = Op::reconcile([update], sync_content::v3::KeyVersion::MIN)
+        else {
             unreachable!()
         };
         assert_eq!(json!(typed[0]), json!(wire));
@@ -142,13 +193,13 @@ fn distinguishes_an_absent_mutation_from_null() {
         json!({"reconcile": [{"entryId": "a", "local": local("a", "a.md")}]}),
     )
     .unwrap();
-    assert!(store.get("a").unwrap().dirty);
+    assert!(store.get("a").unwrap().is_dirty());
     apply(
         &store,
         json!({"reconcile": [{"entryId": "a", "dirty": null}]}),
     )
     .unwrap();
-    assert!(!store.get("a").unwrap().dirty);
+    assert!(!store.get("a").unwrap().is_dirty());
 }
 
 #[test]
@@ -310,7 +361,7 @@ fn later_changes_see_earlier_ones_and_unchanged_records_are_not_written() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(row.local_known && row.dirty);
+    assert!(row.local_known && row.is_dirty());
     let plan = Plan::new(serde_json::from_value(json!({"ensure": "a"})).unwrap());
     let writes = plan.decide(vec![vec![row]], vec![]).unwrap().unwrap();
     assert_eq!(writes, Writes::default());
@@ -361,7 +412,7 @@ fn clears_one_side_and_deletes_records_without_the_other() {
     apply(&store, json!({"clearLocal": "b"})).unwrap();
     assert!(store.get("b").is_some());
     apply(&store, json!({"clearMutation": "m-b"})).unwrap();
-    assert!(!store.get("b").unwrap().dirty);
+    assert!(!store.get("b").unwrap().is_dirty());
 }
 
 #[test]
@@ -450,7 +501,7 @@ fn upsert_replaces_the_record_and_keeps_a_local_spelling() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(!row.dirty);
+    assert!(!row.is_dirty());
     assert_eq!(
         (row.remote_path.as_deref(), row.local_path.as_deref()),
         (Some("A.md"), Some("a.md"))

@@ -5,7 +5,7 @@ use sync_core::{
     incoming::Plan,
     planner::pull::{
         Checkpoint, Listed, Open,
-        install::{Apply, Displaced, Download, Next, Occupied, Replacement},
+        install::{Apply, Displaced, Download, Live, Next, Occupied, Replacement},
         merge::{Evidence, Merge, Prepare, Result as Decision},
     },
     scheduler::pull::{Barriers, Run},
@@ -137,20 +137,23 @@ fn a_replay_checks_the_incoming_bytes_before_considering_a_new_download() {
     };
     assert_eq!(plan.inspect(true, true), Next::VerifyJournal);
     assert_eq!(
-        plan.observed(Some("new"), Some("new"), Some("old")),
+        plan.observed(Live::compare(Some("new"), Some("new"), Some("old"))),
         Next::AlreadyInstalled
     );
     assert_eq!(
-        plan.observed(Some("old"), Some("new"), Some("old")),
+        plan.observed(Live::compare(Some("old"), Some("new"), Some("old"))),
         Next::CheckSource
     );
-    assert_eq!(plan.observed(None, None, None), Next::RecoverAppend);
+    assert_eq!(
+        plan.observed(Live::compare(None, None, None)),
+        Next::RecoverAppend
+    );
     assert_eq!(
         Download {
             read_only: true,
             ..plan
         }
-        .observed(Some("edit"), Some("new"), Some("old")),
+        .observed(Live::compare(Some("edit"), Some("new"), Some("old"))),
         Next::Defer
     );
     assert_eq!(plan.checked(false), Next::Recheck);
@@ -167,7 +170,7 @@ fn a_replay_checks_the_incoming_bytes_before_considering_a_new_download() {
 
 #[test]
 fn an_occupied_old_name_needs_both_authorization_and_a_vacant_destination() {
-    let plan = Plan::<()>::Acknowledge { same: false };
+    let ack = Plan::<()>::Acknowledge { same: false }.acknowledgement();
     let occupied = || Displaced {
         versioned: true,
         authorized: true,
@@ -176,13 +179,13 @@ fn an_occupied_old_name_needs_both_authorization_and_a_vacant_destination() {
         claimed: false,
         staged: true,
     };
-    assert_eq!(occupied().resolve(&plan), Occupied::CheckVacancy);
+    assert_eq!(occupied().resolve(ack.is_some()), Occupied::CheckVacancy);
     assert_eq!(
         Displaced {
             claimed: true,
             ..occupied()
         }
-        .resolve(&plan),
+        .resolve(ack.is_some()),
         Occupied::Defer
     );
     assert_eq!(
@@ -190,7 +193,7 @@ fn an_occupied_old_name_needs_both_authorization_and_a_vacant_destination() {
             deleted: true,
             ..occupied()
         }
-        .resolve(&plan),
+        .resolve(ack.is_some()),
         Occupied::Retire
     );
     assert_eq!(
@@ -199,10 +202,13 @@ fn an_occupied_old_name_needs_both_authorization_and_a_vacant_destination() {
             deleted: true,
             ..occupied()
         }
-        .resolve(&plan),
+        .resolve(ack.is_some()),
         Occupied::Defer
     );
-    assert_eq!(occupied().resolve(&Plan::<()>::Move), Occupied::Defer);
+    assert_eq!(
+        occupied().resolve(Plan::<()>::Move.acknowledgement().is_some()),
+        Occupied::Defer
+    );
     let state = Replacement {
         replay: true,
         recorded: false,
@@ -210,20 +216,20 @@ fn an_occupied_old_name_needs_both_authorization_and_a_vacant_destination() {
         source_exists: false,
     };
     assert!(!state.check_destination(true));
-    assert_eq!(state.apply(&plan, true), Apply::FinishPublished);
+    assert_eq!(state.apply(ack, true), Apply::FinishPublished);
     let new = Replacement {
         replay: false,
         ..state
     };
     assert!(new.check_destination(true));
-    assert_eq!(new.apply(&plan, true), Apply::Accept { same: false });
+    assert_eq!(new.apply(ack, true), Apply::Accept { same: false });
     assert_eq!(
         Replacement {
             recorded: true,
             source_exists: true,
             ..state
         }
-        .apply(&plan, true),
+        .apply(ack, true),
         Apply::Defer
     );
 }

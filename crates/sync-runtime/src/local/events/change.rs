@@ -1,5 +1,5 @@
 use super::*;
-use crate::coordinator::{Coordinator, Resources, Store, retry};
+use crate::execution::coordinator::{Coordinator, Resources, Store, retry};
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -38,6 +38,9 @@ pub enum FileRead {
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
     type Reservation;
+    /// Inspect the pre-record state under the final path guard, after any grow retries.
+    #[cfg(feature = "test-support")]
+    fn before_record(&self) {}
     /// A file moved while the vault was closed may have no pending edit.
     fn scan_pending(&self) -> bool {
         false
@@ -64,7 +67,6 @@ pub enum Decision {
     Queued,
     QueuedAndRescan,
     Pending,
-    UploadSave,
     Rescan,
     AlreadyRecorded,
     DraftRemoved,
@@ -79,7 +81,7 @@ impl Decision {
     pub fn schedules_work(self) -> bool {
         matches!(
             self,
-            Self::Queued | Self::QueuedAndRescan | Self::Pending | Self::UploadSave | Self::Rescan
+            Self::Queued | Self::QueuedAndRescan | Self::Pending | Self::Rescan
         )
     }
 }
@@ -200,9 +202,10 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         _ => Source::Edit,
     };
     let plan = change.plan(path);
+    use sync_trace::evidence::{Local, Subject};
     enum Admission {
         Skip(Outcome),
-        Ready(Plan, crate::coordinator::Request),
+        Ready(Plan, crate::execution::coordinator::Request),
         Reserve(Plan, Resources),
     }
     let admission = match plan {
@@ -218,6 +221,9 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     .chain([p.path.clone()])
                     .collect(),
             };
+            for path in &keys.paths {
+                state.invalidate_upload(path);
+            }
             if p.input == Input::File {
                 Admission::Reserve(p, keys)
             } else {
@@ -240,10 +246,13 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             }
             Admission::Reserve(p, keys) => {
                 let mut minimum = 0.;
-                let mut remaining = crate::coordinator::RETRIES;
+                let mut remaining = crate::execution::coordinator::RETRIES;
                 loop {
                     check()?;
                     if !io.can_read(minimum) {
+                        state
+                            .trace()
+                            .local(Subject::path(&p.path), Local::DeferredRead);
                         return Ok(p.finish(Decision::Deferred));
                     }
                     let reservation = io.reserve(minimum).await?;
@@ -260,10 +269,16 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     )
                     .await?;
                     match read {
-                        FileRead::Deferred => return Ok(p.finish(Decision::Deferred)),
+                        FileRead::Deferred => {
+                            state
+                                .trace()
+                                .local(Subject::path(&p.path), Local::DeferredRead);
+                            return Ok(p.finish(Decision::Deferred));
+                        }
                         // Drop both guards before waiting for more memory. A pull
                         // may hold the bytes while waiting for these same paths.
                         FileRead::Grow { required } => {
+                            state.trace().local(Subject::path(&p.path), Local::Grow);
                             if remaining == 0 {
                                 return Err(store.stale());
                             }
@@ -271,6 +286,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                             minimum = required;
                         }
                         FileRead::Ready(Content { hash, stat }) => {
+                            state.trace().local(Subject::path(&p.path), Local::Read);
                             let event = Event::Write {
                                 hash,
                                 stat,
@@ -287,6 +303,8 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             return Ok(p.finish(Decision::Suppressed));
         }
         check()?;
+        #[cfg(feature = "test-support")]
+        io.before_record();
         let decision = record(&io, &p.path, event, &state, check).await?;
         Ok(p.finish(decision))
     }
@@ -295,7 +313,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
 /// Pull already holds its byte reservation and observed a disk change directly.
 /// Claim the path before returning, then read under the lock. Watcher suppression
 /// applies only to filesystem notifications caused by our own writes.
-pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
+pub(crate) fn observe_pull<I: Events, S: Store<Error = I::Error>>(
     state: Coordinator,
     store: S,
     io: I,

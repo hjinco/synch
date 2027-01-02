@@ -91,6 +91,14 @@ impl Rig {
     }
 
     fn round(&mut self, quote: impl Fn(Effect) -> Option<Quote>) -> Batch {
+        self.ranked(quote, Bid::rank)
+    }
+
+    fn ranked<K: Ord>(
+        &mut self,
+        quote: impl Fn(Effect) -> Option<Quote>,
+        rank: impl Fn(Bid) -> K,
+    ) -> Batch {
         let quotes = self
             .engine
             .ready()
@@ -98,14 +106,17 @@ impl Rig {
             .collect();
         let batch = self
             .engine
-            .admit(&Frame {
-                now: self.now,
-                limits: self.limits,
-                local: &self.local,
-                remote: &self.remote,
-                copies: &self.copies,
-                quotes: &quotes,
-            })
+            .admit_ranked(
+                &Frame {
+                    now: self.now,
+                    limits: self.limits,
+                    local: &self.local,
+                    remote: &self.remote,
+                    copies: &self.copies,
+                    quotes: &quotes,
+                },
+                rank,
+            )
             .unwrap();
         self.engine.check().unwrap();
         batch

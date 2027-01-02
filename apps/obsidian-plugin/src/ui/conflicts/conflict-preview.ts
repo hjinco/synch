@@ -1,3 +1,5 @@
+import { toArrayBuffer } from "@synch/vault-crypto";
+
 /** The bytes shown in a comparison, including binary and missing-original cases. */
 export interface ConflictFileSnapshot {
   path: string;
@@ -10,6 +12,42 @@ export interface ConflictPreview {
   original: string | null;
   copy: string | null;
   merged: string | null;
+}
+
+interface FileDigest {
+  path: string;
+  digest: Uint8Array;
+}
+
+export interface BulkConflictSnapshot {
+  kind: "bulk";
+  originalFile: FileDigest | null;
+  copyFile: FileDigest;
+}
+
+export type ConflictSnapshot = ConflictPreview | BulkConflictSnapshot;
+
+// Keep memory bounded when Select all includes large attachments.
+async function digestConflictFile(file: ConflictFileSnapshot): Promise<FileDigest> {
+  const digest = await crypto.subtle.digest("SHA-256", toArrayBuffer(file.bytes));
+  return { path: file.path, digest: new Uint8Array(digest) };
+}
+
+export async function matchesConflictDigest(
+  file: ConflictFileSnapshot | null,
+  expected: FileDigest | null,
+): Promise<boolean> {
+  if (!file || !expected) return file === expected;
+  return file.path === expected.path &&
+    sameConflictBytes((await digestConflictFile(file)).digest, expected.digest);
+}
+
+export async function snapshotForBulk(preview: ConflictPreview): Promise<BulkConflictSnapshot> {
+  return {
+    kind: "bulk",
+    originalFile: preview.originalFile ? await digestConflictFile(preview.originalFile) : null,
+    copyFile: await digestConflictFile(preview.copyFile),
+  };
 }
 
 export function decodeConflictText(bytes: Uint8Array): string | null {

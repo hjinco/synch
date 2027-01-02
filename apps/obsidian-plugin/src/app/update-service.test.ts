@@ -1,24 +1,25 @@
 import * as runtime from "@synch/sync-runtime";
 import { afterEach, expect, it, vi } from "bun:test";
 import { confirmDeployment } from "../adapters/deployment-store";
-import { t } from "../i18n";
+import { setSynchLanguagePreference, t } from "../i18n";
 import { SynchPluginUpdateService } from "./update-service";
 
 const deadline = "2027-01-15";
 const base = "https://upgrade.example.org";
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); setSynchLanguagePreference("auto"); });
 
 function setup(url = base, grace = true) {
   vi.spyOn(runtime, "serverUpgradeDeadline").mockReturnValue(grace ? deadline : undefined);
+  const setMessage = vi.fn();
   const deps = {
     getApiBaseUrl: () => url,
     getPluginVersion: () => "1.0.0",
-    notify: vi.fn(() => ({ hide: vi.fn() })),
+    notify: vi.fn(() => ({ hide: vi.fn(), setMessage })),
     refreshUi: vi.fn(),
     onSyncBlocked: vi.fn(),
   };
-  return { service: new SynchPluginUpdateService(deps), ...deps };
+  return { service: new SynchPluginUpdateService(deps), setMessage, ...deps };
 }
 
 it("restores a self-hosted notice offline, then clears it when the same server upgrades", async () => {
@@ -79,5 +80,22 @@ it("blocks a rejected self-hosted server even without an upgrade notice", () => 
   expect(service.handleCompatibilityError(failure)).toBe(true);
   expect(service.isSyncBlocked()).toBe(true);
   expect(notify).toHaveBeenCalledWith(t("plugin.serverUpdateRequired"), 0);
+  expect(onSyncBlocked).toHaveBeenCalledOnce();
+});
+
+it("translates the existing server warning and blocking notice after language changes", () => {
+  const { service, notify, onSyncBlocked, setMessage } = setup();
+  setSynchLanguagePreference("uk");
+  service.confirmServer(base, "v2");
+  setSynchLanguagePreference("ru");
+  expect(service.getServerCompatibilityStatus()).toMatchObject({
+    message: t("plugin.serverUpdateRecommended", { deadline }),
+  });
+  service.handleCompatibilityError(new runtime.SyncRealtimeError("server_update_required", "Update"));
+  setSynchLanguagePreference("uk");
+  service.refreshNoticeLanguage();
+  expect(service.getSyncBlockedMessage()).toBe(t("plugin.serverUpdateRequired"));
+  expect(setMessage).toHaveBeenCalledWith(t("plugin.serverUpdateRequired"));
+  expect(notify).toHaveBeenCalledOnce();
   expect(onSyncBlocked).toHaveBeenCalledOnce();
 });

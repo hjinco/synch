@@ -6,7 +6,6 @@ import type {
   SynchStorageStatus,
   SynchSyncState,
 } from "../contracts";
-import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 
 export function shouldShowSyncSpinner(state: SynchSyncState): boolean {
   return state === "reconciling" || state === "syncing" || state === "reconnecting";
@@ -18,17 +17,26 @@ export function formatSyncDescription(
   syncProgress: UserVisibleSyncProgress,
 ): string {
   const label = formatSyncStatusLabel(state, percent, syncProgress);
-  if (state === "reconciling") return label;
+  if (state === "reconciling" || state === "server_paused") return label;
   if (syncProgress.direction) return label;
   return `${label} - ${syncProgress.completedEntries} / ${syncProgress.totalEntries}`;
 }
 
+export function isBillingManagerRole(role: string | null): boolean {
+  return role === "owner" || role === "admin";
+}
+
 export function formatStorageDescription(
   storageStatus: SynchStorageStatus | null,
-  storageDisplayState: SynchStorageDisplayState = resolveStorageDisplayState(storageStatus),
+  storageDisplayState: SynchStorageDisplayState,
 ): string {
   if (storageDisplayState === "needs_more_storage") {
-    return t("storage.needsMore");
+    if (!storageStatus) {
+      return t("storage.needsMore");
+    }
+    return t("storage.needsMoreWithUsage", {
+      usage: formatStorageUsage(storageStatus),
+    });
   }
 
   if (!storageStatus) {
@@ -38,6 +46,10 @@ export function formatStorageDescription(
   const usage = formatStorageUsage(storageStatus);
   if (storageDisplayState === "near_limit") {
     return t("storage.warning", { usage });
+  }
+
+  if (storageDisplayState === "approaching_limit") {
+    return t("storage.approaching", { usage });
   }
 
   return usage;
@@ -65,10 +77,6 @@ export function getStoragePercent(
 
   const percent = (storageStatus.storageUsedBytes / storageStatus.storageLimitBytes) * 100;
   return Math.min(100, Math.max(0, Math.round(percent)));
-}
-
-export function formatDeletedFileTimestamp(value: number): string {
-  return new Date(value).toLocaleString();
 }
 
 export function formatBytes(bytes: number): string {

@@ -1,7 +1,6 @@
 // Run pnpm build:wasm first. Use the plugin's actual filtering and Wasm engine,
 // with resident store pages so database and filesystem latency stay out of the sample.
 import { strict as assert } from "node:assert";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import type { EntryRecord, EntryScanFields } from "@synch/sync-runtime/store";
 import { createEmptyEntryRecord, createSyncEngine, InMemorySyncStore } from "@synch/sync-runtime/testing";
@@ -57,7 +56,7 @@ async function measure(excluded: number) {
     getConfigDir: () => plugin.app.vault.configDir, getRemoteVaultKey: () => new Uint8Array(32),
     getApiBaseUrl: () => "https://offline.invalid", getSyncToken: unexpected, authorizedRequests: { request: unexpected },
     hasActiveRemoteVaultSession: () => true, shouldDeferSyncWork: () => false,
-    diagnostics: new InMemorySyncDiagnostics("bench"), onSyncError: unexpected,
+    onSyncError: unexpected,
     notifySyncConflict: unexpected, notifyRollbackDetected: unexpected,
     setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
   });

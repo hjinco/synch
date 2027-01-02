@@ -39,6 +39,7 @@ export interface AdmissionMetrics {
     peakProtectedPayloads: number;
     peakWaitingPayloads: number;
     targetChanges: number;
+    handoffs?: number;
   };
   stageTimings?: Record<"cpu" | "disk" | "readAndHash" | "http", {
     calls: number;
@@ -52,7 +53,39 @@ export type SyncEngine = Omit<WasmRuntime, "free" | typeof Symbol.dispose>;
 
 export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
   const { host, content } = createEngineHost(deps, SyncContentRuntime);
-  return new WasmRuntime(host, content[runtimeBudget]);
+  const engine = new WasmRuntime(host, content[runtimeBudget]);
+  const trace = deps.trace;
+  if (!trace) return engine;
+
+  let detach: (() => void) | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let closed = false;
+  const record = (active: boolean) => {
+    if (closed) return;
+    try {
+      engine.setRecording(active);
+      detach?.();
+      detach = active ? trace.attachTrace(engine) : undefined;
+    } catch {
+      // A failed recorder cannot prevent startup, release or sync.
+      detach = undefined;
+      engine.setRecording(false);
+    }
+  };
+  try {
+    unsubscribe = trace.onRecordingChange(record);
+    if (trace.recording) record(true);
+  } catch {
+    record(false);
+  }
+  const release = host.release.bind(host);
+  host.release = () => {
+    if (detach) record(false);
+    closed = true;
+    try { unsubscribe?.(); } catch { /* The runtime still needs to close. */ }
+    return release();
+  };
+  return engine;
 }
 
 export function createEngineHost(deps: SyncEngineDeps, Content: typeof SyncContentRuntime) {

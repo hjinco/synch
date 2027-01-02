@@ -11,7 +11,7 @@ use crate::scheduler::{
 use alloc::{string::String, vec::Vec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Worker {
+pub enum Worker {
     Pull,
     Push,
     Stop,
@@ -21,6 +21,18 @@ enum Worker {
 pub struct Delivery {
     id: u64,
     kind: Worker,
+}
+
+impl Delivery {
+    pub fn from_parts(id: u64, kind: Worker) -> Self {
+        Self { id, kind }
+    }
+    pub fn sequence(self) -> u64 {
+        self.id
+    }
+    pub fn worker(self) -> Worker {
+        self.kind
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,11 +106,12 @@ impl Control {
         &mut self,
         delivery: Option<Delivery>,
         kind: Option<Kind>,
+        previous_changes: u8,
     ) -> Option<SyncFailure> {
         if !self.active() || self.issued != delivery {
             return None;
         }
-        let decision = sync_failure(kind);
+        let decision = sync_failure(kind, previous_changes);
         if let SyncFailure::Retry { priority, .. } = &decision {
             self.requeue(priority.clone());
         }

@@ -3,7 +3,7 @@
 //! [`Tables`] supplies indexed reads and atomic transactions. A [`Plan`]
 //! selects its reads and decides all writes synchronously, including the
 //! progress delta and ciphertext slots. SQLite and IndexedDB own persistence.
-//! The runtime prepares local edits and supplies the active [`EditPolicy`].
+//! The runtime prepares local edits and supplies the active key version.
 
 pub mod connection;
 mod identity;
@@ -20,12 +20,12 @@ use serde::{Deserialize, Serialize};
 pub use identity::{ContentFields, RevisionInfo, RevisionSnapshot};
 pub use model::{Blocked, BlockedReason, Dirty, Pending, Row, Stat, Status, Update};
 pub use ops::moves::{MoveDestination, MoveEdit, ObservedMove};
-pub use ops::{Deferred, EditPolicy, Op, Plan, PushWrite, Reconcile, upload_cancellations};
+pub use ops::{Changes, Deferred, Edits, Op, Plan, PushWrite, Reconcile};
 pub use query::Query;
 pub use record::{Mutation, Progress, Record, count};
 pub use rows::{
     BaseRow, BlockedRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateInput, StateRow,
-    UploadPhase, sort_by_update,
+    sort_by_update,
 };
 
 /// Ciphertext kept as the merge base for an accepted remote revision.
@@ -63,11 +63,14 @@ pub trait RemoteWrites {
     ) -> Result<bool, Self::Error>;
 }
 
-/// A watcher only needs deletions, pending displacements, and (for a
+/// A watcher only needs matching v3 and all legacy deletions, pending displacements, and (for a
 /// possible missed move) uploads with the observed digest. Older stores
 /// can ignore this hint and return the entire pending queue.
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingEvent {
+    pub path: String,
+    pub old_path: Option<String>,
     pub hash: Option<String>,
 }
 
@@ -123,9 +126,6 @@ pub struct Reads {
 /// unique path to another. `progress` is the change in sync progress counts.
 #[derive(Serialize, Debug, PartialEq, Default)]
 pub struct Writes {
-    /// Retire only superseded manifest mutations, including receipt echoes.
-    #[serde(rename = "retireUploads", skip_serializing_if = "Vec::is_empty")]
-    pub retire_uploads: Vec<(String, String)>,
     pub remove: Vec<String>,
     pub put: Vec<Record>,
     /// Indices of the blobs supplied with the operation.
@@ -134,6 +134,10 @@ pub struct Writes {
 }
 
 impl Writes {
+    pub fn is_empty(&self) -> bool {
+        self.remove.is_empty() && self.put.is_empty() && self.blobs.is_empty()
+    }
+
     /// Resolve every selected slot before applying any changes. Slots refer to
     /// the original input, which can contain gaps and rejected revisions.
     pub fn resolve_blobs<C, E, B>(&self, resolve: impl FnMut(usize) -> Result<B, E>) -> Result<C, E>
@@ -179,23 +183,6 @@ pub trait Tables {
             .collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Self::Error>;
-    /// Upload parts belong to one pending mutation. Discard them atomically
-    /// when the entry is removed or its pending mutation changes.
-    async fn upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-    ) -> Result<Option<String>, Self::Error>;
-    /// Compare and swap a bounded record only while this edit still owns it.
-    async fn write_upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: Option<&str>,
-        value: &str,
-    ) -> Result<bool, Self::Error>;
 }
 
 pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {

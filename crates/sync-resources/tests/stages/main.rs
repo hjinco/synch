@@ -1,4 +1,6 @@
 //! Drive admission without timers, sleeps or a platform event loop.
+mod adaptive;
+mod blocks;
 mod exclusive;
 mod fairness;
 mod pipeline;
@@ -45,6 +47,7 @@ fn run_ready<T>(work: impl Future<Output = T>) -> T {
 }
 
 type Memory = ByteBudget<Vec<u8>, String>;
+type Queue = StageQueue<Vec<u8>, String>;
 const MIB: u64 = 1024 * 1024;
 
 fn desktop_caps() -> ResourceLimits {
@@ -170,6 +173,25 @@ fn purpose_and_size_protect_bytes_and_the_last_http_slot_even_from_p0() {
     assert!(run_immediate(queue.request(0, bulk(Stage::Cpu, 57))).is_err());
     drop((raw, fill, busy, protected));
     idle(&memory);
+}
+
+#[test]
+fn scan_results_can_use_spare_bytes_while_the_next_hash_waits_for_permits() {
+    for (active, retained) in [(7, 4.), (8, 0.)] {
+        let memory = mobile(1);
+        let queue = memory.stages().unwrap();
+        let cache = memory.create_cache(8).unwrap();
+        let first = run_immediate(queue.request(0, edit(Stage::ReadAndHash, active))).unwrap();
+        let next = queue.request(0, bulk(Stage::ReadAndHash, 56));
+        assert_eq!(memory.pending(), 1);
+        cache.put_owned("vault", "note", "hash", vec![1; 4]);
+        assert_eq!(memory.usage().cached, retained);
+        drop(first);
+        let second = run_immediate(next).unwrap();
+        assert_eq!(memory.usage().cached, retained);
+        drop((second, cache));
+        idle(&memory);
+    }
 }
 
 #[test]

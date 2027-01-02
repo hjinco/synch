@@ -1,10 +1,12 @@
 mod isolated;
-use crate::scheduler::Run;
-use crate::{local::decode, operations::SyncRuntime};
+use crate::session::Run;
+use crate::{local::decode, runtime::SyncRuntime};
 pub(crate) type Lifetimes = connection::Lifetimes<Socket, AbortController>;
 use js_sys::Promise;
-use sync_runtime::scheduler::connection::{self, Change};
-use sync_runtime::scheduler::errors::{self, Kind, Stopped};
+use sync_runtime::driver::{
+    connection::{self, Change},
+    errors::{self, Kind, Stopped},
+};
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -49,8 +51,6 @@ extern "C" {
     fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = errorFacts)]
     fn error_facts(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
 }
 
 pub(crate) use crate::realtime::RealtimeSession as Socket;
@@ -74,8 +74,8 @@ impl connection::ListenerHost for Run {
     fn request_pull(&self) {
         drop(Run::request_pull(self));
     }
-    fn update_storage(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
-        self.io.storage(&crate::local::encode(status)?)
+    fn update_storage(&self, status: &sync_protocol::realtime::Storage) -> Result<(), JsValue> {
+        self.app.storage_status(crate::local::encode(status)?)
     }
     fn presence(&self, value: &serde_json::Value) -> Result<(), JsValue> {
         self.app
@@ -96,20 +96,23 @@ impl Io {
     ) -> Result<Socket, JsValue> {
         let opened = self.open_session(token, cursor).await?;
         let deployment =
-            sync_runtime::realtime::Deployment::from_hostname(opened.hostname().as_deref());
+            sync_protocol::realtime::Deployment::from_hostname(opened.hostname().as_deref());
         Socket::open(opened, events, signal, self.hello(cursor), deployment).await
     }
 }
 
 impl errors::FailureHost<JsValue> for Run {
     fn classify(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
+        if crate::blocks::invalidated(error) {
+            return Ok(Some(Kind::TransferChanged));
+        }
         Ok(decode::<errors::ErrorFacts>(self.io.error_facts(error)?)?.classify())
     }
     fn stop_active(&self) -> Result<bool, JsValue> {
         self.engine.stop_if_active(self)
     }
     fn surface(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.app.error(error, "auto_sync")
+        self.app.error(error, "auto_sync").map(drop)
     }
     fn stopped(&self, stop: Stopped<'_, JsValue>) -> Result<(), JsValue> {
         let reason = js_sys::Object::new();
@@ -129,7 +132,7 @@ impl errors::FailureHost<JsValue> for Run {
 }
 
 pub(crate) struct Credentials {
-    handshake: sync_runtime::application::Handshake<crate::operations::Store, Signal>,
+    handshake: sync_runtime::runtime::Handshake<crate::store::Store, Signal>,
     token: JsValue,
 }
 
@@ -167,16 +170,14 @@ impl connection::Host for Run {
     }
     fn mismatch(&self, message: &str) -> JsValue {
         self.io
-            .rejection(sync_runtime::realtime::CURSOR_AHEAD, message)
+            .rejection(sync_protocol::realtime::CURSOR_AHEAD, message)
     }
     fn state(&self, name: &str) -> Result<(), JsValue> {
-        self.publish(
-            sync_runtime::scheduler::status::Notice::ConnectionStateChanged { state: name },
-        )
+        self.publish(sync_runtime::driver::status::Notice::ConnectionStateChanged { state: name })
     }
     fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
-        self.io.storage(
-            &socket
+        self.app.storage_status(
+            socket
                 .map(Socket::status)
                 .transpose()?
                 .unwrap_or(JsValue::NULL),
@@ -217,6 +218,7 @@ pub(crate) fn start(work: impl Future<Output = Result<JsValue, JsValue>> + 'stat
 
 #[wasm_bindgen]
 impl SyncRuntime {
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=setStorageStatusWatching)]
     pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine

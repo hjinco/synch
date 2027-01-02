@@ -38,6 +38,7 @@ pub struct Cut<'a> {
 #[derive(Default)]
 pub struct Partitioner {
     committed: Checkpoint,
+    snapshot: Option<FileDigest>,
     window: Vec<u8>,
     consumed: usize,
 }
@@ -50,6 +51,15 @@ impl Partitioner {
             window: Vec::with_capacity(capacity),
             ..Self::default()
         }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.committed.length == 0 && self.window.is_empty()
+    }
+
+    // Only used by an uninterrupted plan over a privately owned buffer.
+    pub(super) fn use_snapshot(&mut self, file: FileDigest) {
+        self.snapshot = Some(file);
     }
 
     /// Resume only with the same verified source positioned at offset().
@@ -110,14 +120,19 @@ impl Partitioner {
         .expect("nonempty window");
         let bytes = &self.window[..cut.length];
         let offset = self.committed.length;
-        self.committed.hash.update(bytes);
+        if self.snapshot.is_none() {
+            self.committed.hash.update(bytes);
+        }
         self.committed.length += cut.length as u64;
         self.committed.cuts += 1;
         self.consumed = cut.length;
         Ok(Cut {
             offset,
             bytes,
-            digest: FileDigest::of(bytes),
+            digest: self
+                .snapshot
+                .filter(|file| offset == 0 && file.length == cut.length as u64)
+                .unwrap_or_else(|| FileDigest::of(bytes)),
         })
     }
 
@@ -134,10 +149,10 @@ impl Partitioner {
             self.compact();
         }
         Ok(Summary {
-            file: FileDigest {
+            file: self.snapshot.unwrap_or_else(|| FileDigest {
                 length: self.committed.length,
                 sha256: self.committed.hash.finalize().into(),
-            },
+            }),
             cuts: self.committed.cuts,
         })
     }

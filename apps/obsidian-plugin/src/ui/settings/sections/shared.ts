@@ -11,10 +11,6 @@ export interface StorageRowSettingControls {
   dispose(): void;
 }
 
-export interface BlockedFileWarningControls {
-  refreshBlockedFileWarning(): void;
-}
-
-export interface ProgressBarControl {
-  setValue(value: number): ProgressBarControl;
+export interface ConflictRowSettingControls {
+  refreshConflictCount(): void;
 }

@@ -23,8 +23,14 @@ const createTestElement: typeof createEl = (tag, info, callback) => {
   return element;
 };
 
+const createTestFragment: typeof createFragment = (callback) => {
+  const fragment = new DocumentFragment();
+  callback?.(fragment);
+  return fragment;
+};
+
 export function installObsidianDom(): void {
-  Object.assign(window, { createEl: createTestElement });
+  Object.assign(window, { createEl: createTestElement, createFragment: createTestFragment });
   Object.assign(Node.prototype, {
     createEl(this: Node, tag, info, callback) {
       return createTestElement(tag, { ...options(info), parent: this }, callback);

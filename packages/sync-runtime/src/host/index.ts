@@ -70,10 +70,7 @@ export function createRuntimeHost(
       deps.changeSource.start({
         handleLocalChange,
         hasActiveRemoteVaultSession: () => isOpen() && deps.hasActiveRemoteVaultSession(),
-        onError(error, event) {
-          if (event) deps.diagnostics.record({
-            type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
-          });
+        onError(error) {
           void deps.onSyncError(error, "sync_event_handling");
         },
       });

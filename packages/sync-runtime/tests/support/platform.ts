@@ -9,10 +9,9 @@ import type { SessionClient } from "../../src/host/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
-import type { SyncChangeSourceContext } from "@synch/sync-runtime";
+import type { SyncChangeSourceContext, SyncRuntimeDeps } from "@synch/sync-runtime";
 
 export const CONFIG_DIR = ".obsidian";
 
@@ -66,7 +65,6 @@ export function testPlatform(
     getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
     shouldDeferSyncWork: () => false,
     hasActiveRemoteVaultSession: () => true,
-    diagnostics: new InMemorySyncDiagnostics("test"),
     onSyncError: () => {},
     notifySyncConflict: () => {},
     notifyRollbackDetected: () => {},
@@ -74,6 +72,25 @@ export function testPlatform(
     setSyncStatus: () => {},
     setStorageStatus: () => {},
     ...overrides,
+  };
+}
+
+export function testRuntimeDeps(): SyncRuntimeDeps {
+  const {
+    getApiBaseUrl, getSyncToken, authorizedRequests,
+    readDeployment, confirmDeployment,
+    vaultAdapter, vaultConfigSource, changeSource, getConfigDir,
+    getRemoteVaultKey, hasActiveRemoteVaultSession,
+    getSyncFileRules, getVaultConfigSyncRules,
+    onSyncError, notifySyncConflict, notifyRollbackDetected, setSyncProgress, setSyncStatus, setStorageStatus,
+  } = testPlatform();
+  return {
+    access: { getApiBaseUrl, getSyncToken, authorizedRequests },
+    connection: { readDeployment, confirmDeployment },
+    vault: { vaultAdapter, vaultConfigSource, changeSource, getConfigDir },
+    session: { getRemoteVaultKey, hasActiveRemoteVaultSession, getSyncIntervalMs: () => 0, canSync: () => true },
+    rules: { getSyncFileRules, getVaultConfigSyncRules },
+    events: { onSyncError, notifySyncConflict, notifyRollbackDetected, setSyncProgress, setSyncStatus, setStorageStatus },
   };
 }
 
@@ -93,6 +110,10 @@ export async function attachTestStore(runtime: Pick<SyncRuntime, "attachVault">,
 
 export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {
   blobs?: Partial<VaultPlatform["blobs"]>;
+  probeTransfer?(path: string, sizeBytes?: number): {
+    resized(bytes: number): void;
+    stage(name: string, status: "started" | "completed" | "failed"): void;
+  };
 };
 
 type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncEngineDeps, "contentRuntime"> & {
@@ -101,13 +122,14 @@ type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncEngineDeps, "cont
 
 export function testSessionRuntime(
   { contentRuntime, vault, ...io }: TestHost = {},
-  app = testPlatform(),
+  // The whole-file pipeline fixtures share a durable v2 store across Wasm instances.
+  app = testPlatform({ readDeployment: async () => "v2" }),
   client: SessionClient = { openSession: unexpected },
 ): SyncRuntime {
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
   const host = createRuntimeHost(app, content, client, async () => {});
   const blobs = vault?.blobs;
-  return new SyncRuntime({
+  const runtime = new SyncRuntime({
     ...host,
     // Tests opt into path lookup and watcher callbacks explicitly.
     resolvePath: undefined,
@@ -124,6 +146,7 @@ export function testSessionRuntime(
     registerVaultEvents() {},
     ...io,
   }, testBudget(content));
+  return runtime;
 }
 
 export function testEventRuntime(host: TestHost) {

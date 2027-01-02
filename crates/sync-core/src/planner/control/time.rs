@@ -12,6 +12,15 @@ pub enum Timer {
     Reconnect,
 }
 
+/// Repeating polls and one-shot sync timers can fire in either order.
+/// Only an armed deadline or a completed, still-current scan may cover a poll.
+/// This hint never fires a timer or changes either deadline.
+pub fn periodic_covers_poll(now: f64, due: Option<f64>, last_scan: Option<f64>) -> bool {
+    const JITTER_MS: f64 = 250.;
+    due.is_some_and(|due| (due - now).abs() <= JITTER_MS)
+        || last_scan.is_some_and(|started| (0.0..=JITTER_MS).contains(&(now - started)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Alarm {
     id: u64,
@@ -20,6 +29,9 @@ pub struct Alarm {
 }
 
 impl Alarm {
+    pub fn registration(self) -> u64 {
+        self.id
+    }
     pub fn repeats(self) -> bool {
         self.timer == Timer::Poll
     }
@@ -42,6 +54,10 @@ impl<H> Default for Timers<H> {
 }
 
 impl<H> Timers<H> {
+    pub fn alarms(&self) -> impl Iterator<Item = Alarm> + '_ {
+        self.armed.values().map(|(alarm, _)| *alarm)
+    }
+
     pub fn get(&self, timer: Timer) -> Option<Alarm> {
         self.armed.get(&timer).map(|(alarm, _)| *alarm)
     }
@@ -152,7 +168,7 @@ pub struct Retry {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Backoff(u32);
+pub(super) struct Backoff(pub(super) u32);
 
 impl Backoff {
     pub(super) fn next(&mut self, delays: Delays, default_ms: f64) -> Retry {
@@ -209,10 +225,12 @@ impl Update {
         }
     }
 
+    pub const DEBOUNCE_MS: f64 = 100.;
+
     pub fn debounce(delay: Option<f64>) -> Self {
         Self::Set {
             timer: Timer::Push,
-            delay_ms: Some(delay.unwrap_or(100.)),
+            delay_ms: Some(delay.unwrap_or(Self::DEBOUNCE_MS)),
         }
     }
 }

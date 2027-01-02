@@ -2,7 +2,7 @@
 use crate::crypto_host::{CryptoHost, JsBytes, error};
 use crate::plan_index;
 use js_sys::{Error, Object, Reflect, Uint8Array};
-use sync_runtime::{Operation, crypto::Cipher, mutation::Context, mutation::Metadata};
+use sync_content::{Context, Metadata, Operation, crypto::Cipher};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -98,7 +98,7 @@ impl SyncCipher {
     ) -> Result<Uint8Array, JsValue> {
         Ok(self
             .0
-            .encrypt_blob(&JsBytes(plaintext), blob_id)
+            .encrypt_blob(&JsBytes::new(plaintext), blob_id)
             .await
             .map_err(error)?
             .0)
@@ -112,7 +112,7 @@ impl SyncCipher {
     ) -> Result<Uint8Array, JsValue> {
         Ok(self
             .0
-            .decrypt_blob(&JsBytes(envelope), blob_id)
+            .decrypt_blob(&JsBytes::new(envelope), blob_id)
             .await
             .map_err(error)?
             .0)
@@ -231,7 +231,7 @@ pub async fn check_prior_plan(index: plan_index::PlanScratch) -> Result<(), JsVa
         Id, Page,
         plan::{Host, PlannedPage, Previous, Scan},
     };
-    use sync_runtime::application::blocks::manifest::Scratch;
+    use sync_runtime::transfer::v3::manifest::Scratch;
 
     struct Planner<'a>(&'a plan_index::Spill, usize);
     impl Host for Planner<'_> {
@@ -264,4 +264,45 @@ pub async fn check_prior_plan(index: plan_index::PlanScratch) -> Result<(), JsVa
     }
     prior::check(scan.finish().await?.0, &bytes);
     scratch.close().await
+}
+
+#[wasm_bindgen(js_name=roundTripTraceSegment)]
+pub fn round_trip_trace_segment(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    sync_trace::archive::Segment::decode(bytes)
+        .and_then(|segment| segment.encode())
+        .map_err(|e| Error::new(&e.to_string()).into())
+}
+
+#[wasm_bindgen(js_name=traceEvidence)]
+pub fn trace_evidence(bytes: &[u8]) -> Result<String, JsValue> {
+    let segment = sync_trace::archive::Segment::decode(bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let events: Vec<_> = sync_runtime::analysis::evidence(&segment.trace).collect();
+    serde_json::to_string(&events).map_err(|_| JsValue::from_str("Encoding error"))
+}
+
+#[wasm_bindgen(js_name=replayTrace)]
+pub fn replay_trace(bytes: &[u8]) -> Result<usize, JsValue> {
+    let mut decisions = 0;
+    let mut error = None;
+    sync_trace::archive::visit(bytes, |segment, _| {
+        if segment.manifest.engine != sync_runtime::driver::ENGINE_ID {
+            error = Some(JsValue::from_str("Unsupported engine"));
+            return;
+        }
+        let coverage = sync_runtime::analysis::analyze(&segment, 0, true);
+        for (_, family) in coverage.families() {
+            if family.failure() {
+                error = Some(JsValue::from_str("File replay failed"));
+                return;
+            }
+            decisions += family.decisions;
+        }
+        match sync_runtime::driver::replay(&segment.trace) {
+            Ok(summary) => decisions += summary.decisions,
+            Err(e) => error = Some(JsValue::from_str(&e.to_string())),
+        }
+    })
+    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    error.map_or(Ok(decisions), Err)
 }
