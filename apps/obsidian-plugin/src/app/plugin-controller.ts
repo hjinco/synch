@@ -578,14 +578,14 @@ export class SynchPluginController implements SynchSettingsController {
     const changed = await this.settingsStore.updateLanguage(
       normalizeSynchLanguagePreference(value),
     );
-    if (!changed) {
-      return;
-    }
+    if (!changed || this.application.signal.aborted) return;
 
     setSynchLanguagePreference(this.settingsStore.getSnapshot().language);
     this.refreshUi();
+    this.emitUiEvent({ type: "language-changed" });
+    this.updateService.refreshNoticeLanguage();
     this.refreshConflictViews();
-    this.refreshVersionHistoryViews();
+    this.versionHistoryController.refreshLanguage();
     this.emitUiEvent({ type: "blocked-file-changed" });
   }
 

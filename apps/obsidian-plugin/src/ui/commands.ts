@@ -1,6 +1,6 @@
-import { Notice, type Plugin } from "obsidian";
+import { Notice, type Command, type Plugin } from "obsidian";
 
-import { t } from "../i18n";
+import { t, type SynchMessageKey } from "../i18n";
 import { confirmDisconnectVault, confirmSignOut } from "./modals/confirm-modal";
 
 export interface SynchCommandController {
@@ -32,18 +32,33 @@ async function setSyncEnabledWithNotice(
   }
 }
 
+function localizedCommands(plugin: Plugin) {
+  const labels: Array<{ command: Command; prefix: string; key: SynchMessageKey }> = [];
+  return {
+    add: (key: SynchMessageKey, options: Omit<Command, "name">) => {
+      const name = t(key);
+      const command = plugin.addCommand({ ...options, name });
+      // Obsidian prefixes the registered name with the plugin name.
+      const prefix = command.name.slice(0, -name.length);
+      labels.push({ command, prefix, key });
+    },
+    refresh: () => {
+      for (const { command, prefix, key } of labels) command.name = prefix + t(key);
+    },
+  };
+}
+
 export function registerSynchCommands(
   plugin: Plugin,
   controller: SynchCommandController,
-): void {
-  plugin.addCommand({
+): () => void {
+  const { add, refresh } = localizedCommands(plugin);
+  add("sync.now", {
     id: "sync-now",
-    name: t("sync.now"),
     callback: () => controller.syncNow(),
   });
-  plugin.addCommand({
+  add("sync.stop", {
     id: "stop-sync",
-    name: t("sync.stop"),
     checkCallback: (checking) => {
       if (!controller.isSyncEnabled()) {
         return false;
@@ -54,9 +69,8 @@ export function registerSynchCommands(
       return true;
     },
   });
-  plugin.addCommand({
+  add("sync.start", {
     id: "start-sync",
-    name: t("sync.start"),
     checkCallback: (checking) => {
       if (controller.isSyncEnabled()) {
         return false;
@@ -67,53 +81,47 @@ export function registerSynchCommands(
       return true;
     },
   });
-  plugin.addCommand({
+  add("diagnostics.openCommand", {
     id: "open-sync-logs",
-    name: t("diagnostics.openCommand"),
     callback: () => controller.openSyncLogs(),
   });
-  plugin.addCommand({
+  add("deleted.header", {
     id: "open-deleted-files",
-    name: t("deleted.header"),
     callback: () => controller.openDeletedFiles(),
   });
-  plugin.addCommand({
+  add("auth.showStatus", {
     id: "show-auth-status",
-    name: t("auth.showStatus"),
     callback: () => controller.showAuthStatus(),
   });
-  plugin.addCommand({
+  add("vault.showStatus", {
     id: "show-vault-status",
-    name: t("vault.showStatus"),
     callback: () => controller.showRemoteVaultStatus(),
   });
-  plugin.addCommand({
+  add("version.header", {
     id: "open-version-history",
-    name: t("version.header"),
     callback: () => controller.openVersionHistoryPane(),
   });
 
-  plugin.addCommand({
+  add("conflict.openPane", {
     id: "open-conflicts",
-    name: t("conflict.openPane"),
     callback: () => controller.openConflictPane(),
   });
+  return refresh;
 }
 
 /** Account mutations become available once the saved session has been checked. */
-export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCommandController): void {
-  plugin.addCommand({
+export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCommandController): () => void {
+  const { add, refresh } = localizedCommands(plugin);
+  add("auth.signInOnThisDevice", {
     id: "sign-in-on-this-device",
-    name: t("auth.signInOnThisDevice"),
     checkCallback: (checking) => {
       if (controller.isChangingApiServer()) return false;
       if (!checking) void controller.beginDeviceLogin();
       return true;
     },
   });
-  plugin.addCommand({
+  add("auth.signOut", {
     id: "sign-out-on-this-device",
-    name: t("auth.signOut"),
     callback: async () => {
       if (!(await confirmSignOut(plugin.app))) {
         return;
@@ -121,19 +129,16 @@ export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCo
       await controller.signOutDevice();
     },
   });
-  plugin.addCommand({
+  add("vault.create", {
     id: "create-vault",
-    name: t("vault.create"),
     callback: () => controller.createRemoteVaultFromPrompt(),
   });
-  plugin.addCommand({
+  add("vault.connect", {
     id: "connect-vault",
-    name: t("vault.connect"),
     callback: () => controller.connectRemoteVaultFromPrompt(),
   });
-  plugin.addCommand({
+  add("vault.disconnect", {
     id: "disconnect-vault",
-    name: t("vault.disconnect"),
     callback: async () => {
       if (!(await confirmDisconnectVault(plugin.app))) {
         return;
@@ -141,4 +146,5 @@ export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCo
       await controller.disconnectRemoteVault();
     },
   });
+  return refresh;
 }

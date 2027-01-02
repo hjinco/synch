@@ -679,6 +679,7 @@ it("applies a saved plugin language on startup, updates it from settings, and re
 
     expect(getSynchLocale()).toBe("ru");
     expect(app.settings.getControlValue("language")).toBe("ru");
+    expect(app.commands.get("sync-now")?.name).toBe(t("sync.now"));
     expect(saveData).toHaveBeenCalledWith(expect.objectContaining({
       [SYNCH_SETTINGS_KEY]: expect.objectContaining({ language: "ru" }),
     }));

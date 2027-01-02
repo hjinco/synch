@@ -15,11 +15,11 @@ interface SynchPluginUpdateServiceDeps {
   getPluginVersion: () => string;
   refreshUi: () => void;
   onSyncBlocked: () => void;
-  notify: (message: string, timeout?: number) => { hide(): void };
+  notify: (message: string, timeout?: number) => { hide(): void; setMessage?(message: string): void };
 }
 
 export class SynchPluginUpdateService {
-  private updateNotice?: { hide(): void };
+  private updateNotice?: ReturnType<SynchPluginUpdateServiceDeps["notify"]>;
   private readonly pluginUpdateChecker = new SynchPluginUpdateChecker();
   private communityPluginUpdateCheckPromise: Promise<void> | null = null;
   private communityPluginUpdateCheckedAt = 0;
@@ -110,6 +110,10 @@ export class SynchPluginUpdateService {
     return true;
   }
 
+  refreshNoticeLanguage(): void {
+    this.updateNotice?.setMessage?.(this.getSyncBlockedMessage());
+  }
+
   resetServerCompatibility(): void {
     this.updateNotice?.hide();
     this.updateNotice = undefined;
@@ -137,7 +141,7 @@ export class SynchPluginUpdateService {
       this.serverCompatibilityStatus = {
         state: "server_update_recommended",
         currentVersion: this.deps.getPluginVersion(),
-        message: t("plugin.serverUpdateRecommended", { deadline }),
+        get message() { return t("plugin.serverUpdateRecommended", { deadline }); },
       };
     }
     this.deps.refreshUi();
@@ -148,15 +152,20 @@ export class SynchPluginUpdateService {
     if (error.code !== "server_update_required" && error.code !== "update_required") return false;
     if (this.isSyncBlocked()) return true;
 
-    const currentVersion = this.deps.getPluginVersion();
-    if (error.code === "update_required") {
-      this.serverCompatibilityStatus = { state: "update_required", currentVersion, message: t("plugin.latestAvailable") };
-    } else {
-      const selfHosted = getServerDeployment(this.deps.getApiBaseUrl()) === "self_hosted";
-      this.serverCompatibilityStatus = selfHosted
-        ? { state: "server_update_required", currentVersion, message: t("plugin.serverUpdateRequired") }
-        : { state: "sync_unavailable", currentVersion, message: t("sync.unavailable") };
-    }
+    const state = error.code === "update_required"
+      ? "update_required"
+      : getServerDeployment(this.deps.getApiBaseUrl()) === "self_hosted"
+        ? "server_update_required"
+        : "sync_unavailable";
+    this.serverCompatibilityStatus = {
+      state,
+      currentVersion: this.deps.getPluginVersion(),
+      get message() {
+        if (state === "update_required") return t("plugin.latestAvailable");
+        if (state === "server_update_required") return t("plugin.serverUpdateRequired");
+        return t("sync.unavailable");
+      },
+    };
     this.deps.onSyncBlocked();
     this.updateNotice = this.deps.notify(this.serverCompatibilityStatus.message, 0);
     this.deps.refreshUi();

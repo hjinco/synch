@@ -61,6 +61,8 @@ class StartupFailureTab extends PluginSettingTab {
 }
 
 export default class SynchPlugin extends Plugin {
+  private refreshCommands?: () => void;
+  private refreshAccountCommands?: () => void;
   private controller: SynchPluginController | null = null;
   private startupSyncNotice: Notice | null = null;
   private waitingForStartupTransfer = false;
@@ -165,7 +167,7 @@ export default class SynchPlugin extends Plugin {
 
     this.settingsTab = new SynchSettingTab(this.app, this, controller);
     this.addSettingTab(this.settingsTab);
-    registerSynchCommands(this, controller);
+    this.refreshCommands = registerSynchCommands(this, controller);
     this.registerVersionHistoryMenus(controller);
     this.registerFileMenu(controller);
     this.registerQuitGrace(controller);
@@ -193,7 +195,7 @@ export default class SynchPlugin extends Plugin {
   private async startSync(controller: SynchPluginController): Promise<void> {
     try {
       if (!await controller.waitForStartup()) return;
-      registerSynchAccountCommands(this, controller);
+      this.refreshAccountCommands = registerSynchAccountCommands(this, controller);
       this.registerConnectivityEvents(controller);
       await controller.startInitialSync();
       // Realtime startup can return while the opening remote pull is still running.
@@ -375,6 +377,11 @@ export default class SynchPlugin extends Plugin {
   }
 
   private handleUiEvent(event: SynchUiEvent): void {
+    if (event.type === "language-changed") {
+      this.refreshCommands?.();
+      this.refreshAccountCommands?.();
+      return;
+    }
     this.settingsTab?.handleUiEvent(event);
     if (
       event.type === "sync-status-changed" ||

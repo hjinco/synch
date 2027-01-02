@@ -261,6 +261,12 @@ export class SynchVersionHistoryController
     }
   }
 
+  refreshLanguage(): void {
+    for (const { view } of this.deps.plugin.app.workspace.getLeavesOfType(SYNCH_VERSION_HISTORY_VIEW_TYPE)) {
+      if (view instanceof SynchVersionHistoryView) view.refreshLanguage();
+    }
+  }
+
   refreshViews(): void {
     for (const leaf of this.deps.plugin.app.workspace.getLeavesOfType(
       SYNCH_VERSION_HISTORY_VIEW_TYPE,

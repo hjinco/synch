@@ -194,6 +194,13 @@ export class SynchVersionHistoryView extends ItemView {
     }
   }
 
+  refreshLanguage(): void {
+    if (this.closed) return;
+    const scrollTop = this.contentEl.scrollTop;
+    this.render();
+    this.contentEl.scrollTop = scrollTop;
+  }
+
   private render(): void {
     const root = this.contentEl;
     const targetKey = this.loading ? null : this.pendingFocusKey;
@@ -239,14 +246,15 @@ export class SynchVersionHistoryView extends ItemView {
               cls: "synch-history-path",
             });
           }
+          const message = this.state.status === "paused" ? t("sync.paused") : this.state.message;
           root.createEl("p", {
-            text: this.state.message,
+            text: message,
             cls: "synch-history-muted",
           });
           if (this.loadError) {
-            this.announcer?.assertive(this.state.message);
+            this.announcer?.assertive(message);
           } else {
-            this.announcer?.polite(this.state.message);
+            this.announcer?.polite(message);
           }
           this.renderRefreshButton(root);
           return;
