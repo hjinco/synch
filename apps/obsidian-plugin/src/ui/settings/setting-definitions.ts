@@ -7,7 +7,11 @@ import type {
 } from "obsidian";
 
 import { getServerDeployment } from "../../config";
-import { t } from "../../i18n";
+import {
+  normalizeSynchLanguagePreference,
+  t,
+  type SynchLanguagePreference,
+} from "../../i18n";
 import { confirmSignOut } from "../modals/confirm-modal";
 import { isBillingManagerRole } from "./format";
 import type { ServerVersionRow } from "./server-version";
@@ -49,6 +53,7 @@ type BooleanKeys<T> = Extract<
 export type SynchSettingControlKey =
   | "syncIntervalMs"
   | "conflictPolicy"
+  | "language"
   | `fileRules.${BooleanKeys<SyncFileRules>}`
   | `vaultConfigSync.${BooleanKeys<VaultConfigSyncRules>}`;
 
@@ -160,7 +165,7 @@ export function buildSynchSettingDefinitions(
       heading: t("server.heading"),
       items: serverItems,
     });
-    definitions.push(...diagnosticsDefinitions(host));
+    definitions.push(...diagnosticsDefinitions(host), languageDefinition());
     return definitions;
   }
 
@@ -261,7 +266,7 @@ export function buildSynchSettingDefinitions(
     });
   }
   if (!hasConnectedRemoteVault) {
-    definitions.push(authentication, ...diagnosticsDefinitions(host));
+    definitions.push(authentication, ...diagnosticsDefinitions(host), languageDefinition());
     return definitions;
   }
 
@@ -336,7 +341,7 @@ export function buildSynchSettingDefinitions(
     });
   }
 
-  definitions.push(...diagnosticsDefinitions(host));
+  definitions.push(...diagnosticsDefinitions(host), languageDefinition());
 
   return definitions;
 }
@@ -345,6 +350,10 @@ export function getSynchSettingControlValue(
   controller: SynchSettingsController,
   key: string,
 ): unknown {
+  if (key === "language") {
+    return controller.getLanguage();
+  }
+
   if (key === "conflictPolicy") {
     return controller.getConflictPolicy();
   }
@@ -373,6 +382,11 @@ export async function setSynchSettingControlValue(
   key: string,
   value: unknown,
 ): Promise<void> {
+  if (key === "language") {
+    await controller.setLanguage(normalizeSynchLanguagePreference(value));
+    return;
+  }
+
   if (key === "conflictPolicy") {
     await controller.setConflictPolicy(normalizeSyncConflictPolicy(value));
     return;
@@ -598,6 +612,7 @@ function buildPendingNetworkDefinitions(
     },
     accountOrServer,
     ...diagnosticsDefinitions(host),
+    languageDefinition(),
   ];
 }
 
@@ -671,6 +686,32 @@ function vaultConfigToggle(
       type: "toggle",
       key: `vaultConfigSync.${key}`,
     },
+  };
+}
+
+function languageDefinition(): SettingDefinition<SynchSettingControlKey> {
+  return {
+    name: t("language.label"),
+    desc: t("language.desc"),
+    control: {
+      type: "dropdown",
+      key: "language",
+      options: languageOptions(),
+    },
+  };
+}
+
+function languageOptions(): Record<SynchLanguagePreference, string> {
+  return {
+    auto: t("language.auto"),
+    en: "English",
+    ko: "한국어",
+    ja: "日本語",
+    "zh-cn": "简体中文",
+    "zh-tw": "繁體中文",
+    de: "Deutsch",
+    uk: "Українська",
+    ru: "Русский",
   };
 }
 

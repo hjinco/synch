@@ -484,5 +484,8 @@ export const zhTw = {
     "conflict.diffNoChanges": "兩個版本相同。",
     "conflict.dismiss": "隱藏",
     "conflict.dismissHint": "僅從清單中移除，不修改任何檔案。",
+    "language.auto": "跟隨 Obsidian 語言",
+    "language.desc": "選擇此裝置上 Synch 的顯示語言。",
+    "language.label": "語言",
     videos: "影片",
 };

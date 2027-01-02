@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { authReturnTo, authSwitchPath, supportedReturnUri } from "./navigation";
 import { getLocale, normalizeLocale, translator } from "./i18n";
+import { localizedBillingUrl } from "./organizations";
 import { responseError } from "./api";
 
 describe("authentication navigation", () => {
@@ -51,17 +52,37 @@ describe("authentication navigation", () => {
 it("normalizes supported language variants and loads translated parameters", async () => {
   expect(normalizeLocale("zh-Hant-TW")).toBe("zh-tw");
   expect(normalizeLocale("ko-KR")).toBe("ko");
+  expect(normalizeLocale("uk-UA")).toBe("uk");
+  expect(normalizeLocale("ru-RU")).toBe("ru");
   expect(normalizeLocale("fr-FR")).toBe("");
   const t = await translator("vaults", "ko");
   expect(t("title")).toBe("원격 vault");
   expect(t("passwordMinLength", { count: 3 })).toContain("3");
+  const ukT = await translator("vaults", "uk");
+  expect(ukT("title")).toBe("Віддалені сховища");
+  const ruT = await translator("vaults", "ru");
+  expect(ruT("title")).toBe("Удалённые хранилища");
 });
 it("honors explicit language, then the browser's supported preferences", () => {
   vi.spyOn(navigator, "languages", "get").mockReturnValue(["fr-FR", "zh-MO", "de"]);
   expect(getLocale("?lang=ja")).toBe("ja");
+  expect(getLocale("?lang=uk")).toBe("uk");
+  expect(getLocale("?lang=ru")).toBe("ru");
   expect(getLocale("?lang=unsupported")).toBe("zh-tw");
   expect(getLocale("")).toBe("zh-tw");
   expect(normalizeLocale("zh-Hans-HK")).toBe("zh-cn");
+});
+
+it("falls back to default English billing URLs for locales without localized billing pages", () => {
+  expect(localizedBillingUrl("https://synch.run/billing?organizationId=org-1", "ko")).toBe(
+    "https://synch.run/ko/billing?organizationId=org-1",
+  );
+  expect(localizedBillingUrl("https://synch.run/billing?organizationId=org-1", "uk")).toBe(
+    "https://synch.run/billing?organizationId=org-1",
+  );
+  expect(localizedBillingUrl("https://synch.run/billing?organizationId=org-1", "ru")).toBe(
+    "https://synch.run/billing?organizationId=org-1",
+  );
 });
 
 it("substitutes user-provided text literally", async () => {
@@ -69,7 +90,7 @@ it("substitutes user-provided text literally", async () => {
   expect(t("vaultActions", { name: "$& {name}" })).toContain("$& {name}");
 });
 
-it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw"] as const)(
+it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw", "uk", "ru"] as const)(
   "exposes scoped row and account menu labels preserving visible text in %s",
   async (locale) => {
     const orgT = await translator("organizations", locale);

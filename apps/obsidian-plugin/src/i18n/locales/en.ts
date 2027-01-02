@@ -479,5 +479,8 @@ export const en = {
     "error.vaultDisconnect": "Vault disconnect failed",
     "error.vaultPasswordChange": "Vault password update failed",
     "error.vaultRestore": "Vault restore failed",
+    "language.auto": "Follow Obsidian",
+    "language.desc": "Choose the display language for Synch on this device.",
+    "language.label": "Language",
     videos: "Videos",
 } as const;

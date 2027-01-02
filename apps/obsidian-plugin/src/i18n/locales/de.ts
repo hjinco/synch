@@ -485,5 +485,8 @@ export const de = {
     "conflict.diffNoChanges": "Die beiden Versionen sind identisch.",
     "conflict.dismiss": "Ausblenden",
     "conflict.dismissHint": "Entfernt diese Kopie aus der Liste, ohne eine Datei zu ändern.",
+    "language.auto": "Obsidian-Sprache verwenden",
+    "language.desc": "Wähle die Anzeigesprache für Synch auf diesem Gerät.",
+    "language.label": "Sprache",
     videos: "Videos",
 };

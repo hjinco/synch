@@ -52,6 +52,8 @@ describe("API page translation catalogs", () => {
       "de.json",
       "ja.json",
       "ko.json",
+      "ru.json",
+      "uk.json",
       "zh-cn.json",
       "zh-tw.json",
     ]);

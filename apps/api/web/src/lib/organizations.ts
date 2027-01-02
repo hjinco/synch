@@ -58,9 +58,11 @@ export function organizationVaultsPath(id: string) {
   return `/o/${encodeURIComponent(id)}/vaults`;
 }
 
+const BILLING_WEB_LOCALES = new Set(["ko", "ja", "zh-cn", "zh-tw", "de"]);
+
 export function localizedBillingUrl(billingUrl: string, locale: string) {
   const url = new URL(billingUrl);
-  if (locale !== "en") url.pathname = `/${locale}/billing`;
+  if (BILLING_WEB_LOCALES.has(locale)) url.pathname = `/${locale}/billing`;
   return url.toString();
 }
 

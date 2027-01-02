@@ -3,7 +3,7 @@ import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { TFile, TFolder, type App, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
-import { t } from "../../i18n";
+import { setSynchLanguagePreference, t } from "../../i18n";
 import SynchPlugin from "../../main";
 import {
   buttonTexts,
@@ -25,6 +25,7 @@ import {
 import { VersionPreviewModal } from "./version-preview-modal";
 
 afterEach(() => {
+  setSynchLanguagePreference("auto");
   vi.restoreAllMocks();
 });
 
@@ -140,7 +141,13 @@ describe("SynchVersionHistoryController", () => {
     controller.updateStoreAvailability("ready");
     await refresh.mock.results[0].value;
     expect(getCreatedElementTexts()).toContain(t("loadMore"));
-    await controller.listActiveFileVersions(cursor, 25);
+    findCreatedElement(el => el.tag === "button" && el.text === t("loadMore"))!.click();
+    await vi.waitFor(() => expect(getCreatedElements().filter(el => el.text === t("preview"))).toHaveLength(2));
+    setSynchLanguagePreference("uk");
+    controller.refreshLanguage();
+    const translated = getCreatedElements();
+    expect(translated.filter(el => el.text === t("preview"))).toHaveLength(2);
+    expect(translated.some(el => el.text === t("loadMore"))).toBe(false);
     controller.updateStoreAvailability("unavailable");
     controller.updateStoreAvailability("ready");
 

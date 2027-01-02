@@ -14,6 +14,7 @@ import { captureTrace } from "@synch/sync-runtime/trace";
 
 import { ObsidianAuthSessionTokenStore } from "../adapters/auth-session-storage";
 import { SynchPluginDataStore } from "../adapters/plugin-data";
+import { setSynchLanguagePreference } from "../i18n";
 import { SynchSettingsStore } from "../settings/store";
 import { SynchPluginUpdateService } from "./update-service";
 import { recoverReplacements } from "../adapters/replacements";
@@ -203,6 +204,7 @@ export class ObsidianSyncApplication {
     } catch (error) {
       this.deps.notifyError(error, "error.pluginSettingsInitialization");
     }
+    setSynchLanguagePreference(this.settings.getSnapshot().language);
     await this.updates.restoreServerNotice();
     const connection = await this.sync.readStoredConnection();
     this.sessionStore.setStoredRemoteVaultId(connection?.remoteVaultId ?? null);
@@ -269,6 +271,7 @@ export class ObsidianSyncApplication {
 
   stop(): Promise<void> {
     this.lifetime.abort();
+    setSynchLanguagePreference("auto");
     this.deps.onStop();
     this.updates.resetServerCompatibility();
     this.sync.suspendVaultEvents();

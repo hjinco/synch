@@ -8,6 +8,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import type { PluginDataStoreLike } from "../adapters/plugin-data";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
+import { normalizeSynchLanguagePreference, type SynchLanguagePreference } from "../i18n";
 import {
   DEFAULT_SYNCH_PLUGIN_SETTINGS,
   normalizeSynchPluginSettings,
@@ -105,5 +106,9 @@ export class SynchSettingsStore {
 
   updateSyncIntervalMs(value: number): Promise<boolean> {
     return this.update("syncIntervalMs", () => normalizeSyncIntervalMs(value));
+  }
+
+  updateLanguage(value: SynchLanguagePreference): Promise<boolean> {
+    return this.update("language", () => normalizeSynchLanguagePreference(value));
   }
 }

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { Command } from "obsidian";
 
-import { t } from "../i18n";
+import { setSynchLanguagePreference, t } from "../i18n";
 import {
   createMockPlugin,
   findLatestButton,
@@ -184,4 +184,33 @@ describe("registerSynchCommands", () => {
     expect(controller.openSyncLogs).toHaveBeenCalledTimes(1);
     expect(controller.openDeletedFiles).toHaveBeenCalledTimes(1);
   });
+});
+
+it("relabels existing commands without replacing callbacks or losing the Obsidian prefix", () => {
+  const plugin = createMockPlugin();
+  const commands = new Map<string, Command>();
+  Object.assign(plugin, {
+    addCommand(command: Command) {
+      const registered = { ...command, name: "Synchrun: " + command.name };
+      commands.set(command.id, registered);
+      return registered;
+    },
+  });
+  const controller = createCommandController();
+  try {
+    setSynchLanguagePreference("en");
+    const refresh = registerSynchCommands(plugin, controller);
+    const refreshAccount = registerSynchAccountCommands(plugin, controller);
+    const callback = commands.get("sync-now")?.callback;
+    for (const locale of ["uk", "ru", "auto"] as const) {
+      setSynchLanguagePreference(locale);
+      refresh();
+      refreshAccount();
+      expect(commands.get("sync-now")?.name).toBe("Synchrun: " + t("sync.now"));
+      expect(commands.get("sync-now")?.callback).toBe(callback);
+      expect(commands.get("disconnect-vault")?.name).toBe("Synchrun: " + t("vault.disconnect"));
+    }
+  } finally {
+    setSynchLanguagePreference("auto");
+  }
 });

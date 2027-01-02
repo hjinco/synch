@@ -398,7 +398,7 @@ describe("opt-in sync traces", () => {
     }
   });
 
-  it.each(["en", "ko-KR", "de-DE", "ja-JP", "zh-CN", "zh-TW"])("keeps event names and outcomes in English for %s", language => {
+  it.each(["en", "ko-KR", "de-DE", "ja-JP", "zh-CN", "zh-TW", "uk-UA", "ru-RU"])("keeps event names and outcomes in English for %s", language => {
     const previous = getLanguage();
     try {
       setLanguage(language);

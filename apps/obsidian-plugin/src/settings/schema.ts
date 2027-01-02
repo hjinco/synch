@@ -9,6 +9,7 @@ import {
   type VaultConfigSyncRules,
 } from "@synch/sync-runtime/rules";
 import { getDefaultApiBaseUrl, normalizeApiBaseUrl } from "../config";
+import { normalizeSynchLanguagePreference, type SynchLanguagePreference } from "../i18n";
 
 export const SYNCH_SETTINGS_KEY = "settings";
 const REALTIME_SYNC_INTERVAL_MS = 0;
@@ -31,6 +32,7 @@ export interface SynchPluginSettings {
   syncEnabled: boolean;
   syncIntervalMs: number;
   conflictPolicy: SyncConflictPolicy;
+  language: SynchLanguagePreference;
 }
 
 export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
@@ -40,6 +42,7 @@ export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
   syncEnabled: true,
   syncIntervalMs: REALTIME_SYNC_INTERVAL_MS,
   conflictPolicy: "conflict-copy",
+  language: "auto",
 };
 
 export function normalizeSynchPluginSettings(
@@ -58,6 +61,7 @@ export function normalizeSynchPluginSettings(
     syncEnabled: typeof record.syncEnabled === "boolean" ? record.syncEnabled : true,
     syncIntervalMs: normalizeSyncIntervalMs(record.syncIntervalMs),
     conflictPolicy: normalizeSyncConflictPolicy(record.conflictPolicy),
+    language: normalizeSynchLanguagePreference(record.language),
   };
 }
 

@@ -1,6 +1,7 @@
 import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import type { AuthReadiness } from "@synch/sync-client/auth";
+import type { SynchLanguagePreference } from "../../i18n";
 import type {
   SynchDeletedFileCursor,
   SynchDeletedFilesPage,
@@ -47,6 +48,8 @@ export interface SynchSettingsController {
   setConflictPolicy(value: SyncConflictPolicy): Promise<void>;
   getSyncIntervalMs(): number;
   setSyncIntervalMs(value: number): Promise<void>;
+  getLanguage(): SynchLanguagePreference;
+  setLanguage(value: SynchLanguagePreference): Promise<void>;
   syncNow(): Promise<void>;
   getStorageStatus(): SynchStorageStatus | null;
   getStorageDisplayState(): SynchStorageDisplayState;

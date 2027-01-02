@@ -68,6 +68,7 @@ describe("SynchSettingTab remote vault settings", () => {
       t("authentication"),
       t("diagnostics.groupHeading"),
       t("diagnostics.record"),
+      t("language.label"),
     ]);
     expect(buttonTexts()).toEqual([
       t("vault.create"),

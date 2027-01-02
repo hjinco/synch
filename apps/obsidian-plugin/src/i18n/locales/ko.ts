@@ -478,5 +478,8 @@ export const ko = {
     "error.vaultDisconnect": "Vault 연결 해제 실패",
     "error.vaultPasswordChange": "Vault 비밀번호 업데이트 실패",
     "error.vaultRestore": "Vault 복원 실패",
+    "language.auto": "Obsidian 언어 따르기",
+    "language.desc": "이 기기에서 Synch에 표시할 언어를 선택하세요.",
+    "language.label": "언어",
     videos: "동영상",
 };

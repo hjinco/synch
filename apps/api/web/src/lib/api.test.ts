@@ -10,7 +10,7 @@ const DOCUMENTED_CODES = [
   "cursor_ahead_of_server",
 ] as const;
 
-const LOCALES = ["en", "ko", "ja", "de", "zh-tw", "zh-cn"] as const;
+const LOCALES = ["en", "ko", "ja", "de", "zh-tw", "zh-cn", "uk", "ru"] as const;
 
 describe("web api error catalog", () => {
   it("extracts specific code ahead of generic error in responseError", () => {
@@ -50,7 +50,7 @@ describe("web api error catalog", () => {
   it("returns distinct localized messages for non-English locales", () => {
     const err = new ApiError("raw", 503, "sync_paused");
     const en = errorMessage(err, "fallback", "en");
-    for (const locale of ["ko", "ja", "de", "zh-tw", "zh-cn"] as const) {
+    for (const locale of ["ko", "ja", "de", "zh-tw", "zh-cn", "uk", "ru"] as const) {
       expect(errorMessage(err, "fallback", locale)).not.toBe(en);
     }
   });
