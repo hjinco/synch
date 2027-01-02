@@ -110,7 +110,10 @@ export class Timeline {
       return false;
     }
     this.ends.set(session, { last, closed });
-    if (this.ends.size > MAX_ROWS) this.ends.delete(this.ends.keys().next().value!);
+    if (this.ends.size > MAX_ROWS) {
+      const oldest = this.ends.keys().next();
+      if (!oldest.done) this.ends.delete(oldest.value);
+    }
     if (this.rows.length + next.length > MAX_ROWS) this.partial = true;
     this.rows = this.rows.concat(next).slice(-MAX_ROWS);
     return true;

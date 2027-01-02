@@ -430,6 +430,17 @@ describe("opt-in sync traces", () => {
     expect(history.partial).toBe(true);
   });
 
+  it("forgets the oldest session only after exceeding the timeline limit", () => {
+    const history = new Timeline();
+    const rows = [{ sequence: "1", event: "stop" }];
+    for (let i = 0; i < 512; i++) history.append(String(i), rows);
+    expect(history.through("0")).toBe(1n);
+    history.append("512", rows);
+    expect(history.through("0")).toBe(0n);
+    expect(history.through("1")).toBe(1n);
+    expect(history.through("512")).toBe(1n);
+  });
+
   it("reports retained ranges, evictions and gaps without duplicating an open session's live tail", () => {
     const history = new Timeline();
     const evidence = { host: { evidence: { file: 4, path: 2, detail: { push: { response: "unobserved" } } } } };
