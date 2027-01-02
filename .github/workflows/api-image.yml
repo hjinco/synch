@@ -2,10 +2,6 @@ name: Publish API image
 
 on:
   workflow_call:
-    inputs:
-      revision:
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -27,14 +23,13 @@ jobs:
       attestations: write
 
     env:
-      IMAGE_REVISION: ${{ inputs.revision }}
+      IMAGE_REVISION: ${{ github.sha }}
       IMAGE: ghcr.io/hjinco/synch-api
 
     steps:
       - uses: actions/checkout@v6
-        id: checkout
         with:
-          ref: ${{ inputs.revision }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
@@ -66,10 +61,10 @@ jobs:
           # A failed attestation must leave no reusable commit tag.
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           annotations: |
-            index:org.opencontainers.image.revision=${{ inputs.revision }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/hjinco/synch
-            org.opencontainers.image.revision=${{ inputs.revision }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.description=Self-hosted Synch API
           cache-from: |
             type=gha,scope=api-image
@@ -88,39 +83,6 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
-          # The dispatch SHA identifies the workflow, not the release checkout.
-          predicate-type: https://slsa.dev/provenance/v1
-          predicate: |
-            {
-              "buildDefinition": {
-                "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                "externalParameters": {
-                  "workflow": {
-                    "repository": "https://github.com/hjinco/synch",
-                    "path": ".github/workflows/api-deploy.yml",
-                    "ref": "refs/heads/main"
-                  }
-                },
-                "internalParameters": {
-                  "github": {
-                    "event_name": "${{ github.event_name }}",
-                    "repository_id": "${{ github.repository_id }}",
-                    "repository_owner_id": "${{ github.repository_owner_id }}",
-                    "runner_environment": "${{ runner.environment }}"
-                  }
-                },
-                "resolvedDependencies": [
-                  {
-                    "uri": "git+https://github.com/hjinco/synch@refs/heads/main",
-                    "digest": { "gitCommit": "${{ steps.checkout.outputs.commit }}" }
-                  }
-                ]
-              },
-              "runDetails": {
-                "builder": { "id": "https://github.com/hjinco/synch/.github/workflows/api-image.yml@refs/heads/main" },
-                "metadata": { "invocationId": "https://github.com/hjinco/synch/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}" }
-              }
-            }
 
       - name: Publish version tags and advance Docker latest and Cloudflare api-latest
         run: bun --no-env-file .github/scripts/promote-api-image-release.mjs publish

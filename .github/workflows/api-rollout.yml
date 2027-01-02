@@ -1,0 +1,168 @@
+name: API rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Expected deployment commit from Deploy API
+        type: string
+        required: true
+      migration_timing:
+        description: When to apply D1 migrations relative to Worker deployment.
+        type: choice
+        required: true
+        default: before
+        options: [before, after]
+      skip_sync_e2e:
+        description: Skip sync integration and CLI E2E checks before deployment.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Verify dispatch revision before deployment
+        env:
+          EXPECTED: ${{ inputs.revision }}
+        run: |
+          if [[ "$GITHUB_SHA" != "$EXPECTED" ]]; then
+            echo "::error::Ref moved before rollout. Start Deploy API again."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/api/metadata.json
+          sparse-checkout-cone-mode: false
+      - name: Require a versioned release on main
+        if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
+        run: |
+          version=$(jq -er .version apps/api/metadata.json)
+          if [[ "$(git log -1 --format=%s)" != "release(api): $version" ]]; then
+            echo "::error::Start Deploy API to prepare a release commit."
+            exit 1
+          fi
+
+  api:
+    needs: release
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/api-ci.yml
+    with:
+      ref: ${{ github.sha }}
+
+  bindings:
+    needs: release
+    if: ${{ !inputs.skip_sync_e2e && needs.release.outputs.publish == 'true' }}
+    uses: ./.github/workflows/sync-bindings.yml
+    with:
+      ref: ${{ github.sha }}
+
+  wasm:
+    needs: [release, bindings]
+    if: >-
+      !cancelled() && !inputs.skip_sync_e2e && needs.release.result == 'success' &&
+      (needs.release.outputs.publish != 'true' || needs.bindings.result == 'success')
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      ref: ${{ github.sha }}
+      shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
+      runners: '[{"variant":"wasm"}]'
+
+  adaptive:
+    needs: release
+    if: ${{ !inputs.skip_sync_e2e }}
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      ref: ${{ github.sha }}
+      runners: '[{"variant":"adaptive"}]'
+
+  docker-upgrade:
+    needs: release
+    if: needs.release.outputs.publish == 'true'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/sync-docker-upgrade.yml
+    with:
+      ref: ${{ github.sha }}
+      typecheck: ${{ inputs.skip_sync_e2e }}
+      shared: ${{ !inputs.skip_sync_e2e && needs.release.outputs.attempt == github.run_attempt }}
+
+  deploy:
+    needs: [release, api, wasm, adaptive, docker-upgrade]
+    if: |
+      !cancelled() && needs.release.result == 'success' && needs.api.result == 'success' &&
+      needs.wasm.result == (inputs.skip_sync_e2e && 'skipped' || 'success') &&
+      needs.adaptive.result == (inputs.skip_sync_e2e && 'skipped' || 'success') &&
+      needs.docker-upgrade.result == (needs.release.outputs.publish == 'true' && 'success' || 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: api
+      - run: pnpm install --frozen-lockfile --filter @synch/api...
+
+      - name: Validate deployment configuration
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || {
+            echo "Set CLOUDFLARE_API_TOKEN before deploying."
+            exit 1
+          }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || {
+            echo "Set CLOUDFLARE_ACCOUNT_ID before deploying."
+            exit 1
+          }
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy managed API
+        shell: bash
+        env:
+          MIGRATION_TIMING: ${{ inputs.migration_timing }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          case "$MIGRATION_TIMING" in
+            before)
+              pnpm -C apps/api db:migrate:cloudflare:managed
+              pnpm -C apps/api deploy:cloudflare:managed
+              ;;
+            after)
+              pnpm -C apps/api deploy:cloudflare:managed
+              pnpm -C apps/api db:migrate:cloudflare:managed
+              ;;
+            *) echo "Invalid migration timing" >&2; exit 1 ;;
+          esac
+
+  publish-image:
+    needs: [release, deploy, docker-upgrade]
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      needs.deploy.result == 'success' && needs.docker-upgrade.result == 'success'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/api-image.yml

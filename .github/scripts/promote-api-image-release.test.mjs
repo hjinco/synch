@@ -40,7 +40,10 @@ function fixture({ rejectBranch = false } = {}) {
 				"--source-ref", "refs/heads/main", "--deny-self-hosted-runners", "--format", "json",
 			]);
 			if (!registry.source) return { status: 1, stderr: "no attestations" };
-			const predicate = JSON.parse(attestation.predicate.replace("${{ steps.checkout.outputs.commit }}", registry.source));
+			const predicate = { buildDefinition: { resolvedDependencies: [{
+				uri: "git+https://github.com/hjinco/synch@refs/heads/main",
+				digest: { gitCommit: registry.source },
+			}] } };
 			return { status: 0, stdout: JSON.stringify([{ verificationResult: { statement: { predicate } } }]) };
 		}
 		assert.equal(name, "docker");
@@ -130,15 +133,36 @@ test("an older retry cannot publish a stale Cloudflare branch", () => {
 	assert.equal(git("branch", "--list", "api-latest"), "");
 });
 
-test("image provenance includes GitHub build context and the checked-out release commit", () => {
-	const { buildDefinition } = JSON.parse(attestation.predicate);
-	assert.deepEqual(buildDefinition.internalParameters.github, {
-		event_name: "${{ github.event_name }}",
-		repository_id: "${{ github.repository_id }}",
-		repository_owner_id: "${{ github.repository_owner_id }}",
-		runner_environment: "${{ runner.environment }}",
+test("Deploy API dispatches a separate rollout with the release and deployment options", () => {
+	const deploy = Bun.YAML.parse(readFileSync(new URL("../workflows/api-deploy.yml", import.meta.url), "utf8"));
+	const dispatch = deploy.jobs.release.steps.at(-1);
+	assert.equal(dispatch.env.REVISION, "${{ steps.commit.outputs.revision || github.sha }}");
+	const result = spawnSync("bash", ["-ec", 'gh() { printf "%s\\n" "$@"; }\n' + dispatch.run], {
+		encoding: "utf8",
+		env: {
+			GITHUB_REPOSITORY: "hjinco/synch", GITHUB_REF_NAME: "main", GITHUB_STEP_SUMMARY: "/dev/null",
+			REVISION: "release", MIGRATION_TIMING: "after", SKIP_SYNC_E2E: "false",
+		},
 	});
-	assert.equal(buildDefinition.resolvedDependencies[0].digest.gitCommit, "${{ steps.checkout.outputs.commit }}");
+	assert.equal(result.status, 0, result.stderr);
+	for (const arg of ["api-rollout.yml/dispatches", "ref=main", "inputs[revision]=release",
+		"inputs[migration_timing]=after", "inputs[skip_sync_e2e]=false"]) {
+		assert.ok(result.stdout.includes(arg), arg);
+	}
+});
+
+test("rollout rejects a moved ref and uses the dispatch SHA for native provenance", () => {
+	const rollout = Bun.YAML.parse(readFileSync(new URL("../workflows/api-rollout.yml", import.meta.url), "utf8"));
+	const guard = rollout.jobs.release.steps[0];
+	assert.equal(guard.env.EXPECTED, "${{ inputs.revision }}");
+	const check = (EXPECTED) => spawnSync("bash", ["-ec", guard.run], { env: { GITHUB_SHA: "release", EXPECTED } }).status;
+	assert.equal(check("release"), 0);
+	assert.equal(check("later"), 1);
+	assert.equal(rollout.jobs["publish-image"].uses, "./.github/workflows/api-image.yml");
+	assert.equal(workflow.jobs.publish.env.IMAGE_REVISION, "${{ github.sha }}");
+	assert.equal(steps[0].with.ref, "${{ github.sha }}");
+	assert.equal(attestation["predicate-type"], undefined);
+	assert.equal(attestation.predicate, undefined);
 });
 
 test("only verified builds get a reusable commit tag", () => {
@@ -146,7 +170,6 @@ test("only verified builds get a reusable commit tag", () => {
 	const version = "2026.12.13";
 	const commit = `${image}:sha-${revision}`;
 	assert.match(steps.find(step => step.id === "build").with.outputs, /push-by-digest=true/);
-	assert.equal(attestation["predicate-type"], "https://slsa.dev/provenance/v1");
 	registry.source = null;
 	assert.throws(() => release.publish(version, digest), /no attestations/);
 	assert.equal(release.prepare(version).digest, null);

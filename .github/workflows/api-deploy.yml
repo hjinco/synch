@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-api
+  group: prepare-api-deployment
   cancel-in-progress: false
 
 jobs:
@@ -26,10 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      revision: ${{ steps.commit.outputs.revision || github.sha }}
-      publish: ${{ steps.commit.outcome == 'success' }}
-      attempt: ${{ github.run_attempt }}
+      actions: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,116 +37,16 @@ jobs:
       - id: commit
         if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
         run: bun --no-env-file .github/scripts/promote-api-image-commit.mjs
-
-  api:
-    needs: release
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/api-ci.yml
-    with:
-      ref: ${{ needs.release.outputs.revision }}
-
-  bindings:
-    needs: release
-    if: ${{ !inputs.skip_sync_e2e && needs.release.outputs.publish == 'true' }}
-    uses: ./.github/workflows/sync-bindings.yml
-    with:
-      ref: ${{ needs.release.outputs.revision }}
-
-  wasm:
-    needs: [release, bindings]
-    if: >-
-      !cancelled() && !inputs.skip_sync_e2e && needs.release.result == 'success' &&
-      (needs.release.outputs.publish != 'true' || needs.bindings.result == 'success')
-    uses: ./.github/workflows/sync-tests.yml
-    with:
-      ref: ${{ needs.release.outputs.revision }}
-      shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
-      runners: '[{"variant":"wasm"}]'
-
-  adaptive:
-    needs: release
-    if: ${{ !inputs.skip_sync_e2e }}
-    uses: ./.github/workflows/sync-tests.yml
-    with:
-      ref: ${{ needs.release.outputs.revision }}
-      runners: '[{"variant":"adaptive"}]'
-
-  docker-upgrade:
-    needs: release
-    if: needs.release.outputs.publish == 'true'
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/sync-docker-upgrade.yml
-    with:
-      ref: ${{ needs.release.outputs.revision }}
-      typecheck: ${{ inputs.skip_sync_e2e }}
-      shared: ${{ !inputs.skip_sync_e2e && needs.release.outputs.attempt == github.run_attempt }}
-
-  deploy:
-    needs: [release, api, wasm, adaptive, docker-upgrade]
-    if: |
-      !cancelled() && needs.release.result == 'success' && needs.api.result == 'success' &&
-      needs.wasm.result == (inputs.skip_sync_e2e && 'skipped' || 'success') &&
-      needs.adaptive.result == (inputs.skip_sync_e2e && 'skipped' || 'success') &&
-      needs.docker-upgrade.result == (needs.release.outputs.publish == 'true' && 'success' || 'skipped')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.release.outputs.revision }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-js
-        with:
-          cache-scope: api
-      - run: pnpm install --frozen-lockfile --filter @synch/api...
-
-      - name: Validate deployment configuration
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || {
-            echo "Set CLOUDFLARE_API_TOKEN before deploying."
-            exit 1
-          }
-          test -n "$CLOUDFLARE_ACCOUNT_ID" || {
-            echo "Set CLOUDFLARE_ACCOUNT_ID before deploying."
-            exit 1
-          }
+      # A reusable workflow would inherit the pre-release SHA in its OIDC claims.
+      - name: Start checks and deployment at the release commit
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Deploy managed API
-        shell: bash
-        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.commit.outputs.revision || github.sha }}
           MIGRATION_TIMING: ${{ inputs.migration_timing }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SKIP_SYNC_E2E: ${{ inputs.skip_sync_e2e }}
         run: |
-          case "$MIGRATION_TIMING" in
-            before)
-              pnpm -C apps/api db:migrate:cloudflare:managed
-              pnpm -C apps/api deploy:cloudflare:managed
-              ;;
-            after)
-              pnpm -C apps/api deploy:cloudflare:managed
-              pnpm -C apps/api db:migrate:cloudflare:managed
-              ;;
-            *) echo "Invalid migration timing" >&2; exit 1 ;;
-          esac
-
-  publish-image:
-    needs: [release, deploy, docker-upgrade]
-    if: >-
-      !cancelled() && needs.release.result == 'success' &&
-      needs.deploy.result == 'success' && needs.docker-upgrade.result == 'success'
-    with:
-      revision: ${{ needs.release.outputs.revision }}
-    permissions:
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/api-image.yml
+          url=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/api-rollout.yml/dispatches" \
+            -H "X-GitHub-Api-Version: 2026-03-10" -f ref="$GITHUB_REF_NAME" \
+            -f "inputs[revision]=$REVISION" -f "inputs[migration_timing]=$MIGRATION_TIMING" \
+            -f "inputs[skip_sync_e2e]=$SKIP_SYNC_E2E" --jq .html_url)
+          echo "Follow checks, deployment and image publication for $REVISION at $url" | tee -a "$GITHUB_STEP_SUMMARY"

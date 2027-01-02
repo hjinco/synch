@@ -358,7 +358,7 @@
     },
     "//#ci:bun": {
       "dependsOn": ["@synch/api#build:bun"],
-      "inputs": [".github/workflows/api-image.yml"]
+      "inputs": [".github/workflows/api-deploy.yml", ".github/workflows/api-rollout.yml", ".github/workflows/api-image.yml"]
     },
     "//#ci:community": {
       "dependsOn": ["@synch/api#community", "@synch/api#public"],
