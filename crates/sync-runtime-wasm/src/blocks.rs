@@ -177,7 +177,14 @@ fn transfer_error(error: &JsValue, status: f64, code: &str) -> bool {
 }
 
 thread_local! {
+    // Keep the error's identity across JS promises without retaining it or
+    // interpreting messages from the vault adapter or server.
+    static INVALIDATED: js_sys::WeakSet<JsValue> = js_sys::WeakSet::new_typed();
     static BUFFER_UNAVAILABLE: JsValue = invalid("Download buffer unavailable");
+}
+
+pub(crate) fn invalidated(error: &JsValue) -> bool {
+    INVALIDATED.with(|errors| errors.has(error))
 }
 
 // JS allocation can fail even for a valid, fully reserved typed-array length.
@@ -205,6 +212,14 @@ impl blocks::Platform for Direct {
     type Crypto = CryptoHost;
     fn invalid(message: &str) -> JsValue {
         invalid(message)
+    }
+    fn invalidated(change: blocks::TransferChange) -> JsValue {
+        let error = invalid(change.message());
+        INVALIDATED.with(|errors| errors.add(&error));
+        error
+    }
+    fn is_invalidated(error: &JsValue) -> bool {
+        invalidated(error)
     }
     fn uuid(&self) -> Result<Id> {
         self.primitives().uuid()?.parse().map_err(invalid)

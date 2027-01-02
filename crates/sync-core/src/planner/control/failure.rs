@@ -17,6 +17,8 @@ pub enum Kind {
     Connection,
     /// Device file rules changed during sync. A later run picks them up.
     Rules,
+    /// A newer file or owner invalidated an in-flight transfer.
+    TransferChanged,
     /// Local path owners that must publish their edits before recovery can proceed.
     Dependencies(Vec<String>),
 }
@@ -57,7 +59,7 @@ pub fn terminal(kind: Option<&Kind>) -> Option<Stop> {
         Kind::Unavailable => Some(Stop::Unavailable),
         Kind::CommitRejected => Some(Stop::CommitRejected),
         Kind::Paused => Some(Stop::Paused),
-        Kind::Connection | Kind::Rules | Kind::Dependencies(_) => None,
+        Kind::Connection | Kind::Rules | Kind::TransferChanged | Kind::Dependencies(_) => None,
     }
 }
 
@@ -91,11 +93,17 @@ pub enum SyncFailure {
     },
 }
 
-pub fn sync_failure(kind: Option<Kind>) -> SyncFailure {
+pub fn sync_failure(kind: Option<Kind>, previous_changes: u8) -> SyncFailure {
     if let Some(stop) = terminal(kind.as_ref()) {
         return SyncFailure::Stop(stop);
     }
-    let surface = !matches!(kind, Some(Kind::Connection | Kind::Rules));
+    // Let normal saves settle. If a drain still cannot finish after three
+    // consecutive invalidations, report the underlying change while continuing to retry.
+    let surface = match kind {
+        Some(Kind::Connection | Kind::Rules) => false,
+        Some(Kind::TransferChanged) => previous_changes >= 3,
+        _ => true,
+    };
     let priority = match kind {
         Some(Kind::Dependencies(ids)) => Some(ids),
         _ => None,

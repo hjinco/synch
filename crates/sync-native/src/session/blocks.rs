@@ -55,6 +55,12 @@ impl blocks::Platform for Direct {
     fn invalid(message: &str) -> Error {
         invalid(message)
     }
+    fn invalidated(change: blocks::TransferChange) -> Error {
+        Error::TransferChanged(change)
+    }
+    fn is_invalidated(error: &Error) -> bool {
+        matches!(error, Error::TransferChanged(_))
+    }
     fn uuid(&self) -> Result<Id> {
         Id::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(invalid)
     }

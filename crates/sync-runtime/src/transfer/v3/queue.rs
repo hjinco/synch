@@ -173,6 +173,8 @@ enum Window<'a, J, T> {
         waiting: &'a mut VecDeque<J>,
         slot: Slot,
     },
+    // Inspect failures from already admitted workers without advancing progress.
+    Joining(T),
     Finished(T, &'a mut bool),
     // No immediately ready completion remains. Flush any follow-up reads
     // before waiting for a slower peer or giving up the window's claims.

@@ -142,7 +142,7 @@ mod tests {
             assert_eq!(facts.clone().classify(), None);
             facts.realtime = true;
             assert_eq!(
-                sync_failure(facts.classify()),
+                sync_failure(facts.classify(), 0),
                 SyncFailure::Stop(Stop::CommitRejected)
             );
         }
@@ -168,7 +168,7 @@ mod tests {
             dependencies: Some(vec!["owner".into(), "next".into()]),
             ..Default::default()
         };
-        let SyncFailure::Retry { priority, surface } = sync_failure(facts.clone().classify())
+        let SyncFailure::Retry { priority, surface } = sync_failure(facts.clone().classify(), 0)
         else {
             panic!("expected retry")
         };
@@ -176,12 +176,12 @@ mod tests {
         assert_eq!(priority.unwrap(), ["owner", "next"]);
         facts.code = Some("sync_paused".into());
         assert!(matches!(
-            sync_failure(facts.classify()),
+            sync_failure(facts.classify(), 0),
             SyncFailure::Stop(Stop::Paused)
         ));
         for kind in [Kind::Connection, Kind::Rules] {
             assert!(matches!(
-                sync_failure(Some(kind)),
+                sync_failure(Some(kind), 0),
                 SyncFailure::Retry {
                     priority: None,
                     surface: false
@@ -189,7 +189,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            sync_failure(None),
+            sync_failure(None, 0),
             SyncFailure::Retry {
                 priority: None,
                 surface: true

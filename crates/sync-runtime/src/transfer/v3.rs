@@ -97,8 +97,11 @@ impl<T> Comparison<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferChange {
     UploadSource,
+    ReusedBlock,
     UploadEdit,
     UploadPlan,
+    ReplacementPlan,
+    ReplacementPull,
     LocalMetadata,
     RenameSource,
     PathOwner,
@@ -111,8 +114,11 @@ impl TransferChange {
     pub fn message(self) -> &'static str {
         match self {
             Self::UploadSource => sync_content::crypto::UPLOAD_SOURCE_CHANGED,
+            Self::ReusedBlock => "Reused block changed during upload",
             Self::UploadEdit => "Upload edit changed",
             Self::UploadPlan => "Upload edit changed before planning",
+            Self::ReplacementPlan => "Replacement changed before planning",
+            Self::ReplacementPull => "Replacement changed before pull",
             Self::LocalMetadata => "Local metadata edit changed",
             Self::RenameSource => "Rename source reappeared",
             Self::PathOwner => "Block path ownership changed",

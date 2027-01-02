@@ -158,6 +158,8 @@ pub enum Failure {
     Rules,
     Dependencies(usize),
     CommitRejected,
+    // Append new cases so existing postcard recordings retain their tags.
+    TransferChanged { previous: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

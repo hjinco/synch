@@ -231,7 +231,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         };
         let signal = batch.saves.map(|s| s.borrow_mut().watch_saves());
-        self.run_window(
+        let window = self.run_window(
             BatchDirection::Put,
             &stop,
             signal.as_deref(),
@@ -240,22 +240,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             async |event| {
                 self.check()?;
                 // Re-read after progress and before promoting any late save.
-                if push::recheck(
-                    batch.published.len(),
-                    matches!(event, Window::Flush),
-                    self.schedule.is_some_and(|s| s.borrow().has_saves()),
-                ) && self
-                    .recheck_publications(
-                        &mut batch.published,
-                        &mut owner.pending.skip,
-                        &mut batch.paths,
-                        batch.saves.is_some(),
+                if !matches!(event, Window::Joining(_))
+                    && push::recheck(
+                        batch.published.len(),
+                        matches!(event, Window::Flush),
+                        self.schedule.is_some_and(|s| s.borrow().has_saves()),
                     )
-                    .await?
+                    && self
+                        .recheck_publications(
+                            &mut batch.published,
+                            &mut owner.pending.skip,
+                            &mut batch.paths,
+                            batch.saves.is_some(),
+                        )
+                        .await?
                 {
                     owner.run.resume();
                 }
                 let halt = match event {
+                    Window::Joining(item) => {
+                        if matches!(item.result, Some(Err(_))) {
+                            self.publication_event(&mut owner.waiting, &item.pending, item.result)?;
+                        }
+                        false
+                    }
                     Window::Flush => false,
                     Window::Admitting { waiting, slot } => {
                         self.admit_publication(owner, &mut batch, waiting, slot, should_yield)
@@ -272,9 +280,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
                 Ok(())
             },
-        )
-        .await?;
-        Ok(stop.get())
+        );
+        match window.await {
+            Err(error) if H::is_invalidated(&error) && self.blocks.quota_exceeded() => {
+                owner.run.quota();
+                Ok(true)
+            }
+            result => result.map(|()| stop.get()),
+        }
     }
 
     async fn admit_publication(

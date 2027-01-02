@@ -106,11 +106,12 @@ impl Control {
         &mut self,
         delivery: Option<Delivery>,
         kind: Option<Kind>,
+        previous_changes: u8,
     ) -> Option<SyncFailure> {
         if !self.active() || self.issued != delivery {
             return None;
         }
-        let decision = sync_failure(kind);
+        let decision = sync_failure(kind, previous_changes);
         if let SyncFailure::Retry { priority, .. } = &decision {
             self.requeue(priority.clone());
         }

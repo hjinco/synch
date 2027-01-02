@@ -96,6 +96,7 @@ impl SaveSignal {
 /// One per runtime. Notifications arriving during I/O stay pending for the next batch.
 pub(crate) struct Schedule {
     engine: Engine,
+    consecutive_changes: u8,
     save_signal: Weak<SaveSignal>,
     push_admission: Weak<Admission>,
 }
@@ -104,6 +105,7 @@ impl Default for Schedule {
     fn default() -> Self {
         Self {
             engine: Engine::default(),
+            consecutive_changes: 0,
             save_signal: Weak::new(),
             push_admission: Weak::new(),
         }

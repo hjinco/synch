@@ -1,6 +1,7 @@
 use std::fmt;
 use sync_protocol::realtime::Fault;
 use sync_runtime::driver::errors::{ErrorFacts, Kind};
+use sync_runtime::transfer::v3::TransferChange;
 use sync_vault_store::Invalid;
 
 pub(crate) const SERVER_GUIDE: &str =
@@ -9,6 +10,7 @@ pub(crate) const SERVER_GUIDE: &str =
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     Local(String),
+    TransferChanged(TransferChange),
     Connection(String),
     SelfHostedUpdateRequired,
     Remote {
@@ -29,6 +31,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub fn kind(&self) -> Option<Kind> {
         match self {
+            Self::TransferChanged(_) => Some(Kind::TransferChanged),
             Self::Connection(_) => Some(Kind::Connection),
             Self::SelfHostedUpdateRequired => Some(Kind::UpdateRequired),
             Self::Unavailable(_) => Some(Kind::Unavailable),
@@ -69,6 +72,7 @@ impl fmt::Display for Error {
                 f.write_str("Sync is unavailable. Try again later. Local edits are preserved.")
             }
             Self::Remote { message, code, .. } => write!(f, "{code}: {message}"),
+            Self::TransferChanged(change) => f.write_str(change.message()),
             Self::Dependencies(_) => f.write_str("Waiting for pending path owners"),
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),
             Self::FilesChanged(_) => f.write_str("File changed during sync"),
@@ -131,7 +135,7 @@ impl From<sync_content::crypto::Error<crate::CryptoError>> for Error {
             sync_content::crypto::Error::Host(e) => Self::Local(e.to_string()),
             sync_content::crypto::Error::Format(s) => Self::Local(s),
             sync_content::crypto::Error::UploadSourceChanged => {
-                Self::Local(sync_content::crypto::UPLOAD_SOURCE_CHANGED.into())
+                Self::TransferChanged(TransferChange::UploadSource)
             }
         }
     }

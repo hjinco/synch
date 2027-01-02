@@ -144,19 +144,18 @@ impl Cast<Completed> for t::Completion {
     }
 }
 
-impl Cast<t::Failure> for Option<&Kind> {
-    fn cast(self) -> t::Failure {
-        match self {
-            None => t::Failure::Other,
-            Some(Kind::History) => t::Failure::History,
-            Some(Kind::Unavailable) => t::Failure::Unavailable,
-            Some(Kind::UpdateRequired) => t::Failure::UpdateRequired,
-            Some(Kind::Paused) => t::Failure::Paused,
-            Some(Kind::CommitRejected) => t::Failure::CommitRejected,
-            Some(Kind::Connection) => t::Failure::Connection,
-            Some(Kind::Rules) => t::Failure::Rules,
-            Some(Kind::Dependencies(ids)) => t::Failure::Dependencies(ids.len()),
-        }
+pub(super) fn failure(kind: Option<&Kind>, previous: u8) -> t::Failure {
+    match kind {
+        None => t::Failure::Other,
+        Some(Kind::History) => t::Failure::History,
+        Some(Kind::Unavailable) => t::Failure::Unavailable,
+        Some(Kind::UpdateRequired) => t::Failure::UpdateRequired,
+        Some(Kind::Paused) => t::Failure::Paused,
+        Some(Kind::CommitRejected) => t::Failure::CommitRejected,
+        Some(Kind::Connection) => t::Failure::Connection,
+        Some(Kind::Rules) => t::Failure::Rules,
+        Some(Kind::TransferChanged) => t::Failure::TransferChanged { previous },
+        Some(Kind::Dependencies(ids)) => t::Failure::Dependencies(ids.len()),
     }
 }
 

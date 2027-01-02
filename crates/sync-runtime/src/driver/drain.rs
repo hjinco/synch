@@ -151,7 +151,7 @@ async fn batches<D: Driver>(
         if !current() {
             return Ok(true);
         }
-        schedule.borrow_mut().engine.succeeded();
+        schedule.borrow_mut().succeeded();
         scheduler.timers.set(io, Timer::SyncRetry, None);
         if !current() {
             return Ok(true);
@@ -160,6 +160,32 @@ async fn batches<D: Driver>(
         claim.advance(action.as_ref());
     }
     Ok(true)
+}
+
+impl Schedule {
+    fn succeeded(&mut self) {
+        self.consecutive_changes = 0;
+        self.engine.succeeded();
+    }
+
+    // Count accepted failures independently of timers. Periodic sync has no
+    // retry timer, and an unrelated failure can already have armed one.
+    fn failed(
+        &mut self,
+        delivery: Option<Delivery>,
+        kind: Option<errors::Kind>,
+    ) -> Option<errors::SyncFailure> {
+        let changed = matches!(kind, Some(errors::Kind::TransferChanged));
+        let decision = self
+            .engine
+            .failed(delivery, kind, self.consecutive_changes)?;
+        self.consecutive_changes = if changed {
+            self.consecutive_changes.saturating_add(1)
+        } else {
+            0
+        };
+        Some(decision)
+    }
 }
 
 impl Claim<'_> {
@@ -250,8 +276,7 @@ pub fn drain<D: Driver>(
                     }
                     return Ok(());
                 }
-                let Some(failure) = schedule.borrow_mut().engine.failed(claim.delivery, kind)
-                else {
+                let Some(failure) = schedule.borrow_mut().failed(claim.delivery, kind) else {
                     return Ok(());
                 };
                 match failure {

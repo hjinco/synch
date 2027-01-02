@@ -355,7 +355,7 @@ impl<
                             })
                             .await?;
                         if digest != block.file() {
-                            return Err(H::invalid("Reused block changed during upload"));
+                            return Err(H::invalidated(TransferChange::ReusedBlock));
                         }
                         return Ok(None);
                     }

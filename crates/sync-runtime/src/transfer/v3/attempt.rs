@@ -107,7 +107,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let writes = vec![PushWrite::retire_draft(draft.clone()), edit];
         let _rescan = self.rescan_after_dispatch();
         if !self.write_set(writes).await? {
-            return Err(H::invalid("Replacement changed before planning"));
+            return Err(H::invalidated(TransferChange::ReplacementPlan));
         }
         Ok(queued)
     }

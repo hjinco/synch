@@ -10,6 +10,9 @@ pub trait Platform: Clone + 'static {
     fn invalidated(change: TransferChange) -> Self::Error {
         Self::invalid(change.message())
     }
+    fn is_invalidated(_error: &Self::Error) -> bool {
+        false
+    }
     fn uuid(&self) -> Result<Id, Self::Error>;
     fn now(&self) -> f64;
     fn cipher(&self) -> &Cipher<Self::Crypto>;

@@ -332,6 +332,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             plan.refill(waiting).map_err(H::invalid)?;
                         }
                     }
+                    Window::Joining(Some((_, entry, _, Err(error)))) => {
+                        self.check()?;
+                        if !self.blocks.defer_install_error(Some(entry), &error)? {
+                            return Err(error);
+                        }
+                    }
                     Window::Finished(Some((index, entry, seq, result)), _) => {
                         self.applied(entry, seq, result, deferred, run)?;
                         if let Some(prefix) = plan.as_mut().and_then(|p| {

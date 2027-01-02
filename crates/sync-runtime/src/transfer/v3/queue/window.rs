@@ -74,7 +74,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         });
         let mut planner = dispatch::Window::new(pending.len(), saves.is_some());
         let mut active = FuturesUnordered::new();
-        let result = async {
+        let mut result = async {
             loop {
                 if stop.get() {
                     planner.observe(Event::Stop);
@@ -222,8 +222,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 if let Some(batches) = &self.blocks.batches {
                     batches.flush_tail(active.len());
                 }
-                if let Some((delivery, _)) = active.next().await {
+                if let Some((delivery, output)) = active.next().await {
                     self.blocks.joined(window, delivery.token(), false);
+                    // A superseded edit must not hide an actual failure in a sibling.
+                    if result.as_ref().is_err_and(H::is_invalidated)
+                        && let Err(error) = observe(Window::Joining(output)).await
+                        && !H::is_invalidated(&error)
+                    {
+                        result = Err(error);
+                    }
                 }
             }
         }

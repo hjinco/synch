@@ -263,6 +263,34 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(device.errors).toEqual([]);
   });
 
+  it.runIf(protocol === "v3")("quietly retries a save that supersedes the draft before upload planning", async () => {
+    const { vault, runtime, device, remote, store } = await setup();
+    const name = "note.md";
+    const saved = encode("final");
+    await vault.save(name, encode("draft"));
+    // Save while the selected draft's encrypted metadata is being verified.
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    const hook = vi.spyOn(crypto.subtle, "decrypt").mockImplementationOnce(async (...args) => {
+      const result = await decrypt(...args);
+      await vault.save(name, saved);
+      await reportModify(device, vault, name);
+      return result;
+    });
+    try {
+      await runtime.startAutoSync();
+      await runtime.drain();
+    } finally {
+      hook.mockRestore();
+    }
+    expect(device.errors).toEqual([]);
+    expect(device.notices).toContainEqual(expect.objectContaining({ type: "retry_scheduled" }));
+    await waitForAutomaticSync([device], 1, 5000);
+    expect(await store.getCursor()).toBe(1);
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(device.errors).toEqual([]);
+    await expectRemote(remote, name, saved);
+  });
+
   it("discards the draft on a save event during upload", async () => {
     const { vault, runtime, device, remote, store } = await setup();
     const name = "note.md";
@@ -403,6 +431,26 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await sender.runtime.syncOnce(undefined);
     return { sender, peer, name };
   }
+
+  it.runIf(protocol === "v3")("quietly rechecks a matching local save during download", async () => {
+    const { peer, name } = await pendingNoteDownload();
+    const { device, vault, store, runtime } = peer;
+    const saved = encode("second");
+    await device.network.controls.during("download", async () => {
+      await runtime.startAutoSync();
+      await runtime.drain();
+    }, async () => {
+      await vault.save(name, saved);
+      await reportModify(device, vault, name);
+    });
+    expect(device.errors).toEqual([]);
+    expect(device.notices).toContainEqual(expect.objectContaining({ type: "retry_scheduled" }));
+    await waitForAutomaticSync([device], 2, 5000);
+    expect(await vault.adapter.readBytes(name)).toEqual(saved);
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(device.conflicts).toEqual([]);
+    expect(device.errors).toEqual([]);
+  });
 
   it("retries a deferred download without a new remote revision", async () => {
     const { peer, name } = await pendingNoteDownload();

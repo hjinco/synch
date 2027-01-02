@@ -228,6 +228,10 @@ impl driver::Control for Run {
 }
 impl FailureHost<Error> for Run {
     fn classify(&self, e: &Error) -> Result<Option<Kind>> {
+        // One-shot commands dispose the session before its retry can run.
+        if matches!(e, Error::TransferChanged(_)) && self.watcher.borrow().is_none() {
+            return Ok(None);
+        }
         Ok(e.kind())
     }
     fn stop_active(&self) -> Result<bool> {

@@ -73,7 +73,10 @@ fn late_success_failure_and_wrong_direction_cannot_consume_a_new_delivery() {
             state.completed(old.delivery, Completed::Pull),
             Report::Stale
         );
-        assert_eq!(state.failed(Some(old.delivery), Some(Kind::Paused)), None);
+        assert_eq!(
+            state.failed(Some(old.delivery), Some(Kind::Paused), 0),
+            None
+        );
         assert_eq!(state.completed(current.delivery, PUSH), Report::Stale);
         assert_eq!(state, unchanged);
         assert_eq!(
@@ -106,6 +109,7 @@ fn a_saved_edit_gets_one_turn_then_a_dependency_gets_retried_first() {
     let failed = state.failed(
         Some(save.delivery),
         Some(Kind::Dependencies(vec!["owner".into()])),
+        0,
     );
     assert!(matches!(
         failed,

@@ -96,9 +96,13 @@ impl Engine {
         &mut self,
         delivery: Option<p::Delivery>,
         kind: Option<Kind>,
+        previous_changes: u8,
     ) -> Option<SyncFailure> {
-        let cause = self.recorder.as_ref().map(|_| kind.as_ref().cast());
-        let result = self.planner.failed(delivery, kind);
+        let cause = self
+            .recorder
+            .as_ref()
+            .map(|_| project::failure(kind.as_ref(), previous_changes));
+        let result = self.planner.failed(delivery, kind, previous_changes);
         if let Some(kind) = cause {
             self.record(|| Event::Failed {
                 delivery: delivery.map(Cast::cast),
@@ -158,7 +162,8 @@ macro_rules! planner_calls {
                     Observe { input } => self.replay_input(input, serial)?,
                     TakeSaves => { self.take_saves(); }
                     Failed { delivery, kind } => {
-                        self.failed(delivery.cast(), replay::failure(kind)?);
+                        let (kind, previous) = replay::failure(kind)?;
+                        self.failed(delivery.cast(), kind, previous);
                     }
                     Requeue { reason, priority } => self.requeue(reason, replay::priority(priority)?),
                 }

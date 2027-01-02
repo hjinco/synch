@@ -49,6 +49,7 @@ impl Schedule {
     }
 
     fn detach_transfers(&mut self) {
+        self.consecutive_changes = 0;
         self.interrupt_push();
         self.save_signal = Default::default();
     }

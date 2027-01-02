@@ -219,7 +219,7 @@ mod driver {
         resolved: Cell<bool>,
         can_resolve: Cell<bool>,
         resolve_on_pull: Cell<bool>,
-        fail_pull: Cell<bool>,
+        pull_error: Cell<Option<&'static str>>,
         recovery_error: Cell<Option<&'static str>>,
         results: RefCell<std::collections::VecDeque<PushResult>>,
         priorities: RefCell<Vec<Vec<String>>>,
@@ -288,7 +288,11 @@ mod driver {
     }
     impl FailureHost<&'static str> for Host {
         fn classify(&self, error: &&'static str) -> Result<Option<Kind>> {
-            Ok((*error == "dependency").then(|| Kind::Dependencies(vec!["owner".into()])))
+            Ok(match *error {
+                "dependency" => Some(Kind::Dependencies(vec!["owner".into()])),
+                "changed transfer" => Some(Kind::TransferChanged),
+                _ => None,
+            })
         }
         fn stop_active(&self) -> Result<bool> {
             self.ops.stop_sync();
@@ -315,8 +319,8 @@ mod driver {
         }
         async fn pull(&self, _: &()) -> Result<()> {
             self.calls.borrow_mut().push("pull");
-            if self.fail_pull.replace(false) {
-                return Err("offline");
+            if let Some(error) = self.pull_error.take() {
+                return Err(error);
             }
             if self.resolve_on_pull.get() {
                 self.resolved.set(true);
@@ -720,7 +724,7 @@ mod driver {
                     observer.observe(HostEvent::Recover { count: 1 });
                 }
             }
-            h.fail_pull.set(true);
+            h.pull_error.set(Some("offline"));
             h.results.borrow_mut().push_back(PushResult {
                 should_pull_after_push: true,
                 ..Default::default()
@@ -830,7 +834,7 @@ mod driver {
             .requeue(Requeue::Explicit, Some(vec!["secret-owner".into()]));
         assert!(matches!(s.begin_batch(run), Some(Action::Push { .. })));
         let delivery = s.engine.issued();
-        s.engine.failed(delivery, Some(Kind::CommitRejected));
+        s.engine.failed(delivery, Some(Kind::CommitRejected), 0);
         s.engine.handshake();
         s.engine
             .reconnect(run, (Some(0.5), Some(f64::INFINITY)).into());
@@ -854,10 +858,78 @@ mod driver {
     }
 
     #[test]
+    fn periodic_transfer_changes_escalate_without_a_retry_timer() {
+        let h = Host::default();
+        h.live();
+        h.defer.set(true);
+        for attempt in 0..4 {
+            if attempt == 2 {
+                // Replay must also work when recording starts partway through a streak.
+                h.ops.set_recording(true);
+            }
+            h.pull_error.set(Some("changed transfer"));
+            assert_eq!(h.ops.sync_now(&h).now_or_never(), Some(Ok(false)));
+            assert_eq!(h.calls.take().contains(&"changed transfer"), attempt == 3);
+            assert!(!h.ops.timers.armed(Timer::SyncRetry));
+        }
+        crate::driver::replay(&h.ops.snapshot_trace().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn unrelated_retries_do_not_escalate_a_new_transfer_change() {
+        let h = Host::default();
+        h.live();
+        for error in [
+            "changed transfer",
+            "changed transfer",
+            "offline",
+            "changed transfer",
+        ] {
+            h.pull_error.set(Some(error));
+            assert_eq!(h.ops.sync_now(&h).now_or_never(), Some(Ok(false)));
+            assert_eq!(h.calls.take().contains(&error), error == "offline");
+            h.ops.timers.set(&h, Timer::SyncRetry, None);
+        }
+        assert_eq!(h.retries.borrow().last(), Some(&(4, 500.)));
+    }
+
+    #[test]
+    fn changed_transfers_retry_quietly_until_stalled_and_reset_after_success() {
+        let h = Host::default();
+        h.live();
+        h.ops.set_recording(true);
+        h.results.borrow_mut().push_back(PushResult {
+            should_pull_after_push: true,
+            ..Default::default()
+        });
+        for attempt in 0..4 {
+            h.pull_error.set(Some("changed transfer"));
+            if attempt == 0 {
+                h.run();
+            } else {
+                h.retry_now();
+            }
+            assert_eq!(h.calls.take().contains(&"changed transfer"), attempt == 3);
+        }
+        assert_eq!(
+            *h.retries.borrow(),
+            [(1, 100.), (2, 200.), (3, 400.), (4, 500.)]
+        );
+        h.retry_now();
+        assert_eq!(h.calls.take().last(), Some(&"idle"));
+        assert_eq!(h.priorities.borrow().len(), 1);
+        h.pull_error.set(Some("changed transfer"));
+        assert_eq!(h.ops.request_pull(&h).now_or_never(), Some(Ok(())));
+        assert!(!h.calls.borrow().contains(&"changed transfer"));
+        assert_eq!(h.retries.borrow().last(), Some(&(1, 100.)));
+        crate::driver::replay(&h.ops.snapshot_trace().unwrap()).unwrap();
+    }
+
+    #[test]
     fn failed_follow_up_pull_retries_only_the_pull() {
         let h = Host::default();
         h.live();
-        h.fail_pull.set(true);
+        h.pull_error.set(Some("offline"));
         h.results.borrow_mut().push_back(PushResult {
             should_pull_after_push: true,
             ..Default::default()

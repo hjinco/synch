@@ -1,5 +1,17 @@
 use crate::*;
 
+#[test]
+fn existing_failure_tags_survive_the_addition_of_transfer_changes() {
+    assert_eq!(
+        postcard::from_bytes::<Failure>(&[7, 2]).unwrap(),
+        Failure::Dependencies(2)
+    );
+    assert_eq!(
+        postcard::from_bytes::<Failure>(&[8]).unwrap(),
+        Failure::CommitRejected
+    );
+}
+
 fn step(state: &mut State, op: Operation) -> Option<Event> {
     match op {
         Operation::Start => {

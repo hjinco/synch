@@ -53,6 +53,7 @@
 
 ## Fixed
 
+- Retry quietly when a save or move changes a file during sync. If sync still cannot finish after several retries, Synch shows a warning.
 - Keep incoming sync moving past old deletions with a trailing space or dot in a path component when the device has no local state for that entry.
 - Respect ignore patterns across path capitalization and Unicode differences while keeping unrelated files in selected hidden folders.
 - Preserve consecutive file menu exclusions and confirm changes only after saving them.

@@ -103,6 +103,9 @@ impl Io {
 
 impl errors::FailureHost<JsValue> for Run {
     fn classify(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
+        if crate::blocks::invalidated(error) {
+            return Ok(Some(Kind::TransferChanged));
+        }
         Ok(decode::<errors::ErrorFacts>(self.io.error_facts(error)?)?.classify())
     }
     fn stop_active(&self) -> Result<bool, JsValue> {

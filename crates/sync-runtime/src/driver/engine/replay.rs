@@ -69,9 +69,9 @@ pub(super) fn priority(count: Option<usize>) -> Option<Option<Vec<String>>> {
     })
 }
 
-pub(super) fn failure(kind: t::Failure) -> Option<Option<Kind>> {
+pub(super) fn failure(kind: t::Failure) -> Option<(Option<Kind>, u8)> {
     use t::Failure::*;
-    Some(match kind {
+    let kind = match kind {
         Other => None,
         History => Some(Kind::History),
         Unavailable => Some(Kind::Unavailable),
@@ -80,6 +80,8 @@ pub(super) fn failure(kind: t::Failure) -> Option<Option<Kind>> {
         CommitRejected => Some(Kind::CommitRejected),
         Connection => Some(Kind::Connection),
         Rules => Some(Kind::Rules),
+        TransferChanged { previous } => return Some((Some(Kind::TransferChanged), previous)),
         Dependencies(n) => Some(Kind::Dependencies(placeholders(n)?)),
-    })
+    };
+    Some((kind, 0))
 }

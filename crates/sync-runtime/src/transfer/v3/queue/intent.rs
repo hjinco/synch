@@ -240,7 +240,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Ok(None);
         };
         if state != deletion {
-            return Err(H::invalid("Replacement changed before pull"));
+            return Err(H::invalidated(TransferChange::ReplacementPull));
         }
         let pending = draft
             .dirty
