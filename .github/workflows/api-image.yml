@@ -101,6 +101,14 @@ jobs:
                     "ref": "refs/heads/main"
                   }
                 },
+                "internalParameters": {
+                  "github": {
+                    "event_name": "${{ github.event_name }}",
+                    "repository_id": "${{ github.repository_id }}",
+                    "repository_owner_id": "${{ github.repository_owner_id }}",
+                    "runner_environment": "${{ runner.environment }}"
+                  }
+                },
                 "resolvedDependencies": [
                   {
                     "uri": "git+https://github.com/hjinco/synch@refs/heads/main",

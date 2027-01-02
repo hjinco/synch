@@ -130,6 +130,17 @@ test("an older retry cannot publish a stale Cloudflare branch", () => {
 	assert.equal(git("branch", "--list", "api-latest"), "");
 });
 
+test("image provenance includes GitHub build context and the checked-out release commit", () => {
+	const { buildDefinition } = JSON.parse(attestation.predicate);
+	assert.deepEqual(buildDefinition.internalParameters.github, {
+		event_name: "${{ github.event_name }}",
+		repository_id: "${{ github.repository_id }}",
+		repository_owner_id: "${{ github.repository_owner_id }}",
+		runner_environment: "${{ runner.environment }}",
+	});
+	assert.equal(buildDefinition.resolvedDependencies[0].digest.gitCommit, "${{ steps.checkout.outputs.commit }}");
+});
+
 test("only verified builds get a reusable commit tag", () => {
 	const { git, tags, revision, registry, release, writes } = fixture();
 	const version = "2026.12.13";
